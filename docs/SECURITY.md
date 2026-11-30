@@ -4,7 +4,7 @@ DeviceHaven's agent has full control of every PC it's installed on, so the
 whole design starts from one rule: **only your server can tell your PCs what
 to do, and your data never leaves your network.**
 
-## Built in v0.1
+## Built in (v0.3)
 
 | Area | How it works |
 |---|---|
@@ -18,7 +18,14 @@ to do, and your data never leaves your network.**
 | **Secrets at rest (agent)** | The device token is encrypted with Windows DPAPI (machine scope), so the file is useless if copied to another PC. The enrolment code is deleted after use. |
 | **Installers** | Both MSIs lock their data folders to SYSTEM and Administrators. The agent MSI passes its settings through a registry key only SYSTEM and Administrators can read, and the agent deletes it after use. `ENROLLCODE` is marked hidden so it never appears in install logs. The firewall rule is limited to the server program and port, on domain and private networks only. |
 | **Local trust** | The server adds its own certificate (public part only) to the server PC's trusted list, so the console opens without a warning. It isn't a certificate authority, so it can't vouch for anything else. |
-| **Admin API** | Until sign-in with two-step verification is built, it only answers requests from the server itself (loopback). |
+| **Sign-in** | Every person signs in with a password (at least 12 characters, PBKDF2-SHA256 with 600,000 rounds) and a code from an authenticator app (TOTP, with replayed codes refused). Accounts lock for 15 minutes after 8 wrong passwords, and sign-in is rate-limited per address. The first admin can only be created from the server itself. |
+| **Sessions** | A random token in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie, stored only as a hash; 12 hours idle, 7 days at most. Every change from the browser also needs the `X-DeviceHaven` header, which other sites can't send (CSRF protection). |
+| **Roles and API keys** | Admins can change things; Read-only people can only look. API keys (for scripts and Home Assistant) carry a role too, are shown once, and are stored as hashes. The last admin can't be removed or demoted. |
+| **Scripts and remote tools** | Admin only, and every run is in the audit log with a SHA-256 fingerprint of the exact script. Scripts run as SYSTEM from the agent's locked folder and are deleted afterwards, with a time limit. Core Windows processes and services (and the agent itself) can't be stopped. Only a fixed list of event logs can be read. |
+| **Scripts lock on the PC** | Install the agent with `ALLOWSCRIPTS=0` and that PC refuses scripts and remote tools whatever the server says, so even a stolen admin account or server can't run code there. App installs and updates still work. |
+| **Live connection** | An optional WebSocket from the agent, using the same pinned certificate and device token as check-ins. The server only ever sends the word "wake" over it, meaning "check in now"; the agent accepts nothing else, so it adds no new way to control a PC. |
+| **Self-service apps** | The tray can only ask for apps on the self-service list. The server checks the catalog again before queuing anything, and the audit log records which Windows user asked. |
+| **Alerts** | Webhook addresses and email passwords are encrypted with Data Protection and never sent back to the browser. Discord alerts can't mention `@everyone`, and alert requests don't follow redirects. |
 | **Audit log** | Every admin and enrolment action is recorded. Database triggers block any change to or deletion of the log. |
 | **Input limits** | Request size limits, length limits on stored text, and parameterised SQL throughout. |
 | **Response headers** | `nosniff`, `X-Frame-Options: DENY`, a strict Content-Security-Policy, HSTS and `no-referrer`. |
@@ -26,7 +33,6 @@ to do, and your data never leaves your network.**
 ## Planned
 
 - Running the server under its own low-privilege service account instead of LocalSystem.
-- Admin sign-in with two-step verification (TOTP) and roles (view-only, full admin).
 - Mutual TLS: each agent gets its own client certificate at enrolment, on top of the token.
 - Signed commands: every job the server sends is signed, and agents verify it before running it.
 - Encrypting the database file itself (SQLCipher), not just the secrets inside it.

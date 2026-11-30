@@ -16,9 +16,9 @@ jobs:
     env:
       DOTNET_NOLOGO: true
       DOTNET_CLI_TELEMETRY_OPTOUT: true
-      VERSION: 0.2.${{ github.run_number }}
+      VERSION: 0.3.${{ github.run_number }}
       # The release the upgrade test starts from: what people have installed today.
-      UPGRADE_FROM: v0.1.8
+      UPGRADE_FROM: v0.2.14
 
     steps:
       - uses: actions/checkout@v4
@@ -113,6 +113,9 @@ jobs:
           Install "/i `"$old\DeviceHaven-Agent.msi`" /qn SERVERURL=`"https://localhost:8443`" FINGERPRINT=`"$($code.fingerprint)`" ENROLLCODE=`"$($code.code)`" /l*v `"$logs\old-agent-install.log`""
           $first = WaitFor { @(Api 'devices') | Where-Object { $_.hostname } | Select-Object -First 1 } 120 'device from the old agent'
           "Old release: enrolled {0} with agent {1}" -f $first.hostname, $first.agentVersion
+          # Save the settings once, as anyone who used the Settings page has (this stores liveConnection = false).
+          $oldSettings = Api 'settings/agent'
+          Invoke-RestMethod -Method Put https://localhost:8443/api/admin/settings/agent -ContentType 'application/json' -Body ($oldSettings | ConvertTo-Json) | Out-Null
 
           # 2. Upgrade both silently, with no properties
           Install "/i `"$msi\DeviceHaven-Server.msi`" /qn /l*v `"$logs\server-upgrade.log`""
@@ -157,16 +160,53 @@ jobs:
           "Update scan: {0} update(s) waiting; restart pending: {1}; notes: {2}" -f @($scan.updates).Count, $scan.rebootPending, $scan.error
           @($scan.updates) | Select-Object -First 8 | ForEach-Object { "  [{0}] {1} {2}" -f $_.kind, $_.title, $_.availableVersion }
 
+          # 3b. Live connection, remote tools and scripts on real Windows
+          function Job([string]$commandId, [int]$seconds, [string]$what) {
+            WaitFor { $x = Api "commands/$commandId"; if ($x.status -in 'done','failed') { $x } } $seconds $what
+          }
+          WaitFor { $d = @(Api 'devices') | Where-Object { $_.id -eq $id }; if ($d.live) { $d } } 180 'live connection' | Out-Null
+          "Live connection up"
+
+          $t0 = Get-Date
+          $c = Job (Post "devices/$id/tools" '{"kind":"system.processes"}').commandId 60 'process list'
+          if ($c.status -ne 'done') { throw "Process list failed: $($c.result)" }
+          $procs = $c.output | ConvertFrom-Json
+          $agentProc = $procs | Where-Object { $_.name -eq 'DeviceHaven.Agent' } | Select-Object -First 1
+          if (-not $agentProc) { throw 'Process list is missing the agent' }
+          "Processes: {0} listed in {1:N1} s" -f @($procs).Count, ((Get-Date) - $t0).TotalSeconds
+
+          $c = Job (Post "devices/$id/tools" (@{ kind = 'system.kill'; pid = $agentProc.pid; name = 'DeviceHaven.Agent' } | ConvertTo-Json)).commandId 60 'protected process'
+          if ($c.status -ne 'failed' -or (Get-Service DeviceHavenAgent).Status -ne 'Running') { throw "The agent let itself be stopped: $($c.result)" }
+          "Protected process refused: $($c.result)"
+
+          $c = Job (Post "devices/$id/tools" '{"kind":"system.services"}').commandId 60 'service list'
+          if (-not (($c.output | ConvertFrom-Json) | Where-Object { $_.name -eq 'DeviceHavenAgent' })) { throw 'Service list is missing the agent' }
+          $c = Job (Post "devices/$id/tools" '{"kind":"system.events","log":"System","hours":24,"errorsOnly":false}').commandId 60 'event log'
+          if ($c.status -ne 'done') { throw "Event log failed: $($c.result)" }
+          "Services and event log: OK ($($c.result))"
+
+          $run = Post 'scripts/run' (@{ name = 'CI check'; body = '"Hello from $env:COMPUTERNAME"; whoami; Write-Error "a test error"'; timeoutSeconds = 60; deviceIds = @($id) } | ConvertTo-Json)
+          $c = Job $run.jobs[0].commandId 120 'script'
+          if ($c.output -notmatch 'Hello from' -or $c.output -notmatch 'nt authority\\system' -or $c.output -notmatch 'ERROR: .*a test error') { throw "Unexpected script output: $($c.output)" }
+          "Script ran as SYSTEM: $($c.result)"
+
           $proc = Get-Process -Name DeviceHaven.Agent
           "Agent memory: {0:N0} MB working set" -f ($proc.WorkingSet64 / 1MB)
 
           # 4. Fresh agent install on top (props given again) keeps working and keeps the code out of the log
           Install "/x `"$msi\DeviceHaven-Agent.msi`" /qn /l*v `"$logs\agent-uninstall.log`""
           $code2 = Post 'enrollment-codes' '{"validHours":1,"maxUses":1}'
-          Install "/i `"$msi\DeviceHaven-Agent.msi`" /qn SERVERURL=`"https://localhost:8443`" FINGERPRINT=`"$($code2.fingerprint)`" ENROLLCODE=`"$($code2.code)`" /l*v `"$logs\agent-install.log`""
+          Install "/i `"$msi\DeviceHaven-Agent.msi`" /qn SERVERURL=`"https://localhost:8443`" FINGERPRINT=`"$($code2.fingerprint)`" ENROLLCODE=`"$($code2.code)`" ALLOWSCRIPTS=0 /l*v `"$logs\agent-install.log`""
           if (Select-String -Path "$logs\agent-install.log" -SimpleMatch $code2.code -Quiet) { throw 'Enrolment code was written to the install log' }
           if ((Get-Service DeviceHavenAgent).Status -ne 'Running') { throw 'Agent service is not running after a fresh install' }
           "Fresh install OK; enrolment code not in the log"
+
+          # Installed with ALLOWSCRIPTS=0: the PC refuses scripts whatever the server asks
+          $locked = WaitFor { @(Api 'devices') | Where-Object { $_.id -ne $id -and $_.scriptsAllowed -eq $false } | Select-Object -First 1 } 180 'locked agent checking in'
+          $run = Post 'scripts/run' (@{ body = 'whoami'; deviceIds = @($locked.id) } | ConvertTo-Json)
+          $c = Job $run.jobs[0].commandId 120 'refused script'
+          if ($c.status -ne 'failed' -or $c.result -notmatch 'ALLOWSCRIPTS=0') { throw "A locked PC ran a script: $($c.status) $($c.result)" }
+          "Locked PC refused the script: $($c.result)"
 
           # 5. Uninstall both
           Install "/x `"$msi\DeviceHaven-Agent.msi`" /qn /l*v `"$logs\agent-uninstall-2.log`""

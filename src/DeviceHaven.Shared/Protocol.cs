@@ -40,13 +40,29 @@ public sealed record CheckInRequest(
     InventorySnapshot? Inventory,
     IReadOnlyList<CommandResult>? Results = null,
     string? UpdatesHash = null,
-    UpdateReport? Updates = null);
+    UpdateReport? Updates = null,
+    IReadOnlyList<SelfServiceRequest>? SelfServiceRequests = null,
+    AgentCapabilities? Capabilities = null);
 
 public sealed record CheckInResponse(
     AgentSettings Settings,
     bool InventoryRequested,
     IReadOnlyList<AgentCommand> Commands,
-    bool UpdatesRequested = false);
+    bool UpdatesRequested = false,
+    IReadOnlyList<CatalogApp>? SelfService = null);
+
+/// <summary>An app people can install themselves from the tray menu.</summary>
+public sealed record CatalogApp(string Id, string Name);
+
+/// <summary>Someone at the PC asked for an app from the tray. The server decides whether it's allowed.</summary>
+public sealed record SelfServiceRequest(Guid RequestId, string AppId, string? User, DateTimeOffset RequestedAt);
+
+/// <summary>
+/// What this agent allows. Scripts and remote tools can be switched off when
+/// the agent is installed (ALLOWSCRIPTS=0), and then nothing the server says can
+/// switch them back on: a stolen console can't run code on that PC.
+/// </summary>
+public sealed record AgentCapabilities(bool Scripts, bool RemoteTools, bool LiveConnection);
 
 /// <summary>
 /// A job the server asks the agent to do. Only the kinds in
@@ -62,10 +78,25 @@ public static class CommandKinds
     public const string InstallWindowsUpdates = "windows.install";
     public const string Notify = "notify";
     public const string RequestRestart = "restart.request";
+    public const string InstallApps = "apps.install";
+    public const string UninstallApps = "apps.uninstall";
+    public const string RunScript = "script.run";
+    public const string ListProcesses = "system.processes";
+    public const string StopProcess = "system.kill";
+    public const string ListServices = "system.services";
+    public const string ControlService = "system.service";
+    public const string ReadEventLog = "system.events";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
+        InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog,
+    };
+
+    /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
+    public static readonly IReadOnlySet<string> Tools = new HashSet<string>(StringComparer.Ordinal)
+    {
+        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog,
     };
 }
 
@@ -73,6 +104,16 @@ public static class CommandKinds
 public sealed record InstallUpdatesPayload(IReadOnlyList<string> Keys);
 public sealed record NotifyPayload(string Title, string Message);
 public sealed record RestartPayload(int DeadlineMinutes, string? Reason);
+public sealed record AppsPayload(IReadOnlyList<CatalogApp> Apps, string? RequestedBy = null);
+public sealed record ScriptPayload(string Name, string Body, int TimeoutSeconds = 300);
+public sealed record ProcessPayload(int Pid, string? Name);
+public sealed record ServicePayload(string Name, string Action);   // start, stop, restart
+public sealed record EventLogPayload(string Log = "System", int Hours = 24, int MaxEvents = 200, bool ErrorsOnly = true);
+
+/// <summary>Results of the remote tools, sent back as JSON in <see cref="CommandResult.Output"/>.</summary>
+public sealed record ProcessInfo(int Pid, string Name, double CpuSeconds, long MemoryBytes, string? User, DateTimeOffset? Started);
+public sealed record ServiceInfo(string Name, string DisplayName, string Status, string StartType);
+public sealed record EventInfo(DateTimeOffset At, string Level, string Source, long EventId, string Message);
 
 /// <summary>What happened when the agent ran a command.</summary>
 public sealed record CommandResult(
@@ -80,7 +121,8 @@ public sealed record CommandResult(
     bool Success,
     string? Message,
     DateTimeOffset CompletedAt,
-    IReadOnlyList<ItemResult>? Items = null);
+    IReadOnlyList<ItemResult>? Items = null,
+    string? Output = null);
 
 /// <summary>The outcome for one update inside an install command.</summary>
 public sealed record ItemResult(string Key, bool Success, string? Message);
@@ -105,6 +147,15 @@ public sealed record WindowsUpdate(
     IReadOnlyList<string> Categories,
     long? SizeBytes,
     bool MayRequireRestart);
+
+public static partial class PackageIds
+{
+    [System.Text.RegularExpressions.GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9.\-_+]{0,127}$")]
+    private static partial System.Text.RegularExpressions.Regex Pattern();
+
+    /// <summary>A winget package id: letters, digits and . - _ + only, so it can never smuggle in extra arguments.</summary>
+    public static bool IsValid(string? id) => id is not null && Pattern().IsMatch(id);
+}
 
 public static class UpdateKinds
 {
@@ -143,7 +194,7 @@ public sealed record AgentSettings(
         CheckInSeconds: 60,
         InventoryMinutes: 60,
         JitterPercent: 10,
-        LiveConnection: false,
+        LiveConnection: true,
         ShowTrayIcon: true);
 
     public AgentSettings Normalize() => this with
@@ -281,5 +332,13 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(NotifyPayload))]
 [JsonSerializable(typeof(RestartPayload))]
 [JsonSerializable(typeof(CommandResult))]
+[JsonSerializable(typeof(AppsPayload))]
+[JsonSerializable(typeof(ScriptPayload))]
+[JsonSerializable(typeof(ProcessPayload))]
+[JsonSerializable(typeof(ServicePayload))]
+[JsonSerializable(typeof(EventLogPayload))]
+[JsonSerializable(typeof(List<ProcessInfo>))]
+[JsonSerializable(typeof(List<ServiceInfo>))]
+[JsonSerializable(typeof(List<EventInfo>))]
 [JsonSerializable(typeof(List<CommandResult>))]
 public sealed partial class ProtocolJson : JsonSerializerContext;

@@ -76,6 +76,8 @@
       <a href="#groups" data-view="groups">Groups &amp; rings</a>
       <a href="#alerts" data-view="alerts">Alerts <span id="nav-alerts" class="badge warn" hidden></span></a>
       <a href="#reports" data-view="reports">Reports</a>
+      <a href="#apps" data-view="apps">Apps</a>
+      <a href="#scripts" data-view="scripts">Scripts</a>
       <a href="#messages" data-view="messages">Messages &amp; restarts</a>
       <a href="#add" data-view="add">Add devices</a>
       <a href="#settings" data-view="settings">Agent settings</a>
@@ -398,6 +400,73 @@
       </div>
     </section>
 
+    <!-- Apps -->
+    <section id="view-apps" class="view" hidden>
+      <div class="card">
+        <div class="card-head"><h2>App catalog</h2><span class="muted small">Apps you can install on any PC. Self-service apps also appear in the tray menu on every PC.</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>App</th><th>winget ID</th><th>Publisher</th><th>Self-service</th><th></th></tr></thead>
+          <tbody id="catalog"></tbody>
+        </table></div>
+        <p id="no-catalog" class="empty" hidden>The catalog is empty. Add apps below, or pick from the popular list.</p>
+        <form class="inline-form admin-only" id="catalog-form">
+          <label>winget ID <input id="cat-id" required maxlength="128" placeholder="e.g. VideoLAN.VLC" spellcheck="false"></label>
+          <label>Name <input id="cat-name" maxlength="100" placeholder="VLC media player"></label>
+          <label class="check"><input type="checkbox" id="cat-self"> Self-service</label>
+          <button class="btn" type="submit">Add app</button>
+        </form>
+        <div class="pad admin-only suggestions">
+          <p class="muted small">Popular apps (click to add):</p>
+          <div class="chips" id="cat-suggestions"></div>
+        </div>
+      </div>
+      <form class="card pad admin-only" id="appjob-form">
+        <h2>Install or remove</h2>
+        <div class="grid2">
+          <fieldset class="toggles"><legend>Apps</legend><div class="targets" id="appjob-apps"></div></fieldset>
+          <fieldset class="toggles"><legend>PCs</legend><div class="targets" id="appjob-pcs"></div></fieldset>
+        </div>
+        <div class="row-actions left">
+          <button class="btn primary" type="submit" data-action="install">Install</button>
+          <button class="btn danger" type="submit" data-action="uninstall">Remove</button>
+          <span id="appjob-sent" class="ok" hidden></span>
+        </div>
+      </form>
+    </section>
+
+    <!-- Scripts -->
+    <section id="view-scripts" class="view" hidden>
+      <div class="card">
+        <div class="card-head"><h2>Script library</h2><span class="muted small">PowerShell, run as SYSTEM. Every run is logged with a fingerprint of the exact script.</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Script</th><th>Description</th><th>Time limit</th><th>Changed</th><th></th></tr></thead>
+          <tbody id="scripts"></tbody>
+        </table></div>
+        <p id="no-scripts" class="empty" hidden>No saved scripts yet.</p>
+      </div>
+      <form class="card pad admin-only" id="script-form">
+        <h2 id="sf-title">New script</h2>
+        <div class="dest-row">
+          <label>Name <input id="sf-name" required maxlength="100"></label>
+          <label>Description <input id="sf-desc" maxlength="300"></label>
+          <label class="narrow-field">Time limit (seconds) <input id="sf-timeout" type="number" min="10" max="3600" value="300"></label>
+        </div>
+        <label>Script
+          <textarea id="sf-body" rows="12" spellcheck="false" required placeholder="Get-CimInstance Win32_OperatingSystem | Select-Object Caption, LastBootUpTime"></textarea></label>
+        <fieldset class="toggles"><legend>Run on</legend><div class="targets" id="sf-pcs"></div></fieldset>
+        <div class="row-actions left">
+          <button class="btn" type="button" id="sf-save">Save to library</button>
+          <button class="btn primary" type="submit">Run now</button>
+          <button class="btn" type="button" id="sf-new">New script</button>
+          <span id="sf-saved" class="ok" hidden>Saved</span>
+        </div>
+      </form>
+      <div class="card" id="script-results-card" hidden>
+        <div class="card-head"><h2 id="sr-title">Results</h2><span class="muted small" id="sr-note"></span></div>
+        <div id="script-results" class="results"></div>
+      </div>
+    </section>
+
     <section id="view-settings" class="view" hidden>
       <form class="card pad narrow" id="settings-form">
         <h2>Agent settings</h2>
@@ -423,6 +492,8 @@
           <small>Stops every PC checking in at the same moment</small>
         </label>
         <label class="check"><input type="checkbox" id="set-tray"> Show the tray icon on PCs</label>
+        <label class="check"><input type="checkbox" id="set-live"> Live connection: jobs start within seconds instead of at the next check-in</label>
+        <small class="muted">Each PC keeps one quiet connection open. The server can only use it to say "check in now".</small>
         <fieldset class="toggles">
           <legend>Notifications on PCs</legend>
           <small>Choose what the person using each PC is told about.</small>

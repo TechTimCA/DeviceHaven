@@ -16,6 +16,14 @@ public sealed class AgentConfig
     public string? ServerUrl { get; set; }
     public string? Fingerprint { get; set; }
     public string? EnrollmentCode { get; set; }
+
+    /// <summary>
+    /// Set by the installer (ALLOWSCRIPTS=0). When false, this PC refuses
+    /// scripts and remote tools whatever the server asks.
+    /// </summary>
+    public bool? AllowScripts { get; set; }
+
+    public bool ScriptsAllowed => AllowScripts != false;
 }
 
 /// <summary>What the agent remembers between restarts. The device token is kept separately, encrypted.</summary>
@@ -46,6 +54,15 @@ public sealed class AgentStateData
     public string? UpdatesHash { get; set; }
     public string? AcceptedUpdatesHash { get; set; }
     public DateTimeOffset? LastUpdateScanAt { get; set; }
+
+    /// <summary>Apps people can install from the tray, as last sent by the server.</summary>
+    public List<CatalogApp> SelfService { get; set; } = [];
+
+    /// <summary>Tray requests waiting to go to the server.</summary>
+    public List<SelfServiceRequest> SelfServiceRequests { get; set; } = [];
+
+    /// <summary>Apps being installed right now (shown in the tray menu).</summary>
+    public List<string> AppsInProgress { get; set; } = [];
 
     /// <summary>
     /// Adds a notification for the tray app, unless the admin has switched
@@ -93,6 +110,8 @@ public sealed class AgentStore
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("DeviceHaven.Agent.DeviceToken.v1");
     private readonly string _dir;
     private readonly Lock _stateLock = new();
+
+    public string DataDirectory => _dir;
 
     public AgentStore(string? directory = null)
     {

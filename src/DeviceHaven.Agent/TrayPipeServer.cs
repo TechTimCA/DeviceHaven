@@ -10,10 +10,11 @@ namespace DeviceHaven.Agent;
 
 /// <summary>
 /// Answers the tray app over a local named pipe. Nothing on the network can
-/// reach it, and the tray can only read status or ask for a restart.
+/// reach it. The tray can read status, ask for a restart, and ask for an app
+/// from the self-service list (the server checks that request again).
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILogger<TrayPipeServer> log) : BackgroundService
+public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILogger<TrayPipeServer> log, CommandRunner? runner = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -64,7 +65,9 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             if (line is null || line.Length > 4096) return;
 
             var request = JsonSerializer.Deserialize(line, TrayJson.Default.TrayRequest);
-            var reply = Handle(request);
+            string? user = null;
+            try { user = pipe.GetImpersonationUserName(); } catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException) { }
+            var reply = Handle(request, user);
             var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(reply, TrayJson.Default.TrayReply) + "\n");
             await pipe.WriteAsync(bytes, timeout.Token).ConfigureAwait(false);
             await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
@@ -75,7 +78,7 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
         }
     }
 
-    public TrayReply Handle(TrayRequest? request)
+    public TrayReply Handle(TrayRequest? request, string? user = null)
     {
         switch (request?.Action)
         {
@@ -89,6 +92,23 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
                 });
                 system.Restart(TimeSpan.FromSeconds(30), "DeviceHaven is restarting this PC to finish updates, as you asked.");
                 return new TrayReply(true, "Restarting in 30 seconds", BuildStatus());
+
+            case TrayActions.InstallApp:
+            {
+                var state = store.ReadState();
+                var app = state.SelfService.FirstOrDefault(a => string.Equals(a.Id, request.AppId, StringComparison.OrdinalIgnoreCase));
+                if (app is null) return new TrayReply(false, "That app isn't offered on this PC.", BuildStatus());
+                if (state.SelfServiceRequests.Count >= 5 || state.SelfServiceRequests.Any(r => string.Equals(r.AppId, app.Id, StringComparison.OrdinalIgnoreCase)))
+                    return new TrayReply(false, "That request is already on its way.", BuildStatus());
+                store.Update(s =>
+                {
+                    s.SelfServiceRequests.Add(new SelfServiceRequest(Guid.NewGuid(), app.Id, user, DateTimeOffset.UtcNow));
+                    s.Notify(NotificationKinds.UpdatesInstalling, "Request sent", $"{app.Name} will install shortly. You'll get a notification when it's ready.");
+                });
+                runner?.RequestCheckIn();
+                log.LogInformation("Self-service request for {App} from {User}", app.Id, user ?? "unknown user");
+                return new TrayReply(true, $"{app.Name} will install shortly.", BuildStatus());
+            }
 
             default:
                 return new TrayReply(false, "Unknown request", null);
@@ -112,6 +132,8 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             (state.Updates?.Apps.Count ?? 0) + (state.Updates?.Windows.Count ?? 0),
             state.Restart is { } r ? new RestartInfo(r.Deadline, r.Reason, r.Initiated) : null,
             state.Notifications.TakeLast(20).ToList(),
-            settings.NotifyRestart);
+            settings.NotifyRestart,
+            state.SelfService,
+            state.AppsInProgress.ToList());
     }
 }

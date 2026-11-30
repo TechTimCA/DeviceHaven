@@ -66,15 +66,32 @@ public static class AgentEndpoints
             // Group rules: approve what the policy allows (and whose ring delay has passed).
             store.AutoApprove(device.Id);
 
+            if (request.Capabilities is { } caps) store.SaveCapabilities(device.Id, caps);
+            if (request.SelfServiceRequests is { Count: > 0 } wanted) store.HandleSelfService(device.Id, device.Hostname, wanted);
+
             // Ask for a full inventory or update list if the server doesn't hold the version the agent has.
             var inventoryRequested = request.InventoryHash is not null
                 && !string.Equals(request.InventoryHash, storedHash, StringComparison.OrdinalIgnoreCase);
             var updatesRequested = request.UpdatesHash is not null
                 && !string.Equals(request.UpdatesHash, updatesHash, StringComparison.OrdinalIgnoreCase);
 
+            var selfService = store.SelfServiceApps();
             return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id), inventoryRequested,
-                store.TakePendingCommands(device.Id), updatesRequested));
+                store.TakePendingCommands(device.Id), updatesRequested, selfService));
         }).WithMetadata(new RequestSizeLimitAttribute(MaxCheckInBytes));
+
+        // Live connection: a WebSocket the server uses to say "check in now". Same device token as check-ins.
+        agent.Map("/live", async (HttpContext http, Store store, LiveHub hub) =>
+        {
+            if (!http.WebSockets.IsWebSocketRequest) return Results.BadRequest();
+            var device = store.Authenticate(BearerToken(http));
+            if (device is null) return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Device token not recognised.");
+            if (!store.GetAgentSettings().LiveConnection) return Error(StatusCodes.Status403Forbidden, "live_off", "Live connections are switched off.");
+
+            using var socket = await http.WebSockets.AcceptWebSocketAsync();
+            await hub.RunAsync(device.Id, socket, http.RequestAborted);
+            return Results.Empty;
+        });
     }
 
     /// <summary>The address the agent connected from, shown as IPv4 when it is an IPv4-mapped address.</summary>

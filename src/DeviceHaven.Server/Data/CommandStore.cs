@@ -13,7 +13,9 @@ public sealed record CommandInfo(
     DateTimeOffset CreatedAt,
     string CreatedBy,
     DateTimeOffset? CompletedAt,
-    string? Result);
+    string? Result,
+    string? Output = null,
+    Guid? DeviceId = null);
 
 public sealed record DeviceUpdateRow(
     string Kind,
@@ -53,6 +55,14 @@ public sealed partial class Store
 {
     // ---------- Commands ----------
 
+    /// <summary>Raised after a command is saved, so a PC with a live connection can be told to check in now.</summary>
+    public event Action<Guid>? CommandQueued;
+
+    private void RaiseQueued(Guid deviceId)
+    {
+        try { CommandQueued?.Invoke(deviceId); } catch (InvalidOperationException) { }
+    }
+
     public Guid CreateCommand(Guid deviceId, string kind, string? payload, string createdBy, SqliteConnection? c = null, SqliteTransaction? tx = null)
     {
         if (!CommandKinds.All.Contains(kind)) throw new ArgumentException($"Unknown command kind {kind}", nameof(kind));
@@ -74,6 +84,7 @@ public sealed partial class Store
             cmd.Parameters.AddWithValue("$now", Now);
             cmd.Parameters.AddWithValue("$by", Clip(createdBy, 128));
             cmd.ExecuteNonQuery();
+            if (tx is null) RaiseQueued(deviceId);
             return id;
         }
         finally
@@ -127,10 +138,11 @@ public sealed partial class Store
             {
                 update.Transaction = tx;
                 update.CommandText = """
-                    UPDATE commands SET status = $s, completed_at = $now, result = $m
+                    UPDATE commands SET status = $s, completed_at = $now, result = $m, output = $o
                     WHERE id = $id AND device_id = $d AND status IN ('pending', 'sent')
                     RETURNING kind
                     """;
+                update.Parameters.AddWithValue("$o", (object?)Clip(result.Output, 400_000) ?? DBNull.Value);
                 update.Parameters.AddWithValue("$s", result.Success ? "done" : "failed");
                 update.Parameters.AddWithValue("$now", Now);
                 update.Parameters.AddWithValue("$m", (object?)Clip(result.Message, 2000) ?? DBNull.Value);
@@ -158,6 +170,24 @@ public sealed partial class Store
             }
         }
         tx.Commit();
+    }
+
+    /// <summary>One command with its full output (script text, process list...).</summary>
+    public CommandInfo? GetCommand(Guid id)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, kind, payload, status, created_at, created_by, completed_at, result, output, device_id
+            FROM commands WHERE id = $id
+            """;
+        cmd.Parameters.AddWithValue("$id", id.ToString());
+        using var r = cmd.ExecuteReader();
+        return r.Read()
+            ? new CommandInfo(Guid.Parse(r.GetString(0)), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
+                r.GetString(3), ParseDate(r, 4)!.Value, r.GetString(5), ParseDate(r, 6), r.IsDBNull(7) ? null : r.GetString(7),
+                r.IsDBNull(8) ? null : r.GetString(8), Guid.Parse(r.GetString(9)))
+            : null;
     }
 
     public IReadOnlyList<CommandInfo> ListCommands(Guid deviceId, int take = 30)
@@ -384,6 +414,7 @@ public sealed partial class Store
             }
         }
         tx.Commit();
+        foreach (var device in perDevice.Keys.Select(k => k.Item1).Distinct()) RaiseQueued(device);
         return perDevice.Values.Sum(v => v.Count);
     }
 }

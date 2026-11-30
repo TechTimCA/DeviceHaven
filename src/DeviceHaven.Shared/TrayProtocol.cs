@@ -4,7 +4,8 @@ namespace DeviceHaven.Shared;
 
 /// <summary>
 /// The tray app talks to the agent service over a named pipe on the same PC.
-/// It can only ask for status and ask for a restart; it can never run
+/// It can ask for status, ask for a restart, and ask for an app from the
+/// self-service list (which the server checks again); it can never run
 /// commands or change settings.
 /// </summary>
 public static class TrayPipe
@@ -12,12 +13,13 @@ public static class TrayPipe
     public const string Name = "DeviceHaven.Agent.Tray";
 }
 
-public sealed record TrayRequest(string Action, Guid? Id = null);
+public sealed record TrayRequest(string Action, Guid? Id = null, string? AppId = null);
 
 public static class TrayActions
 {
     public const string Status = "status";
     public const string RestartNow = "restartNow";
+    public const string InstallApp = "installApp";
 }
 
 public sealed record TrayNotification(Guid Id, string Kind, string Title, string Message, DateTimeOffset CreatedAt);
@@ -43,7 +45,9 @@ public sealed record TrayStatus(
     int UpdatesWaiting,
     RestartInfo? Restart,
     IReadOnlyList<TrayNotification> Notifications,
-    bool RestartReminders = true);
+    bool RestartReminders = true,
+    IReadOnlyList<CatalogApp>? SelfService = null,
+    IReadOnlyList<string>? AppsInProgress = null);
 
 public sealed record TrayReply(bool Ok, string? Message, TrayStatus? Status);
 

@@ -18,7 +18,9 @@ public sealed record DeviceSummary(
     bool Revoked,
     string? PrimaryIp,
     long GroupId = 1,
-    string? GroupName = null);
+    string? GroupName = null,
+    bool? ScriptsAllowed = null,
+    bool Live = false);
 
 public sealed record DeviceDetail(DeviceSummary Device, InventorySnapshot? Inventory, DateTimeOffset? InventoryAt);
 
@@ -178,8 +180,8 @@ public sealed partial class Store
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;
         var summary = ReadSummary(r);
-        var inventory = r.IsDBNull(12) ? null : JsonSerializer.Deserialize(r.GetString(12), ProtocolJson.Default.InventorySnapshot);
-        return new DeviceDetail(summary, inventory, ParseDate(r, 13));
+        var inventory = r.IsDBNull(13) ? null : JsonSerializer.Deserialize(r.GetString(13), ProtocolJson.Default.InventorySnapshot);
+        return new DeviceDetail(summary, inventory, ParseDate(r, 14));
     }
 
     public bool RevokeDevice(Guid id)
@@ -193,12 +195,13 @@ public sealed partial class Store
 
     private const string SummaryColumns =
         "id, hostname, os_name, os_version, agent_version, enrolled_at, last_seen, last_ip, revoked, primary_ip, " +
-        "COALESCE(group_id, 1), (SELECT g.name FROM device_groups g WHERE g.id = COALESCE(devices.group_id, 1))";
+        "COALESCE(group_id, 1), (SELECT g.name FROM device_groups g WHERE g.id = COALESCE(devices.group_id, 1)), caps_scripts";
 
     private static DeviceSummary ReadSummary(SqliteDataReader r) => new(
         Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4),
         ParseDate(r, 5)!.Value, ParseDate(r, 6), r.IsDBNull(7) ? null : r.GetString(7), r.GetInt64(8) != 0,
-        r.IsDBNull(9) ? null : r.GetString(9), r.GetInt64(10), r.IsDBNull(11) ? null : r.GetString(11));
+        r.IsDBNull(9) ? null : r.GetString(9), r.GetInt64(10), r.IsDBNull(11) ? null : r.GetString(11),
+        r.IsDBNull(12) ? null : r.GetInt64(12) != 0);
 
     // ---------- Settings ----------
 

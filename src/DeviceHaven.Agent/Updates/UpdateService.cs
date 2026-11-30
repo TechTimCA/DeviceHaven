@@ -8,6 +8,11 @@ public interface IUpdateService
     Task<UpdateReport> ScanAsync(CancellationToken ct);
     Task<IReadOnlyList<ItemResult>> InstallAppsAsync(IReadOnlyList<string> ids, CancellationToken ct);
     Task<(IReadOnlyList<ItemResult> Results, bool RebootRequired)> InstallWindowsAsync(IReadOnlyList<string> updateIds, CancellationToken ct);
+
+    /// <summary>Installs apps that aren't on the PC yet (winget install).</summary>
+    Task<IReadOnlyList<ItemResult>> InstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct);
+
+    Task<IReadOnlyList<ItemResult>> UninstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct);
 }
 
 public sealed class UpdateService(ILogger<UpdateService> log) : IUpdateService
@@ -50,12 +55,22 @@ public sealed class UpdateService(ILogger<UpdateService> log) : IUpdateService
         return new UpdateReport(apps, windows, DateTimeOffset.UtcNow, reboot, appError, windowsError);
     }
 
-    public async Task<IReadOnlyList<ItemResult>> InstallAppsAsync(IReadOnlyList<string> ids, CancellationToken ct)
+    public Task<IReadOnlyList<ItemResult>> InstallAppsAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
+        EachAsync(ids, _winget.UpgradeAsync, ct);
+
+    public Task<IReadOnlyList<ItemResult>> InstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
+        EachAsync(ids, _winget.InstallAsync, ct);
+
+    public Task<IReadOnlyList<ItemResult>> UninstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
+        EachAsync(ids, _winget.UninstallAsync, ct);
+
+    private static async Task<IReadOnlyList<ItemResult>> EachAsync(
+        IReadOnlyList<string> ids, Func<string, CancellationToken, Task<ItemResult>> action, CancellationToken ct)
     {
         var results = new List<ItemResult>();
         foreach (var id in ids)
         {
-            try { results.Add(await _winget.UpgradeAsync(id, ct).ConfigureAwait(false)); }
+            try { results.Add(await action(id, ct).ConfigureAwait(false)); }
             catch (Exception ex) when (ex is not OperationCanceledException) { results.Add(new ItemResult(id, false, ex.Message)); }
         }
         return results;

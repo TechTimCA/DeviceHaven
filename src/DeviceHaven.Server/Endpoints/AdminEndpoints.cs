@@ -31,6 +31,12 @@ public sealed record GroupRequest(string? Name, UpdatePolicy? Policy);
 public sealed record DeviceGroupRequest(long GroupId);
 public sealed record DestinationRequest(string? Name, string? Kind, DestinationConfig? Config);
 public sealed record DestinationUpdate(bool Enabled);
+public sealed record CatalogAddRequest(string? Id, string? Name, string? Publisher, bool SelfService);
+public sealed record CatalogUpdate(bool SelfService);
+public sealed record AppJobRequest(IReadOnlyList<string>? AppIds, IReadOnlyList<Guid>? DeviceIds, bool Uninstall = false);
+public sealed record ScriptSaveRequest(string? Name, string? Description, string? Body, int TimeoutSeconds = 300);
+public sealed record ScriptRunRequest(long? ScriptId, string? Name, string? Body, int TimeoutSeconds, IReadOnlyList<Guid>? DeviceIds);
+public sealed record ToolRequest(string? Kind, int? Pid, string? Name, string? Action, string? Log, int? Hours, bool? ErrorsOnly);
 
 /// <summary>
 /// Dashboard API. Every request needs a signed-in person (who has passed
@@ -166,10 +172,13 @@ public static class AdminEndpoints
                 $"msiexec /i DeviceHaven-Agent.msi /qn SERVERURL=\"{url}\" ENROLLCODE=\"{code}\" FINGERPRINT=\"{fingerprint}\""));
         });
 
-        admin.MapGet("/devices", (Store store) => store.ListDevices());
+        admin.MapGet("/devices", (Store store, LiveHub live) =>
+            store.ListDevices().Select(d => d with { Live = live.IsConnected(d.Id) }));
 
-        admin.MapGet("/devices/{id:guid}", (Guid id, Store store) =>
-            store.GetDevice(id) is { } device ? Results.Ok(device) : Results.NotFound());
+        admin.MapGet("/devices/{id:guid}", (Guid id, Store store, LiveHub live) =>
+            store.GetDevice(id) is { } device
+                ? Results.Ok(device with { Device = device.Device with { Live = live.IsConnected(id) } })
+                : Results.NotFound());
 
         admin.MapDelete("/devices/{id:guid}", (Guid id, Store store) =>
         {
@@ -181,6 +190,133 @@ public static class AdminEndpoints
         admin.MapGet("/devices/{id:guid}/updates", (Guid id, Store store) => store.GetDeviceUpdates(id));
 
         admin.MapGet("/devices/{id:guid}/commands", (Guid id, Store store) => store.ListCommands(id));
+
+        // One job with its full output: poll this after sending a tool or script.
+        admin.MapGet("/commands/{id:guid}", (Guid id, Store store) =>
+            store.GetCommand(id) is { } command ? Results.Ok(command) : Results.NotFound());
+
+        // ---------- App catalog ----------
+
+        admin.MapGet("/catalog", (Store store) => new
+        {
+            apps = store.ListCatalog(),
+            suggestions = CatalogSuggestions.Apps.Select(a => new { id = a.Id, name = a.Name, publisher = a.Publisher }),
+        });
+
+        admin.MapPost("/catalog", (CatalogAddRequest request, Store store) =>
+        {
+            var id = request.Id?.Trim();
+            if (!PackageIds.IsValid(id))
+                return AgentEndpoints.Error(400, "invalid_id", "That isn't a winget package ID. Find IDs with \"winget search <name>\" or at winget.run.");
+            var name = string.IsNullOrWhiteSpace(request.Name) ? id! : request.Name.Trim();
+            if (name.Length > 100) return AgentEndpoints.Error(400, "invalid_name", "Names can be up to 100 characters.");
+            if (!store.AddCatalogApp(id!, name, request.Publisher?.Trim() is { Length: > 0 and <= 100 } p ? p : null, request.SelfService, Actor!))
+                return AgentEndpoints.Error(409, "exists", "That app is already in the catalog.");
+            store.Audit(Actor, "catalog.added", id, request.SelfService ? "self-service" : null);
+            return Results.Ok();
+        });
+
+        admin.MapPut("/catalog/{id}", (string id, CatalogUpdate request, Store store) =>
+        {
+            if (!store.SetSelfService(id, request.SelfService)) return Results.NotFound();
+            store.Audit(Actor, request.SelfService ? "catalog.self_service_on" : "catalog.self_service_off", id);
+            return Results.NoContent();
+        });
+
+        admin.MapDelete("/catalog/{id}", (string id, Store store) =>
+        {
+            if (!store.RemoveCatalogApp(id)) return Results.NotFound();
+            store.Audit(Actor, "catalog.removed", id);
+            return Results.NoContent();
+        });
+
+        // Install or remove catalog apps on chosen PCs (or every PC).
+        admin.MapPost("/catalog/jobs", (AppJobRequest request, Store store) =>
+        {
+            var catalog = store.ListCatalog();
+            var apps = (request.AppIds ?? []).Select(a => catalog.FirstOrDefault(c => string.Equals(c.Id, a, StringComparison.OrdinalIgnoreCase)))
+                .OfType<CatalogEntry>().DistinctBy(a => a.Id).ToList();
+            if (apps.Count == 0) return AgentEndpoints.Error(400, "no_apps", "Pick at least one app from the catalog.");
+            var devices = Targets(store, request.DeviceIds);
+            var kind = request.Uninstall ? CommandKinds.UninstallApps : CommandKinds.InstallApps;
+            var count = store.QueueAppJob(kind, apps, devices, Actor!);
+            store.Audit(Actor, request.Uninstall ? "apps.uninstall_sent" : "apps.install_sent", $"{count} PC(s)", string.Join(", ", apps.Select(a => a.Id)));
+            return Results.Ok(new { devices = count });
+        });
+
+        // ---------- Scripts ----------
+
+        admin.MapGet("/scripts", (Store store) => store.ListScripts());
+
+        admin.MapPost("/scripts", (ScriptSaveRequest request, Store store) => SaveScript(null, request, store));
+        admin.MapPut("/scripts/{id:long}", (long id, ScriptSaveRequest request, Store store) =>
+            store.ListScripts().Any(s => s.Id == id) ? SaveScript(id, request, store) : Results.NotFound());
+
+        admin.MapDelete("/scripts/{id:long}", (long id, Store store) =>
+        {
+            if (!store.DeleteScript(id)) return Results.NotFound();
+            store.Audit(Actor, "script.deleted", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return Results.NoContent();
+        });
+
+        // Run a saved script, or one typed in, on chosen PCs. Returns one job per PC to poll.
+        admin.MapPost("/scripts/run", (ScriptRunRequest request, Store store) =>
+        {
+            string name, body;
+            var timeout = request.TimeoutSeconds;
+            if (request.ScriptId is { } scriptId)
+            {
+                if (store.ListScripts().FirstOrDefault(s => s.Id == scriptId) is not { } saved) return Results.NotFound();
+                (name, body, timeout) = (saved.Name, saved.Body, saved.TimeoutSeconds);
+            }
+            else
+            {
+                name = string.IsNullOrWhiteSpace(request.Name) ? "Quick script" : request.Name.Trim();
+                body = request.Body ?? "";
+            }
+            if (body.Trim().Length == 0 || body.Length > 100_000) return AgentEndpoints.Error(400, "invalid_script", "The script is empty or over 100,000 characters.");
+            timeout = Math.Clamp(timeout <= 0 ? 300 : timeout, 10, 3600);
+
+            var devices = Targets(store, request.DeviceIds);
+            var payload = System.Text.Json.JsonSerializer.Serialize(new ScriptPayload(Clip(name, 100)!, body, timeout), ProtocolJson.Default.ScriptPayload);
+            var jobs = devices.Select(d => new { deviceId = d, commandId = store.CreateCommand(d, CommandKinds.RunScript, payload, Actor!), blocked = store.ScriptsAllowed(d) == false }).ToList();
+            store.Audit(Actor, "script.run", $"{jobs.Count} PC(s)", $"{name} (sha256 {Store.ScriptHash(body)}, {body.Length} chars)");
+            return Results.Ok(new { jobs });
+        });
+
+        // ---------- Remote tools (processes, services, event log) ----------
+
+        admin.MapPost("/devices/{id:guid}/tools", (Guid id, ToolRequest request, Store store) =>
+        {
+            if (store.GetDevice(id) is not { } detail || detail.Device.Revoked) return Results.NotFound();
+            string? payload = null;
+            switch (request.Kind)
+            {
+                case CommandKinds.ListProcesses or CommandKinds.ListServices:
+                    break;
+                case CommandKinds.StopProcess when request.Pid is > 4:
+                    payload = System.Text.Json.JsonSerializer.Serialize(new ProcessPayload(request.Pid.Value, Clip(request.Name, 260)), ProtocolJson.Default.ProcessPayload);
+                    break;
+                case CommandKinds.ControlService when request.Action is "start" or "stop" or "restart" && request.Name is { Length: > 0 and <= 256 }:
+                    payload = System.Text.Json.JsonSerializer.Serialize(new ServicePayload(request.Name, request.Action), ProtocolJson.Default.ServicePayload);
+                    break;
+                case CommandKinds.ReadEventLog:
+                    payload = System.Text.Json.JsonSerializer.Serialize(new EventLogPayload(request.Log ?? "System", Math.Clamp(request.Hours ?? 24, 1, 720), 200, request.ErrorsOnly ?? true), ProtocolJson.Default.EventLogPayload);
+                    break;
+                default:
+                    return AgentEndpoints.Error(400, "invalid_tool", "Unknown tool, or details missing.");
+            }
+            var commandId = store.CreateCommand(id, request.Kind!, payload, Actor!);
+            // Looking is logged too; changing something (stopping a process or service) always is.
+            store.Audit(Actor, $"tool.{request.Kind}", detail.Device.Hostname, request.Kind switch
+            {
+                CommandKinds.StopProcess => $"{request.Name} ({request.Pid})",
+                CommandKinds.ControlService => $"{request.Action} {request.Name}",
+                CommandKinds.ReadEventLog => request.Log,
+                _ => null,
+            });
+            return Results.Ok(new { commandId, blocked = store.ScriptsAllowed(id) == false });
+        });
 
         // Scan now, send a message, ask for a restart: one PC.
         admin.MapPost("/devices/{id:guid}/commands", (Guid id, DeviceCommandRequest request, Store store) =>
@@ -317,9 +453,10 @@ public static class AdminEndpoints
 
         admin.MapGet("/settings/agent", (Store store) => store.GetAgentSettings());
 
-        admin.MapPut("/settings/agent", (AgentSettings settings, Store store) =>
+        admin.MapPut("/settings/agent", (AgentSettings settings, Store store, LiveHub live) =>
         {
             var saved = store.SaveAgentSettings(settings);
+            if (!saved.LiveConnection) live.DisconnectAll();
             store.Audit(Actor, "settings.agent.changed", null,
                 $"Check-in {saved.CheckInSeconds}s, inventory {saved.InventoryMinutes}m, jitter {saved.JitterPercent}%");
             return saved;
@@ -327,6 +464,25 @@ public static class AdminEndpoints
 
         admin.MapGet("/audit", (int? take, Store store) => store.ReadAudit(take ?? 100));
     }
+
+    private static IResult SaveScript(long? id, ScriptSaveRequest request, Store store)
+    {
+        if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 100) return AgentEndpoints.Error(400, "invalid_name", "Give the script a name of up to 100 characters.");
+        if (string.IsNullOrWhiteSpace(request.Body) || request.Body.Length > 100_000) return AgentEndpoints.Error(400, "invalid_script", "The script is empty or over 100,000 characters.");
+        var saved = store.SaveScript(id, request.Name.Trim(), Clip(request.Description?.Trim(), 300), request.Body,
+            Math.Clamp(request.TimeoutSeconds <= 0 ? 300 : request.TimeoutSeconds, 10, 3600), Actor!);
+        store.Audit(Actor, id is null ? "script.created" : "script.changed", request.Name.Trim(), $"sha256 {Store.ScriptHash(request.Body)}");
+        return Results.Ok(new { id = saved });
+    }
+
+    /// <summary>The PCs a job goes to: the ones chosen, or every active PC.</summary>
+    private static List<Guid> Targets(Store store, IReadOnlyList<Guid>? chosen)
+    {
+        var active = store.ListDevices().Where(d => !d.Revoked).Select(d => d.Id).ToList();
+        return chosen is { Count: > 0 } ? active.Where(chosen.Contains).ToList() : active;
+    }
+
+    private static string? Clip(string? s, int max) => s is null ? null : s.Length <= max ? s : s[..max];
 
     /// <summary>Only the safe kinds can be sent this way; installs go through approvals.</summary>
     internal static (string? Payload, string? Error) BuildPayload(string kind, string? title, string? message, int? deadlineMinutes)

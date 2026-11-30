@@ -15,6 +15,11 @@ builder.Services.AddSingleton(new AgentStore());
 builder.Services.AddSingleton(sp => InventoryCollectorFactory.Create(sp.GetRequiredService<ILoggerFactory>()));
 builder.Services.AddSingleton<IUpdateService, UpdateService>();
 builder.Services.AddSingleton<ISystemActions, SystemActions>();
+if (OperatingSystem.IsWindows())
+{
+    builder.Services.AddSingleton<IRemoteTools>(sp => new WindowsRemoteTools(
+        sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<WindowsRemoteTools>>()));
+}
 builder.Services.AddSingleton<CommandRunner>();
 builder.Services.AddHostedService(sp => new AgentWorker(
     sp.GetRequiredService<AgentStore>(),

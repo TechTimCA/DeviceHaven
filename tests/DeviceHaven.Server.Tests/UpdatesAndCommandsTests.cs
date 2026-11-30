@@ -28,7 +28,7 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         try { Directory.Delete(_agentDir, recursive: true); } catch (IOException) { }
     }
 
-    private sealed class FakeUpdates : IUpdateService
+    internal sealed class FakeUpdates : IUpdateService
     {
         public List<AppUpdate> Apps { get; } =
         [
@@ -41,6 +41,20 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         ];
         public List<string> InstalledApps { get; } = [];
         public List<string> InstalledWindows { get; } = [];
+        public List<string> InstalledPackages { get; } = [];
+        public List<string> RemovedPackages { get; } = [];
+
+        public Task<IReadOnlyList<ItemResult>> InstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct)
+        {
+            InstalledPackages.AddRange(ids);
+            return Task.FromResult<IReadOnlyList<ItemResult>>(ids.Select(i => new ItemResult(i, true, "Installed")).ToList());
+        }
+
+        public Task<IReadOnlyList<ItemResult>> UninstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct)
+        {
+            RemovedPackages.AddRange(ids);
+            return Task.FromResult<IReadOnlyList<ItemResult>>(ids.Select(i => new ItemResult(i, true, "Removed")).ToList());
+        }
 
         public Task<UpdateReport> ScanAsync(CancellationToken ct) =>
             Task.FromResult(new UpdateReport(Apps.ToList(), Windows.ToList(), DateTimeOffset.UtcNow, false));
@@ -60,14 +74,14 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         }
     }
 
-    private sealed class FakeSystem : ISystemActions
+    internal sealed class FakeSystem : ISystemActions
     {
         public List<TimeSpan> Restarts { get; } = [];
         public DateTimeOffset BootTime { get; set; } = DateTimeOffset.UtcNow.AddDays(-1);
         public void Restart(TimeSpan delay, string message) => Restarts.Add(delay);
     }
 
-    private sealed class Collector : IInventoryCollector
+    internal sealed class Collector : IInventoryCollector
     {
         public InventorySnapshot Collect() => ServerSecurityTests.SampleInventory();
     }

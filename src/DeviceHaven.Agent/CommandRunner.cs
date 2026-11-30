@@ -10,7 +10,7 @@ namespace DeviceHaven.Agent;
 /// so a long Windows Update install never holds up check-ins. Results are
 /// saved until the server confirms it has them.
 /// </summary>
-public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log)
+public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null)
 {
     private readonly Channel<AgentCommand> _queue = Channel.CreateUnbounded<AgentCommand>();
     private readonly HashSet<Guid> _seen = [];
@@ -25,8 +25,18 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
         {
             if (!_seen.Add(command.Id)) return;   // never run the same command twice
         }
-        _queue.Writer.TryWrite(command);
+        // Quick tools (process list, services, event log) run straight away, even during a long install.
+        if (CommandKinds.Tools.Contains(command.Kind))
+            _ = Task.Run(() => ExecuteAsync(command, CancellationToken.None));
+        else
+            _queue.Writer.TryWrite(command);
     }
+
+    /// <summary>Asks the agent to check in soon (for example, after a tray request).</summary>
+    public void RequestCheckIn() => WorkFinished?.Invoke();
+
+    /// <summary>Runs a tool command now and waits for it (used by tests).</summary>
+    public Task RunNowAsync(AgentCommand command) => ExecuteAsync(command, CancellationToken.None);
 
     /// <summary>Runs queued commands until cancelled.</summary>
     public async Task RunAsync(CancellationToken ct)
@@ -154,9 +164,115 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                     $"{installed.Count} of {items.Count} installed{(reboot ? "; restart needed" : "")}", DateTimeOffset.UtcNow, items);
             }
 
+            case CommandKinds.InstallApps:
+            case CommandKinds.UninstallApps:
+            {
+                var install = command.Kind == CommandKinds.InstallApps;
+                var payload = Parse(command, ProtocolJson.Default.AppsPayload);
+                var apps = payload.Apps.Where(a => PackageIds.IsValid(a.Id)).DistinctBy(a => a.Id, StringComparer.OrdinalIgnoreCase).Take(50).ToList();
+                var names = apps.Select(a => Clip(a.Name, 80)).ToList();
+                store.Update(s =>
+                {
+                    s.AppsInProgress.AddRange(names);
+                    s.Notify(NotificationKinds.UpdatesInstalling, install ? "Installing apps" : "Removing apps",
+                        Summarise(names) + (install ? ". You'll be told when it's ready." : "."));
+                });
+                IReadOnlyList<ItemResult> items;
+                try
+                {
+                    var ids = apps.Select(a => a.Id).ToList();
+                    items = install
+                        ? await updates.InstallPackagesAsync(ids, ct).ConfigureAwait(false)
+                        : await updates.UninstallPackagesAsync(ids, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    store.Update(s => { foreach (var n in names) s.AppsInProgress.Remove(n); });
+                }
+                var byId = apps.ToDictionary(a => a.Id, a => a.Name, StringComparer.OrdinalIgnoreCase);
+                var done = items.Where(i => i.Success).Select(i => byId.GetValueOrDefault(i.Key, i.Key)).ToList();
+                var failed = items.Where(i => !i.Success).Select(i => byId.GetValueOrDefault(i.Key, i.Key)).ToList();
+                if (done.Count > 0)
+                    store.Update(s => s.Notify(NotificationKinds.UpdatesInstalled, install ? "Apps installed" : "Apps removed",
+                        Summarise(done) + (install ? " is ready to use." : ".")));
+                if (failed.Count > 0)
+                    store.Update(s => s.Notify(NotificationKinds.Health, install ? "Couldn't install" : "Couldn't remove",
+                        Summarise(failed) + ". Your IT admin can see why in the console."));
+                return new CommandResult(command.Id, failed.Count == 0,
+                    $"{done.Count} of {items.Count} {(install ? "installed" : "removed")}", DateTimeOffset.UtcNow, items);
+            }
+
+            case CommandKinds.RunScript:
+            {
+                if (Refused() is { } refused) return refused with { Id = command.Id };
+                var payload = Parse(command, ProtocolJson.Default.ScriptPayload);
+                if (payload.Body.Length is 0 or > 100_000) return new CommandResult(command.Id, false, "The script is empty or too long.", now);
+                var timeout = TimeSpan.FromSeconds(Math.Clamp(payload.TimeoutSeconds, 10, 3600));
+                log.LogInformation("Running script {Name} ({Command})", payload.Name, command.Id);
+                var (exit, output) = await tools!.RunScriptAsync(command.Id, payload.Body, timeout, ct).ConfigureAwait(false);
+                return new CommandResult(command.Id, exit == 0, $"Exit code {exit}", DateTimeOffset.UtcNow, Output: output);
+            }
+
+            case CommandKinds.ListProcesses:
+                if (Refused() is { } r1) return r1 with { Id = command.Id };
+                return Json(command, tools!.ListProcesses().ToList(), ProtocolJson.Default.ListProcessInfo, "processes");
+
+            case CommandKinds.ListServices:
+                if (Refused() is { } r2) return r2 with { Id = command.Id };
+                return Json(command, tools!.ListServices().ToList(), ProtocolJson.Default.ListServiceInfo, "services");
+
+            case CommandKinds.ReadEventLog:
+            {
+                if (Refused() is { } r3) return r3 with { Id = command.Id };
+                var q = Parse(command, ProtocolJson.Default.EventLogPayload);
+                if (!RemoteToolRules.Logs.Contains(q.Log)) return new CommandResult(command.Id, false, "That log can't be read from the console.", now);
+                return Json(command, tools!.ReadEvents(q).ToList(), ProtocolJson.Default.ListEventInfo, "events");
+            }
+
+            case CommandKinds.StopProcess:
+            {
+                if (Refused() is { } r4) return r4 with { Id = command.Id };
+                var p = Parse(command, ProtocolJson.Default.ProcessPayload);
+                var message = tools!.StopProcess(p.Pid, p.Name);
+                return new CommandResult(command.Id, message.StartsWith("Stopped", StringComparison.Ordinal), message, DateTimeOffset.UtcNow);
+            }
+
+            case CommandKinds.ControlService:
+            {
+                if (Refused() is { } r5) return r5 with { Id = command.Id };
+                var p = Parse(command, ProtocolJson.Default.ServicePayload);
+                if (p.Action is not ("start" or "stop" or "restart")) return new CommandResult(command.Id, false, "Unknown service action.", now);
+                var message = await tools!.ControlServiceAsync(p.Name, p.Action, ct).ConfigureAwait(false);
+                return new CommandResult(command.Id, message.Contains(" is now ", StringComparison.Ordinal), message, DateTimeOffset.UtcNow);
+            }
+
             default:
                 return new CommandResult(command.Id, false, $"This agent doesn't know how to run '{command.Kind}'", now);
         }
+    }
+
+    /// <summary>What this agent allows, reported to the server with each check-in.</summary>
+    public AgentCapabilities Capabilities()
+    {
+        var allowed = tools is not null && store.LoadConfig().ScriptsAllowed;
+        return new AgentCapabilities(allowed, allowed, LiveConnection: true);
+    }
+
+    /// <summary>Scripts and remote tools: refused when the PC was installed with ALLOWSCRIPTS=0.</summary>
+    private CommandResult? Refused()
+    {
+        if (tools is null) return new CommandResult(Guid.Empty, false, "Remote tools aren't available on this operating system.", DateTimeOffset.UtcNow);
+        if (!store.LoadConfig().ScriptsAllowed)
+            return new CommandResult(Guid.Empty, false, "Scripts and remote tools are switched off on this PC (installed with ALLOWSCRIPTS=0).", DateTimeOffset.UtcNow);
+        return null;
+    }
+
+    private static CommandResult Json<T>(AgentCommand command, T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type, string what)
+    {
+        var json = JsonSerializer.Serialize(value, type);
+        var count = value is System.Collections.ICollection c ? c.Count : 0;
+        return new CommandResult(command.Id, true, $"{count} {what}", DateTimeOffset.UtcNow,
+            Output: json.Length <= 400_000 ? json : null);
     }
 
     /// <summary>Sets (or brings forward) a restart deadline and tells the user.</summary>

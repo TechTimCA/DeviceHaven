@@ -32,12 +32,17 @@ gantt
 
 ## Where we are (November 2026)
 
-Stage 1 is about half done:
+Stage 1 is done, and much of stages 2 and 3 arrived early in version 0.3:
 
 - Server and agent MSIs with silent switches, tested on a real Windows install every build
 - Web console with devices, inventory, enrolment codes, agent settings and the audit log
 - Secure enrolment: pinned certificate, one-time or batch codes, hashed tokens, locked-down data folders
-- Inventory: hardware, Windows build, disks, BitLocker status and installed programs
+- Inventory: hardware, Windows build, disks, BitLocker, Defender, drive health, battery wear and installed programs
+- **Done early (planned for Q1):** admin sign-in with two-step verification and roles, device groups, tray app, live connection
+- **Done early (planned for Q2):** app catalog on winget, self-service apps in the tray, automatic app and Windows updates with rings and maintenance windows, script library with output, patch and software reports
+- **Done early (planned for Q3):** remote tools (processes, services, event log) and alerts (Discord, Teams, email, webhooks)
+
+Still to come from the original Q1 list: the lighter agent, server backup and restore, code-signed MSIs, and the licence.
 
 ## Q1 (January to March): finish stage 1, public beta
 

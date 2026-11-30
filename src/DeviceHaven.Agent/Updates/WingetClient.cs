@@ -14,10 +14,7 @@ public sealed partial class WingetClient(ILogger log)
     private static readonly TimeSpan ListTimeout = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan InstallTimeout = TimeSpan.FromMinutes(30);
 
-    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9.\-_+]{0,127}$")]
-    private static partial Regex PackageIdPattern();
-
-    public static bool IsValidId(string id) => PackageIdPattern().IsMatch(id);
+    public static bool IsValidId(string id) => PackageIds.IsValid(id);
 
     /// <summary>
     /// winget isn't on the PATH for the SYSTEM account the agent runs as, so
@@ -60,6 +57,41 @@ public sealed partial class WingetClient(ILogger log)
             log.LogWarning("winget upgrade exited with {Exit}: {Output}", exit, Tail(output));
         }
         return updates;
+    }
+
+    /// <summary>"No installer for this scope": the package only installs per user.</summary>
+    private const int NoApplicableInstaller = unchecked((int)0x8A15002B);
+
+    /// <summary>Installs an app for everyone on the PC, falling back to winget's default scope if the package has no machine-wide installer.</summary>
+    public async Task<ItemResult> InstallAsync(string id, CancellationToken ct)
+    {
+        if (!IsValidId(id)) return new ItemResult(id, false, "Not a valid winget package id.");
+        var winget = FindWinget();
+        if (winget is null) return new ItemResult(id, false, "winget (App Installer) is not installed on this PC.");
+
+        string[] common = ["install", "--id", id, "--exact", "--silent", "--source", "winget",
+            "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"];
+        var (exit, output) = await RunAsync(winget, [.. common, "--scope", "machine"], InstallTimeout, ct).ConfigureAwait(false);
+        if (exit == NoApplicableInstaller)
+            (exit, output) = await RunAsync(winget, common, InstallTimeout, ct).ConfigureAwait(false);
+
+        if (exit == 0) return new ItemResult(id, true, "Installed");
+        if (output.Contains("already installed", StringComparison.OrdinalIgnoreCase)) return new ItemResult(id, true, "Already installed");
+        return new ItemResult(id, false, $"winget exit code 0x{exit:X8}: {Tail(output)}");
+    }
+
+    public async Task<ItemResult> UninstallAsync(string id, CancellationToken ct)
+    {
+        if (!IsValidId(id)) return new ItemResult(id, false, "Not a valid winget package id.");
+        var winget = FindWinget();
+        if (winget is null) return new ItemResult(id, false, "winget (App Installer) is not installed on this PC.");
+
+        var (exit, output) = await RunAsync(winget,
+            ["uninstall", "--id", id, "--exact", "--silent", "--accept-source-agreements", "--disable-interactivity"],
+            InstallTimeout, ct).ConfigureAwait(false);
+        if (exit == 0) return new ItemResult(id, true, "Removed");
+        if (output.Contains("No installed package found", StringComparison.OrdinalIgnoreCase)) return new ItemResult(id, true, "Wasn't installed");
+        return new ItemResult(id, false, $"winget exit code 0x{exit:X8}: {Tail(output)}");
     }
 
     public async Task<ItemResult> UpgradeAsync(string id, CancellationToken ct)

@@ -1,0 +1,177 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using DeviceHaven.Shared;
+
+namespace DeviceHaven.Server.Data;
+
+public sealed record CatalogEntry(string Id, string Name, string? Publisher, bool SelfService, DateTimeOffset AddedAt, string AddedBy);
+
+public sealed record ScriptInfo(long Id, string Name, string? Description, string Body, int TimeoutSeconds, DateTimeOffset UpdatedAt, string UpdatedBy);
+
+/// <summary>Popular apps with their winget ids, offered as one-click additions to the catalog.</summary>
+public static class CatalogSuggestions
+{
+    public static readonly IReadOnlyList<(string Id, string Name, string Publisher)> Apps =
+    [
+        ("Google.Chrome", "Google Chrome", "Google"),
+        ("Mozilla.Firefox", "Mozilla Firefox", "Mozilla"),
+        ("Microsoft.Edge", "Microsoft Edge", "Microsoft"),
+        ("7zip.7zip", "7-Zip", "Igor Pavlov"),
+        ("VideoLAN.VLC", "VLC media player", "VideoLAN"),
+        ("Notepad++.Notepad++", "Notepad++", "Notepad++ Team"),
+        ("Adobe.Acrobat.Reader.64-bit", "Adobe Acrobat Reader", "Adobe"),
+        ("TheDocumentFoundation.LibreOffice", "LibreOffice", "The Document Foundation"),
+        ("Zoom.Zoom", "Zoom Workplace", "Zoom"),
+        ("Microsoft.Teams", "Microsoft Teams", "Microsoft"),
+        ("Microsoft.VisualStudioCode", "Visual Studio Code", "Microsoft"),
+        ("Microsoft.PowerToys", "PowerToys", "Microsoft"),
+        ("Microsoft.PowerShell", "PowerShell 7", "Microsoft"),
+        ("Microsoft.WindowsTerminal", "Windows Terminal", "Microsoft"),
+        ("Git.Git", "Git", "Git"),
+        ("Python.Python.3.13", "Python 3.13", "Python Software Foundation"),
+        ("Bitwarden.Bitwarden", "Bitwarden", "Bitwarden"),
+        ("KeePassXCTeam.KeePassXC", "KeePassXC", "KeePassXC Team"),
+        ("Greenshot.Greenshot", "Greenshot", "Greenshot"),
+        ("ShareX.ShareX", "ShareX", "ShareX Team"),
+        ("Valve.Steam", "Steam", "Valve"),
+        ("Discord.Discord", "Discord", "Discord"),
+        ("SlackTechnologies.Slack", "Slack", "Slack"),
+        ("Spotify.Spotify", "Spotify", "Spotify"),
+        ("Audacity.Audacity", "Audacity", "Audacity Team"),
+        ("GIMP.GIMP", "GIMP", "The GIMP Team"),
+        ("Inkscape.Inkscape", "Inkscape", "Inkscape"),
+        ("OBSProject.OBSStudio", "OBS Studio", "OBS Project"),
+        ("WinSCP.WinSCP", "WinSCP", "Martin Prikryl"),
+        ("PuTTY.PuTTY", "PuTTY", "Simon Tatham"),
+        ("WiresharkFoundation.Wireshark", "Wireshark", "Wireshark Foundation"),
+        ("AnyDeskSoftwareGmbH.AnyDesk", "AnyDesk", "AnyDesk"),
+        ("RustDesk.RustDesk", "RustDesk", "RustDesk"),
+        ("TeamViewer.TeamViewer", "TeamViewer", "TeamViewer"),
+        ("Dropbox.Dropbox", "Dropbox", "Dropbox"),
+        ("Google.GoogleDrive", "Google Drive", "Google"),
+        ("Microsoft.OneDrive", "OneDrive", "Microsoft"),
+        ("CrystalDewWorld.CrystalDiskInfo", "CrystalDiskInfo", "Crystal Dew World"),
+        ("CPUID.CPU-Z", "CPU-Z", "CPUID"),
+        ("WinDirStat.WinDirStat", "WinDirStat", "WinDirStat"),
+    ];
+}
+
+public sealed partial class Store
+{
+    // ---------- App catalog ----------
+
+    public IReadOnlyList<CatalogEntry> ListCatalog()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id, name, publisher, self_service, added_at, added_by FROM app_catalog ORDER BY name COLLATE NOCASE";
+        using var r = cmd.ExecuteReader();
+        var list = new List<CatalogEntry>();
+        while (r.Read())
+            list.Add(new CatalogEntry(r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetInt64(3) != 0, ParseDate(r, 4)!.Value, r.GetString(5)));
+        return list;
+    }
+
+    public CatalogEntry? GetCatalogApp(string id) =>
+        ListCatalog().FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    public bool AddCatalogApp(string id, string name, string? publisher, bool selfService, string actor) =>
+        Execute("""
+            INSERT INTO app_catalog (id, name, publisher, self_service, added_at, added_by) VALUES ($id, $n, $p, $s, $now, $by)
+            ON CONFLICT(id) DO NOTHING
+            """, ("$id", id), ("$n", name), ("$p", (object?)publisher ?? DBNull.Value), ("$s", selfService ? 1 : 0), ("$now", Now), ("$by", actor)) == 1;
+
+    public bool SetSelfService(string id, bool on) =>
+        Execute("UPDATE app_catalog SET self_service = $s WHERE id = $id", ("$id", id), ("$s", on ? 1 : 0)) == 1;
+
+    public bool RemoveCatalogApp(string id) => Execute("DELETE FROM app_catalog WHERE id = $id", ("$id", id)) == 1;
+
+    public IReadOnlyList<CatalogApp> SelfServiceApps() =>
+        ListCatalog().Where(a => a.SelfService).Select(a => new CatalogApp(a.Id, a.Name)).ToList();
+
+    /// <summary>Queues an install or removal of catalog apps on each PC. Returns how many PCs got a job.</summary>
+    public int QueueAppJob(string kind, IReadOnlyList<CatalogEntry> apps, IReadOnlyList<Guid> deviceIds, string actor, string? requestedBy = null)
+    {
+        var payload = JsonSerializer.Serialize(new AppsPayload(apps.Select(a => new CatalogApp(a.Id, a.Name)).ToList(), requestedBy), ProtocolJson.Default.AppsPayload);
+        var count = 0;
+        foreach (var device in deviceIds)
+        {
+            CreateCommand(device, kind, payload, actor);
+            count++;
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Tray requests from a PC: each app must still be in the catalog and
+    /// marked self-service, otherwise the request is refused (and logged).
+    /// </summary>
+    public void HandleSelfService(Guid deviceId, string hostname, IReadOnlyList<SelfServiceRequest> requests)
+    {
+        foreach (var request in requests.Take(10))
+        {
+            var user = Clip(request.User, 128) ?? "someone";
+            var app = PackageIds.IsValid(request.AppId) ? GetCatalogApp(request.AppId) : null;
+            if (app is not { SelfService: true })
+            {
+                Audit($"self-service ({user})", "selfservice.refused", hostname, Clip(request.AppId, 128));
+                continue;
+            }
+            QueueAppJob(CommandKinds.InstallApps, [app], [deviceId], $"self-service ({user})", user);
+            Audit($"self-service ({user})", "selfservice.install", hostname, $"{app.Name} ({app.Id})");
+        }
+    }
+
+    // ---------- What each PC allows ----------
+
+    public void SaveCapabilities(Guid deviceId, AgentCapabilities caps) =>
+        Execute("UPDATE devices SET caps_scripts = $s WHERE id = $d", ("$d", deviceId.ToString()), ("$s", caps.Scripts ? 1 : 0));
+
+    /// <summary>null = the PC's agent is too old to say (before 0.3).</summary>
+    public bool? ScriptsAllowed(Guid deviceId)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT caps_scripts FROM devices WHERE id = $d";
+        cmd.Parameters.AddWithValue("$d", deviceId.ToString());
+        return cmd.ExecuteScalar() is long v ? v != 0 : null;
+    }
+
+    // ---------- Script library ----------
+
+    public IReadOnlyList<ScriptInfo> ListScripts()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id, name, description, body, timeout, updated_at, updated_by FROM scripts ORDER BY name COLLATE NOCASE";
+        using var r = cmd.ExecuteReader();
+        var list = new List<ScriptInfo>();
+        while (r.Read())
+            list.Add(new ScriptInfo(r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetString(3), r.GetInt32(4), ParseDate(r, 5)!.Value, r.GetString(6)));
+        return list;
+    }
+
+    public long SaveScript(long? id, string name, string? description, string body, int timeout, string actor)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = id is null
+            ? "INSERT INTO scripts (name, description, body, timeout, updated_at, updated_by) VALUES ($n, $d, $b, $t, $now, $by) RETURNING id"
+            : "UPDATE scripts SET name = $n, description = $d, body = $b, timeout = $t, updated_at = $now, updated_by = $by WHERE id = $id RETURNING id";
+        cmd.Parameters.AddWithValue("$id", (object?)id ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$n", name);
+        cmd.Parameters.AddWithValue("$d", (object?)description ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$b", body);
+        cmd.Parameters.AddWithValue("$t", timeout);
+        cmd.Parameters.AddWithValue("$now", Now);
+        cmd.Parameters.AddWithValue("$by", actor);
+        return cmd.ExecuteScalar() is long saved ? saved : 0;
+    }
+
+    public bool DeleteScript(long id) => Execute("DELETE FROM scripts WHERE id = $id", ("$id", id)) == 1;
+
+    /// <summary>Short fingerprint of a script, so the audit log shows exactly which text ran.</summary>
+    public static string ScriptHash(string body) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body)))[..16];
+}

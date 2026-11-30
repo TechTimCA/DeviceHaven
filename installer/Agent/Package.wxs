@@ -8,6 +8,9 @@
   Upgrades keep the existing enrolment, so later versions need no properties:
     msiexec /i DeviceHaven-Agent.msi /qn
 
+  Lock a PC against scripts and remote tools (the server can't undo this):
+    msiexec /i DeviceHaven-Agent.msi /qn ALLOWSCRIPTS=0
+
   Uninstall:
     msiexec /x DeviceHaven-Agent.msi /qn
 -->
@@ -36,6 +39,8 @@
     <Property Id="SERVERURL" Secure="yes" />
     <Property Id="FINGERPRINT" Secure="yes" />
     <Property Id="ENROLLCODE" Secure="yes" Hidden="yes" />
+    <!-- ALLOWSCRIPTS=0 locks this PC against scripts and remote tools, whatever the server says. Leave it out to keep the current setting. -->
+    <Property Id="ALLOWSCRIPTS" Secure="yes" />
 
     <!-- Set by the agent once it has saved its settings: upgrades then need no properties. -->
     <Property Id="AGENTCONFIGURED" Secure="yes">
@@ -49,8 +54,11 @@
       line, and with it the enrolment code, out of the install log.
     -->
     <CustomAction Id="ConfigureAgent" FileRef="AgentExeFile"
-                  ExeCommand="configure --server &quot;[SERVERURL]&quot; --fingerprint &quot;[FINGERPRINT]&quot; --code &quot;[ENROLLCODE]&quot;"
+                  ExeCommand="configure --server &quot;[SERVERURL]&quot; --fingerprint &quot;[FINGERPRINT]&quot; --code &quot;[ENROLLCODE]&quot; --allow-scripts &quot;[ALLOWSCRIPTS]&quot;"
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+    <CustomAction Id="SetScriptLock" FileRef="AgentExeFile"
+                  ExeCommand="configure --allow-scripts &quot;[ALLOWSCRIPTS]&quot;"
+                  Execute="deferred" Impersonate="no" Return="check" />
 
     <CustomAction Id="RequireServerSettings"
                   Error="DeviceHaven Agent needs to know which server to connect to. Run the installer again and enter the details from the DeviceHaven Console, or for a silent install add SERVERURL, FINGERPRINT and ENROLLCODE." />
@@ -59,6 +67,8 @@
               Condition="NOT Installed AND NOT AGENTCONFIGURED AND NOT (SERVERURL AND FINGERPRINT AND ENROLLCODE)" />
       <Custom Action="ConfigureAgent" After="InstallFiles"
               Condition="NOT (REMOVE=&quot;ALL&quot;) AND SERVERURL AND FINGERPRINT" />
+      <Custom Action="SetScriptLock" After="InstallFiles"
+              Condition="NOT (REMOVE=&quot;ALL&quot;) AND ALLOWSCRIPTS AND NOT (SERVERURL AND FINGERPRINT)" />
     </InstallExecuteSequence>
 
     <StandardDirectory Id="ProgramFiles64Folder">

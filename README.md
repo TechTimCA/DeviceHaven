@@ -8,7 +8,7 @@ DeviceHaven is free, self-hosted endpoint management for Windows. Install it lik
 any other program, and manage your PCs from a clean web dashboard. Everything stays
 on your own network: there is no cloud service, no account and no tracking.
 
-> **Status: early development (v0.1, stage 1 of 4).** Not ready for production use yet.
+> **Status: preview (v0.3).** Working and tested on real Windows installs every build, but still young: try it on a few PCs first.
 
 ## What works today
 
@@ -17,7 +17,16 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Server** (Windows service): HTTPS with its own certificate, made on first start and trusted on the server so the console opens without a warning.
 - **Enrolment codes**: for one PC or a whole batch (up to 1,000), expiring after 1–168 hours, stored only as hashes.
 - **Agent** (Windows service): enrols once, then checks in on the schedule you set. Windows restarts it automatically if it ever stops.
-- **Inventory**: hardware, serial number, Windows version and build, disks and BitLocker status, logged-on user, and installed programs. Only changes are sent.
+- **Inventory**: hardware, serial number, Windows version and build, disks and BitLocker status, drive health (SMART wear and errors), battery wear, Defender status, network adapters, logged-on user, and installed programs. Only changes are sent.
+- **Sign-in** with a password and an authenticator-app code, Admin and Read-only roles, and API keys for other tools.
+- **Updates**: app updates through winget and Windows updates, approved by you or automatically by group rules.
+- **Groups and rings**: put test PCs in their own group to get updates first, delay everyone else by a few days, skip drivers, and keep installs and forced restarts inside maintenance windows.
+- **Tray app** by the clock: notifications for updates, restarts (with snooze), health problems and your messages, plus an **Install software** menu for apps you allow.
+- **App catalog**: install or remove apps on any PC with one click, from a list of popular apps or any winget ID.
+- **Scripts and remote tools**: run PowerShell on one PC or many and see the output; view and stop processes, start and stop services, and read the event log.
+- **Live connection**: jobs reach a PC within seconds instead of at its next check-in.
+- **Alerts** to Discord, Microsoft Teams, email, or any webhook (Home Assistant, ntfy, n8n): low disk, failing drives, virus protection off, worn batteries, failed updates, overdue restarts and offline PCs.
+- **Reports**: patch status, health, hardware and installed software, with CSV export and print to PDF.
 - **Audit log** that can only be added to, never edited or deleted.
 
 ## Install
@@ -52,6 +61,7 @@ msiexec /i DeviceHaven-Agent.msi /qn SERVERURL="https://devicehaven:8443" FINGER
 | `SERVERURL` | First install | The server's address, shown in the console. |
 | `FINGERPRINT` | First install | The server's certificate fingerprint. The agent will only ever trust this server. |
 | `ENROLLCODE` | First install | A code from the console. Never written to install logs. |
+| `ALLOWSCRIPTS` | Optional | `0` blocks scripts and remote tools on this PC, whatever the server asks. `1` allows them again. Leave it out to keep the current setting. |
 
 Upgrades need no properties: `msiexec /i DeviceHaven-Agent.msi /qn` keeps the existing enrolment.
 Uninstall with `msiexec /x DeviceHaven-Agent.msi /qn`.
@@ -65,9 +75,9 @@ DeviceHaven 1.0 is planned for **December 2027**, with one stage per quarter. Se
 
 | When | Release | What you get |
 |---|---|---|
-| Now | 0.1 previews | ✅ Installers, console, secure enrolment and inventory |
-| Q1 2027 | 0.2 public beta | Admin sign-in with two-step verification, tray app, lighter agent, signed MSIs |
-| Q2 2027 | 0.5 | Software deployment (winget catalog), Windows patching, scripts and reports |
+| Now | 0.3 previews | ✅ Installers, console, enrolment, inventory, sign-in, tray app, updates with rings, app catalog and self-service, scripts and remote tools, alerts and reports |
+| Q1 2027 | 0.4 public beta | Lighter agent, server backup and restore, signed MSIs, your own MSI/EXE packages |
+| Q2 2027 | 0.5 | Download caching and speed limits, more reports |
 | Q3 2027 | 0.8 | Policies, BitLocker and admin passwords, remote tools, alerts, security hardening |
 | Q4 2027 | 1.0 | Imaging (USB and network boot, zero-touch), macOS and Linux agent previews |
 

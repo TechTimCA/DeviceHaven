@@ -41,6 +41,7 @@ builder.Services.AddHttpClient(AlertSender.HttpClientName, c => c.Timeout = Time
 builder.Services.AddSingleton<AlertDestinations>();
 builder.Services.AddSingleton<IAlertSender, AlertSender>();
 builder.Services.AddSingleton<AlertMonitor>();
+builder.Services.AddSingleton<LiveHub>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AlertMonitor>());
 builder.Services.AddSingleton(sp => new CertificateProvider(
     dataDirectory, sp.GetRequiredService<IDataProtectionProvider>(), sp.GetRequiredService<ILogger<CertificateProvider>>()));
@@ -107,6 +108,7 @@ app.Use(async (context, next) =>
 });
 
 app.UseRateLimiter();
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
 
 // The web console: static files only. All data comes from the admin API.
 app.UseDefaultFiles();

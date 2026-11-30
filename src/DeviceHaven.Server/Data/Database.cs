@@ -218,6 +218,27 @@ public sealed class Database
                     resolved  INTEGER NOT NULL,
                     delivery  TEXT
                 );
+                -- 0.3 switches the live connection on (it existed before but was never offered).
+                UPDATE settings SET value = json_set(value, '$.liveConnection', json('true'))
+                WHERE key = 'agent.global' AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'migrated.live_on');
+                INSERT OR IGNORE INTO settings (key, value) VALUES ('migrated.live_on', '1');
+                CREATE TABLE IF NOT EXISTS app_catalog (
+                    id           TEXT PRIMARY KEY COLLATE NOCASE,
+                    name         TEXT NOT NULL,
+                    publisher    TEXT,
+                    self_service INTEGER NOT NULL DEFAULT 0,
+                    added_at     TEXT NOT NULL,
+                    added_by     TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS scripts (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name        TEXT NOT NULL,
+                    description TEXT,
+                    body        TEXT NOT NULL,
+                    timeout     INTEGER NOT NULL DEFAULT 300,
+                    updated_at  TEXT NOT NULL,
+                    updated_by  TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS update_first_seen (
                     kind          TEXT NOT NULL,
                     key           TEXT NOT NULL,
@@ -235,6 +256,8 @@ public sealed class Database
         AddColumnIfMissing(connection, "devices", "updates_hash", "TEXT");
         AddColumnIfMissing(connection, "devices", "updates_at", "TEXT");
         AddColumnIfMissing(connection, "devices", "group_id", "INTEGER");
+        AddColumnIfMissing(connection, "devices", "caps_scripts", "INTEGER");
+        AddColumnIfMissing(connection, "commands", "output", "TEXT");
         AddColumnIfMissing(connection, "device_updates", "categories", "TEXT");
         AddColumnIfMissing(connection, "devices", "reboot_pending", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(connection, "devices", "updates_error", "TEXT");

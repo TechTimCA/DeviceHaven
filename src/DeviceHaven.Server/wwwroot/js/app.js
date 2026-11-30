@@ -30,6 +30,7 @@
   function el(tag, props = {}, ...children) {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
+      if (v == null || v === false) continue;
       if (k === 'class') node.className = v;
       else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
       else node.setAttribute(k, v);
@@ -71,6 +72,29 @@
     return Date.now() - new Date(device.lastSeen).getTime() < limit;
   }
 
+  /** Polls a job until the PC reports back (or gives up after a few minutes). */
+  async function waitForCommand(id, onUpdate, maxMs = 5 * 60 * 1000) {
+    const started = Date.now();
+    for (;;) {
+      const c = await api(`commands/${id}`);
+      if (onUpdate) onUpdate(c);
+      if (c.status === 'done' || c.status === 'failed') return c;
+      if (Date.now() - started > maxMs) return c;
+      await new Promise((r) => setTimeout(r, Date.now() - started < 20000 ? 1500 : 5000));
+    }
+  }
+
+  /** A list of PC checkboxes; "All PCs" ticked by default. */
+  async function pcCheckboxes(containerId) {
+    if (state.devices.length === 0) {
+      try { state.devices = await api('devices'); } catch { /* shown when signed in */ }
+    }
+    const active = state.devices.filter((d) => !d.revoked);
+    $(containerId).replaceChildren(
+      el('label', {}, el('input', { type: 'checkbox', value: 'all', checked: 'checked', 'data-all': '1' }), `All PCs (${active.length})`),
+      ...active.map((d) => el('label', {}, el('input', { type: 'checkbox', value: d.id }), d.hostname)));
+  }
+
   // ---------- Views ----------
 
   const titles = {
@@ -78,6 +102,8 @@
     updates: ['Updates', 'App and Windows updates waiting on your PCs'],
     alerts: ['Alerts', 'Problems on your PCs, and where you hear about them'],
     reports: ['Reports', 'Patch status, health, hardware and software, ready to export'],
+    apps: ['Apps', 'Install apps on any PC, and choose what people can install themselves'],
+    scripts: ['Scripts', 'Run PowerShell on your PCs and see what it prints'],
     groups: ['Groups & rings', 'Who gets updates first, what installs on its own, and when'],
     messages: ['Messages & restarts', 'Tell users something, or ask PCs to restart'],
     add: ['Add devices', 'Create a code, then install the agent with the MSI'],
@@ -99,6 +125,8 @@
     if (view === 'people') loadPeople();
     if (view === 'groups') loadGroups();
     if (view === 'alerts') loadAlerts();
+    if (view === 'apps') loadCatalog();
+    if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
   }
 
@@ -142,7 +170,8 @@
       const on = isOnline(d);
       return el('tr', {},
         el('td', { class: 'name' }, d.hostname),
-        el('td', {}, el('span', { class: `status ${on ? 'ok' : 'bad'}` }, on ? 'Online' : 'Offline')),
+        el('td', {}, el('span', { class: `status ${on ? 'ok' : 'bad'}` }, on ? 'Online' : 'Offline'),
+          d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null),
         el('td', {}, d.groupName ?? 'Everyone'),
         el('td', {}, d.osName),
         el('td', {}, d.agentVersion),
@@ -507,6 +536,151 @@
 
   $('report-print').addEventListener('click', () => window.print());
 
+  // ---------- Apps ----------
+
+  async function loadCatalog() {
+    const data = state.catalog = await api('catalog');
+    const admin = state.me?.role === 'admin';
+    $('catalog').replaceChildren(...data.apps.map((a) => {
+      const self = el('input', { type: 'checkbox', 'aria-label': `Self-service for ${a.name}` });
+      self.checked = a.selfService;
+      self.disabled = !admin;
+      self.addEventListener('change', async () => {
+        await api(`catalog/${encodeURIComponent(a.id)}`, { method: 'PUT', body: JSON.stringify({ selfService: self.checked }) });
+        showNotice(self.checked ? `${a.name} now appears in the tray menu on every PC (after their next check-in).` : `${a.name} is no longer offered in the tray.`);
+      });
+      return el('tr', {},
+        el('td', { class: 'name' }, a.name),
+        el('td', {}, el('code', {}, a.id)),
+        el('td', {}, a.publisher ?? '–'),
+        el('td', {}, el('label', { class: 'check' }, self, a.selfService ? 'In the tray' : 'Admin only')),
+        el('td', {}, admin ? el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
+          if (!window.confirm(`Take ${a.name} out of the catalog? It stays installed on PCs that have it.`)) return;
+          await api(`catalog/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+          loadCatalog();
+        } }, 'Remove from catalog') : ''));
+    }));
+    $('no-catalog').hidden = data.apps.length > 0;
+    const have = new Set(data.apps.map((a) => a.id.toLowerCase()));
+    $('cat-suggestions').replaceChildren(...data.suggestions.filter((s) => !have.has(s.id.toLowerCase())).map((s) =>
+      el('button', { type: 'button', title: s.id, onclick: async () => {
+        await api('catalog', { method: 'POST', body: JSON.stringify({ id: s.id, name: s.name, publisher: s.publisher, selfService: false }) });
+        loadCatalog();
+      } }, `+ ${s.name}`)));
+    $('appjob-apps').replaceChildren(...data.apps.map((a) => el('label', {}, el('input', { type: 'checkbox', value: a.id }), a.name)));
+    pcCheckboxes('appjob-pcs');
+  }
+
+  $('catalog-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await api('catalog', { method: 'POST', body: JSON.stringify({ id: $('cat-id').value.trim(), name: $('cat-name').value.trim() || null, selfService: $('cat-self').checked }) });
+    $('cat-id').value = ''; $('cat-name').value = ''; $('cat-self').checked = false;
+    loadCatalog();
+  });
+
+  $('appjob-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const uninstall = e.submitter?.dataset.action === 'uninstall';
+    const appIds = [...$('appjob-apps').querySelectorAll('input:checked')].map((b) => b.value);
+    if (appIds.length === 0) { showNotice('Pick at least one app.'); return; }
+    const deviceIds = chosenDevices('appjob-pcs');
+    if (deviceIds && deviceIds.length === 0) { showNotice('Pick at least one PC.'); return; }
+    if (uninstall && !window.confirm(`Remove ${appIds.length} app(s) from ${deviceIds ? deviceIds.length : 'every'} PC?`)) return;
+    const r = await api('catalog/jobs', { method: 'POST', body: JSON.stringify({ appIds, deviceIds, uninstall }) });
+    $('appjob-sent').textContent = `${uninstall ? 'Removing' : 'Installing'} on ${r.devices} PC${r.devices === 1 ? '' : 's'}. Users get a notification when it's done.`;
+    $('appjob-sent').hidden = false;
+    setTimeout(() => { $('appjob-sent').hidden = true; }, 6000);
+  });
+
+  // ---------- Scripts ----------
+
+  let editingScript = null;
+
+  async function loadScripts() {
+    state.scripts = await api('scripts');
+    const admin = state.me?.role === 'admin';
+    $('scripts').replaceChildren(...state.scripts.map((s) => el('tr', {},
+      el('td', { class: 'name' }, s.name),
+      el('td', {}, s.description ?? ''),
+      el('td', {}, `${s.timeoutSeconds} s`),
+      el('td', {}, `${ago(s.updatedAt)} by ${s.updatedBy}`),
+      el('td', {}, el('div', { class: 'row-actions' },
+        el('button', { type: 'button', class: 'btn small', onclick: () => editScript(s) }, admin ? 'Open' : 'View'),
+        admin ? el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
+          if (!window.confirm(`Delete the script "${s.name}"?`)) return;
+          await api(`scripts/${s.id}`, { method: 'DELETE' });
+          if (editingScript?.id === s.id) newScript();
+          loadScripts();
+        } }, 'Delete') : null)))));
+    $('no-scripts').hidden = state.scripts.length > 0;
+    pcCheckboxes('sf-pcs');
+  }
+
+  function editScript(s) {
+    editingScript = s;
+    $('sf-title').textContent = s.name;
+    $('sf-name').value = s.name;
+    $('sf-desc').value = s.description ?? '';
+    $('sf-timeout').value = s.timeoutSeconds;
+    $('sf-body').value = s.body;
+    $('script-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function newScript() {
+    editingScript = null;
+    $('sf-title').textContent = 'New script';
+    for (const id of ['sf-name', 'sf-desc', 'sf-body']) $(id).value = '';
+    $('sf-timeout').value = 300;
+  }
+  $('sf-new').addEventListener('click', newScript);
+
+  $('sf-save').addEventListener('click', async () => {
+    if (!$('sf-name').value.trim() || !$('sf-body').value.trim()) { showNotice('Give the script a name and some PowerShell.'); return; }
+    const body = JSON.stringify({ name: $('sf-name').value.trim(), description: $('sf-desc').value.trim() || null, body: $('sf-body').value, timeoutSeconds: Number($('sf-timeout').value) });
+    const r = editingScript
+      ? await api(`scripts/${editingScript.id}`, { method: 'PUT', body })
+      : await api('scripts', { method: 'POST', body });
+    await loadScripts();
+    const saved = state.scripts.find((s) => s.id === (editingScript?.id ?? r.id));
+    if (saved) { editingScript = saved; $('sf-title').textContent = saved.name; }
+    $('sf-saved').hidden = false;
+    setTimeout(() => { $('sf-saved').hidden = true; }, 2500);
+  });
+
+  $('script-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const deviceIds = chosenDevices('sf-pcs');
+    if (deviceIds && deviceIds.length === 0) { showNotice('Pick at least one PC.'); return; }
+    const count = deviceIds ? deviceIds.length : state.devices.filter((d) => !d.revoked).length;
+    const name = $('sf-name').value.trim() || 'Quick script';
+    if (!window.confirm(`Run "${name}" as SYSTEM on ${count} PC${count === 1 ? '' : 's'}?`)) return;
+    const r = await api('scripts/run', { method: 'POST', body: JSON.stringify({ name, body: $('sf-body').value, timeoutSeconds: Number($('sf-timeout').value), deviceIds }) });
+    showScriptResults(name, r.jobs);
+  });
+
+  function showScriptResults(name, jobs) {
+    $('script-results-card').hidden = false;
+    $('sr-title').textContent = `Results: ${name}`;
+    $('sr-note').textContent = 'PCs with a live connection answer within seconds; others at their next check-in.';
+    const host = (id) => state.devices.find((d) => d.id === id)?.hostname ?? id;
+    $('script-results').replaceChildren(...jobs.map((j) => {
+      const status = el('span', { class: 'pill' }, j.blocked ? 'Blocked on this PC' : 'Waiting for the PC');
+      const out = el('pre', { class: 'output', hidden: '' });
+      const row = el('div', { class: 'result' }, el('div', { class: 'result-head' }, host(j.deviceId), status), out);
+      waitForCommand(j.commandId, (c) => {
+        if (c.status === 'sent') status.textContent = 'Running…';
+        if (c.status === 'done' || c.status === 'failed') {
+          status.className = `pill ${c.status === 'done' ? 'approved' : 'failed'}`;
+          status.textContent = c.status === 'done' ? `Finished · ${c.result}` : `Failed · ${c.result ?? ''}`;
+          out.textContent = c.output || '(no output)';
+          out.hidden = false;
+        }
+      }, 65 * 60 * 1000).catch(() => {});
+      return row;
+    }));
+    $('script-results-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
   // ---------- Messages and restarts ----------
 
   function fillTargets() {
@@ -559,6 +733,110 @@
     'inventory.scan': 'Scan inventory', 'updates.scan': 'Look for updates', 'apps.upgrade': 'Install app updates',
     'windows.install': 'Install Windows updates', 'notify': 'Message', 'restart.request': 'Restart request',
   };
+
+  /** Processes, services, event log, apps and scripts for one PC. */
+  function remoteTools(d) {
+    const out = el('div', { class: 'tools-out' });
+    const blocked = d.scriptsAllowed === false;
+    const note = blocked
+      ? el('div', { class: 'callout warn' }, 'This PC was installed with ALLOWSCRIPTS=0, so it refuses scripts and remote tools. App installs still work.')
+      : el('p', { class: 'muted small' }, d.live ? 'Live: answers within seconds.' : `Answers at its next check-in (within ${state.settings.checkInSeconds} s), or within seconds once its live connection is up.`);
+
+    async function run(body, label, render) {
+      out.replaceChildren(el('p', { class: 'muted' }, `${label}: waiting for ${d.hostname}…`));
+      const r = await api(`devices/${d.id}/tools`, { method: 'POST', body: JSON.stringify(body) });
+      const c = await waitForCommand(r.commandId);
+      if (c.status !== 'done') { out.replaceChildren(el('div', { class: 'callout warn' }, c.result ?? 'No answer yet. The PC may be offline.')); return; }
+      render(c);
+    }
+
+    function table(headers, rows, filterable) {
+      const body = el('tbody', {}, ...rows.map((r) => r.row));
+      const wrap = el('div', { class: 'table-wrap' }, el('table', {}, el('thead', {}, el('tr', {}, ...headers.map((h) => el('th', {}, h)))), body));
+      if (!filterable) return [wrap];
+      const search = el('input', { type: 'search', placeholder: 'Filter' });
+      search.addEventListener('input', () => {
+        const t = search.value.toLowerCase();
+        rows.forEach((r) => { r.row.hidden = t && !r.text.toLowerCase().includes(t); });
+      });
+      return [search, wrap];
+    }
+
+    const processes = () => run({ kind: 'system.processes' }, 'Processes', (c) => {
+      const list = JSON.parse(c.output || '[]');
+      out.replaceChildren(...table(['Process', 'PID', 'Memory', 'CPU time', ''], list.map((p) => ({
+        text: `${p.name} ${p.pid}`,
+        row: el('tr', {}, el('td', { class: 'name' }, p.name), el('td', {}, p.pid), el('td', {}, bytes(p.memoryBytes)), el('td', {}, `${p.cpuSeconds} s`),
+          el('td', {}, el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
+            if (!window.confirm(`Stop ${p.name} (${p.pid}) on ${d.hostname}? Unsaved work in it will be lost.`)) return;
+            await run({ kind: 'system.kill', pid: p.pid, name: p.name }, `Stopping ${p.name}`, (k) => { showNotice(k.result); processes(); });
+          } }, 'Stop'))),
+      })), true));
+    });
+
+    const services = () => run({ kind: 'system.services' }, 'Services', (c) => {
+      const list = JSON.parse(c.output || '[]');
+      const act = (s, action) => el('button', { type: 'button', class: 'btn small', onclick: () =>
+        run({ kind: 'system.service', name: s.name, action }, `${action} ${s.displayName}`, (k) => { showNotice(k.result); services(); }) }, action[0].toUpperCase() + action.slice(1));
+      out.replaceChildren(...table(['Service', 'Status', 'Start type', ''], list.map((s) => ({
+        text: `${s.displayName} ${s.name} ${s.status}`,
+        row: el('tr', {}, el('td', { class: 'name', title: s.name }, s.displayName), el('td', { class: s.status === 'Running' ? '' : 'warn-cell' }, s.status), el('td', {}, s.startType),
+          el('td', {}, el('div', { class: 'row-actions' }, s.status === 'Running' ? act(s, 'restart') : act(s, 'start'), s.status === 'Running' ? act(s, 'stop') : null))),
+      })), true));
+    });
+
+    const logSelect = el('select', { class: 'group-select', 'aria-label': 'Event log' },
+      ...['System', 'Application', 'Setup', 'Microsoft-Windows-Windows Defender/Operational', 'Microsoft-Windows-WindowsUpdateClient/Operational']
+        .map((l) => el('option', { value: l }, l.replace('Microsoft-Windows-', '').replace('/Operational', ''))));
+    const events = () => run({ kind: 'system.events', log: logSelect.value, hours: 72, errorsOnly: true }, 'Event log', (c) => {
+      const list = JSON.parse(c.output || '[]');
+      if (list.length === 0) { out.replaceChildren(el('p', { class: 'muted' }, 'No errors or warnings in the last 3 days.')); return; }
+      out.replaceChildren(...table(['When', 'Level', 'Source', 'ID', 'Message'], list.map((e) => ({
+        text: `${e.source} ${e.message}`,
+        row: el('tr', {}, el('td', {}, new Date(e.at).toLocaleString()), el('td', { class: e.level === 'Error' || e.level === 'Critical' ? 'bad-cell' : 'warn-cell' }, e.level),
+          el('td', {}, e.source), el('td', {}, e.eventId), el('td', {}, e.message)),
+      })), true));
+    });
+
+    // Apps from the catalog, and saved scripts
+    const appSelect = el('select', { class: 'group-select', 'aria-label': 'App' }, el('option', { value: '' }, 'Choose an app…'));
+    const scriptSelect = el('select', { class: 'group-select', 'aria-label': 'Script' }, el('option', { value: '' }, 'Choose a script…'));
+    Promise.all([api('catalog'), api('scripts')]).then(([cat, scripts]) => {
+      appSelect.append(...cat.apps.map((a) => el('option', { value: a.id }, a.name)));
+      scriptSelect.append(...scripts.map((s) => el('option', { value: s.id }, s.name)));
+    }).catch(() => {});
+    const appJob = async (uninstall) => {
+      if (!appSelect.value) { showNotice('Choose an app first (add apps on the Apps page).'); return; }
+      await api('catalog/jobs', { method: 'POST', body: JSON.stringify({ appIds: [appSelect.value], deviceIds: [d.id], uninstall }) });
+      showNotice(`${uninstall ? 'Removing' : 'Installing'} ${appSelect.selectedOptions[0].textContent} on ${d.hostname}.`);
+    };
+    const runScript = async () => {
+      if (!scriptSelect.value) { showNotice('Choose a saved script first (write them on the Scripts page).'); return; }
+      const name = scriptSelect.selectedOptions[0].textContent;
+      if (!window.confirm(`Run "${name}" as SYSTEM on ${d.hostname}?`)) return;
+      out.replaceChildren(el('p', { class: 'muted' }, `Running ${name} on ${d.hostname}…`));
+      const r = await api('scripts/run', { method: 'POST', body: JSON.stringify({ scriptId: Number(scriptSelect.value), deviceIds: [d.id] }) });
+      const c = await waitForCommand(r.jobs[0].commandId, null, 65 * 60 * 1000);
+      out.replaceChildren(el('p', {}, el('span', { class: `pill ${c.status === 'done' ? 'approved' : 'failed'}` }, `${name} · ${c.result ?? c.status}`)),
+        el('pre', { class: 'output' }, c.output || '(no output)'));
+    };
+
+    return [
+      el('h3', {}, 'Remote tools'),
+      note,
+      el('div', { class: 'tools-bar' },
+        el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: processes }, 'Processes'),
+        el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: services }, 'Services'),
+        logSelect,
+        el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: events }, 'Event log')),
+      el('div', { class: 'tools-bar' }, appSelect,
+        el('button', { type: 'button', class: 'btn small', onclick: () => appJob(false) }, 'Install'),
+        el('button', { type: 'button', class: 'btn small', onclick: () => appJob(true) }, 'Remove'),
+        scriptSelect,
+        el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: runScript }, 'Run script')),
+      out,
+    ];
+  }
 
   async function openDevice(id) {
     const [detail, upd, jobs] = await Promise.all([api(`devices/${id}`), api(`devices/${id}/updates`), api(`devices/${id}/commands`)]);
@@ -619,6 +897,9 @@
     parts.push(el('div', { class: 'inline-form' }, el('span', {}, 'Restart within'), restartSelect,
       el('button', { type: 'button', class: 'btn small', onclick: () =>
         sendCommand(id, { kind: 'restart.request', deadlineMinutes: Number(restartSelect.value) }, `Restart requested on ${d.hostname}.`) }, 'Request restart')));
+
+    // Remote tools
+    if (state.me?.role === 'admin') parts.push(...remoteTools(d));
 
     // Updates
     parts.push(el('h3', {}, `Updates waiting (${upd.updates.length})`));
@@ -748,6 +1029,7 @@
     $('set-updatescan').value = state.settings.updateScanHours;
     $('set-restart').value = state.settings.restartDeadlineHours;
     $('set-tray').checked = state.settings.showTrayIcon;
+    $('set-live').checked = state.settings.liveConnection !== false;
     $('set-n-updates').checked = state.settings.notifyUpdates !== false;
     $('set-n-restart').checked = state.settings.notifyRestart !== false;
     $('set-n-health').checked = state.settings.notifyHealth !== false;
@@ -766,6 +1048,7 @@
         updateScanHours: Number($('set-updatescan').value),
         restartDeadlineHours: Number($('set-restart').value),
         showTrayIcon: $('set-tray').checked,
+        liveConnection: $('set-live').checked,
         notifyUpdates: $('set-n-updates').checked,
         notifyRestart: $('set-n-restart').checked,
         notifyHealth: $('set-n-health').checked,

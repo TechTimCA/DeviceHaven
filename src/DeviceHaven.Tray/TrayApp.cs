@@ -15,7 +15,7 @@ internal sealed unsafe class TrayApp
     private const string Caption = "DeviceHaven";
     private const uint CallbackMessage = WM_APP + 1;
     private const nuint PollTimer = 1;
-    private const int MenuRestart = 10, MenuRecent = 11, MenuAbout = 12;
+    private const int MenuRestart = 10, MenuRecent = 11, MenuAbout = 12, MenuAppBase = 1000;
 
     private static TrayApp? _instance;
 
@@ -277,6 +277,20 @@ internal sealed unsafe class TrayApp
             AppendMenu(menu, MF_STRING | MF_GRAYED, 0, $"Last check-in: {Ago(last)}");
         AppendMenu(menu, MF_SEPARATOR, 0, null);
         if (_status?.Restart is { Initiated: false }) AppendMenu(menu, MF_STRING, MenuRestart, "Restart now…");
+
+        // Self-service: apps your IT admin offers. Picking one asks the server, which checks it again.
+        var apps = _status?.SelfService ?? [];
+        var busy = _status?.AppsInProgress ?? [];
+        nint appsMenu = 0;
+        if (apps.Count > 0 || busy.Count > 0)
+        {
+            appsMenu = CreatePopupMenu();
+            foreach (var name in busy) AppendMenu(appsMenu, MF_STRING | MF_GRAYED, 0, $"Installing {name}…");
+            if (busy.Count > 0 && apps.Count > 0) AppendMenu(appsMenu, MF_SEPARATOR, 0, null);
+            for (var i = 0; i < apps.Count && i < 100; i++)
+                AppendMenu(appsMenu, MF_STRING, (nuint)(MenuAppBase + i), apps[i].Name.Replace("&", "&&", StringComparison.Ordinal));
+            AppendMenu(menu, MF_POPUP, (nuint)appsMenu, "Install software");
+        }
         AppendMenu(menu, MF_STRING, MenuRecent, "Recent notifications");
         AppendMenu(menu, MF_STRING, MenuAbout, "About DeviceHaven");
 
@@ -285,7 +299,13 @@ internal sealed unsafe class TrayApp
         SetForegroundWindow(_hwnd);
         var choice = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.X, p.Y, _hwnd, 0);
         PostMessage(_hwnd, WM_NULL, 0, 0);
-        DestroyMenu(menu);
+        DestroyMenu(menu);   // also destroys the apps submenu attached to it
+
+        if (choice >= MenuAppBase && choice - MenuAppBase < apps.Count)
+        {
+            RequestApp(apps[choice - MenuAppBase]);
+            return;
+        }
 
         switch (choice)
         {
@@ -296,6 +316,19 @@ internal sealed unsafe class TrayApp
                     Caption, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
                 break;
         }
+    }
+
+    private void RequestApp(CatalogApp app)
+    {
+        var ask = $"Install {app.Name}?\n\nIt installs in the background, so you can keep working. You'll get a notification when it's ready.";
+        if (MessageBox(_hwnd, ask, Caption, MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) != IDYES) return;
+        var reply = AgentPipeClient.Send(new TrayRequest(TrayActions.InstallApp, AppId: app.Id));
+        if (reply is not { Ok: true })
+        {
+            MessageBox(_hwnd, reply?.Message ?? "The DeviceHaven agent isn't responding. Try again in a minute.", Caption,
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+        }
+        Poll();
     }
 
     private void ShowStatusWindow()

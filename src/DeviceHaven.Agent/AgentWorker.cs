@@ -46,6 +46,9 @@ public sealed class AgentWorker : BackgroundService
 
     public CommandRunner Runner => _runner;
 
+    /// <summary>Lets the tray (or anything else) ask for a check-in now.</summary>
+    public void CheckInSoon() => Wake();
+
     /// <summary>Check in early: a job finished, so the server should hear about it soon.</summary>
     private void Wake()
     {
@@ -59,6 +62,7 @@ public sealed class AgentWorker : BackgroundService
     {
         LowerPriority();
         var jobs = Task.Run(() => _runner.RunAsync(stoppingToken), stoppingToken);
+        var live = Task.Run(() => new LiveLink(_store, Wake, _log).RunAsync(stoppingToken), stoppingToken);
         var failures = 0;
 
         while (!stoppingToken.IsCancellationRequested)
@@ -96,6 +100,7 @@ public sealed class AgentWorker : BackgroundService
         }
 
         try { await jobs.ConfigureAwait(false); } catch (OperationCanceledException) { }
+        try { await live.ConfigureAwait(false); } catch (OperationCanceledException) { }
     }
 
     /// <summary>One enrol-or-check-in cycle. Returns how long to wait before the next.</summary>
@@ -171,16 +176,21 @@ public sealed class AgentWorker : BackgroundService
             _ = Task.Run(() => _runner.ScanUpdatesAsync(ct), ct);
 
         var results = state.PendingResults.ToList();
+        var selfService = state.SelfServiceRequests.ToList();
         var sendUpdates = state.Updates is not null && state.UpdatesHash != state.AcceptedUpdatesHash;
         var request = new CheckInRequest(AgentInfo.Version, DateTimeOffset.UtcNow, hash, inventory,
-            results.Count > 0 ? results : null, state.UpdatesHash, sendUpdates ? state.Updates : null);
+            results.Count > 0 ? results : null, state.UpdatesHash, sendUpdates ? state.Updates : null,
+            selfService.Count > 0 ? selfService : null, _runner.Capabilities());
 
         var response = await CheckInAsync(client, token, request, ct).ConfigureAwait(false);
 
         var sentIds = results.Select(r => r.Id).ToHashSet();
+        var sentRequests = selfService.Select(r => r.RequestId).ToHashSet();
         state = _store.Update(s =>
         {
             s.PendingResults.RemoveAll(r => sentIds.Contains(r.Id));
+            s.SelfServiceRequests.RemoveAll(r => sentRequests.Contains(r.RequestId));
+            s.SelfService = response.SelfService?.Where(a => PackageIds.IsValid(a.Id)).Take(100).ToList() ?? [];
             s.LastInventoryHash = hash;
             s.LastInventoryAt = collectedAt;
             if (due) s.LastInventoryAgentVersion = AgentInfo.Version;
