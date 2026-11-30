@@ -94,7 +94,9 @@ jobs:
             $p = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
             if ($p.ExitCode -notin 0, 3010) { throw "msiexec $msiArgs failed with exit code $($p.ExitCode)" }
           }
-          function Api([string]$path) { Invoke-RestMethod "https://localhost:8443/api/admin/$path" }
+          $script:auth = @{}
+          function Api([string]$path) { Invoke-RestMethod "https://localhost:8443/api/admin/$path" -Headers $script:auth }
+          function Post([string]$path, [string]$body) { Invoke-RestMethod -Method Post "https://localhost:8443/api/admin/$path" -Headers $script:auth -ContentType 'application/json' -Body $body }
           function WaitFor([scriptblock]$check, [int]$seconds, [string]$what) {
             $deadline = (Get-Date).AddSeconds($seconds)
             while ((Get-Date) -lt $deadline) {
@@ -115,6 +117,18 @@ jobs:
           # 2. Upgrade both silently, with no properties
           Install "/i `"$msi\DeviceHaven-Server.msi`" /qn /l*v `"$logs\server-upgrade.log`""
           WaitFor { Invoke-RestMethod https://localhost:8443/api/health } 90 'upgraded server' | Out-Null
+
+          # From 0.3 the admin API needs sign-in. Unsigned requests must be refused...
+          try { Invoke-RestMethod https://localhost:8443/api/admin/devices | Out-Null; throw 'Admin API answered without sign-in' }
+          catch { if ($_.Exception.Response.StatusCode.value__ -ne 401) { throw } }
+          "Admin API refuses requests without sign-in"
+          # ...and the server's break-glass tool makes an API key for scripts like this one.
+          $key = (& "$env:ProgramFiles\DeviceHaven\Server\DeviceHaven.Server.exe" create-api-key --name build-test --role admin | Select-Object -Last 1).Trim()
+          if ($key -notlike 'dhk_*') { throw "create-api-key didn't return a key: '$key'" }
+          $script:auth = @{ Authorization = "Bearer $key" }
+          $status = Invoke-RestMethod https://localhost:8443/api/auth/status
+          if (-not $status.setupRequired) { throw 'First-run setup should still be offered' }
+          "API key created with the server tool; first-run setup is waiting"
           if (@(Api 'devices').Count -ne 1) { throw 'The device list was lost in the server upgrade' }
           "Server upgraded; device list kept"
           if (-not (Test-Path "$env:PUBLIC\Desktop\DeviceHaven Console.url")) { throw 'No desktop icon for the console' }
@@ -134,11 +148,11 @@ jobs:
           "Tray app installed, starts at sign-in, in the Start menu"
 
           $id = $upgraded.id
-          Invoke-RestMethod -Method Post "https://localhost:8443/api/admin/devices/$id/commands" -ContentType 'application/json' -Body '{"kind":"notify","title":"Test","message":"Hello from the build"}' | Out-Null
+          Post "devices/$id/commands" '{"kind":"notify","title":"Test","message":"Hello from the build"}' | Out-Null
           $done = WaitFor { Api "devices/$id/commands" | Where-Object { $_.kind -eq 'notify' -and $_.status -eq 'done' } } 180 'message delivered'
           "Message delivered: $($done.result)"
 
-          Invoke-RestMethod -Method Post "https://localhost:8443/api/admin/devices/$id/commands" -ContentType 'application/json' -Body '{"kind":"updates.scan"}' | Out-Null
+          Post "devices/$id/commands" '{"kind":"updates.scan"}' | Out-Null
           $scan = WaitFor { $u = Api "devices/$id/updates"; if ($u.scannedAt) { $u } } 600 'update scan'
           "Update scan: {0} update(s) waiting; restart pending: {1}; notes: {2}" -f @($scan.updates).Count, $scan.rebootPending, $scan.error
           @($scan.updates) | Select-Object -First 8 | ForEach-Object { "  [{0}] {1} {2}" -f $_.kind, $_.title, $_.availableVersion }
@@ -148,7 +162,7 @@ jobs:
 
           # 4. Fresh agent install on top (props given again) keeps working and keeps the code out of the log
           Install "/x `"$msi\DeviceHaven-Agent.msi`" /qn /l*v `"$logs\agent-uninstall.log`""
-          $code2 = Invoke-RestMethod -Method Post https://localhost:8443/api/admin/enrollment-codes -ContentType 'application/json' -Body '{"validHours":1,"maxUses":1}'
+          $code2 = Post 'enrollment-codes' '{"validHours":1,"maxUses":1}'
           Install "/i `"$msi\DeviceHaven-Agent.msi`" /qn SERVERURL=`"https://localhost:8443`" FINGERPRINT=`"$($code2.fingerprint)`" ENROLLCODE=`"$($code2.code)`" /l*v `"$logs\agent-install.log`""
           if (Select-String -Path "$logs\agent-install.log" -SimpleMatch $code2.code -Quiet) { throw 'Enrolment code was written to the install log' }
           if ((Get-Service DeviceHavenAgent).Status -ne 'Running') { throw 'Agent service is not running after a fresh install' }

@@ -33,6 +33,7 @@ if (OperatingSystem.IsWindows()) dataProtection.ProtectKeysWithDpapi(protectToLo
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(new Database(dataDirectory));
 builder.Services.AddSingleton<Store>();
+builder.Services.AddSingleton<AuthService>();
 builder.Services.AddSingleton(sp => new CertificateProvider(
     dataDirectory, sp.GetRequiredService<IDataProtectionProvider>(), sp.GetRequiredService<ILogger<CertificateProvider>>()));
 
@@ -53,6 +54,10 @@ builder.Services.AddRateLimiter(o =>
             Window = TimeSpan.FromMinutes(1),
             QueueLimit = 0,
         }));
+    // Sign-in attempts: 10 a minute from one address, on top of the per-account lock.
+    o.AddPolicy(AuthEndpoints.LoginRateLimit, http => RateLimitPartition.GetFixedWindowLimiter(
+        http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = Math.Max(1, options.LoginPerMinute), Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
 
 // HTTPS only, with the server's own certificate. (Tests use an in-memory server instead.)
@@ -78,6 +83,9 @@ var app = builder.Build();
 
 app.Services.GetRequiredService<Database>().Migrate();
 
+if (args.Length > 0 && ServerCli.IsCommand(args[0]))
+    return ServerCli.Run(args, app.Services);
+
 app.Use(async (context, next) =>
 {
     var headers = context.Response.Headers;
@@ -85,7 +93,8 @@ app.Use(async (context, next) =>
     headers["X-Frame-Options"] = "DENY";
     headers["Referrer-Policy"] = "no-referrer";
     headers["Strict-Transport-Security"] = "max-age=31536000";
-    headers["Content-Security-Policy"] = "default-src 'self'; frame-ancestors 'none'";
+    headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
+    headers["Cache-Control"] = context.Request.Path.StartsWithSegments("/api") ? "no-store" : "no-cache";
     await next();
 });
 
@@ -97,6 +106,7 @@ app.UseStaticFiles();
 
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 app.MapAgentEndpoints();
+app.MapAuthEndpoints();
 app.MapAdminEndpoints();
 
 if (!app.Environment.IsEnvironment("Testing"))
@@ -108,5 +118,6 @@ if (!app.Environment.IsEnvironment("Testing"))
 }
 
 app.Run();
+return 0;
 
 public partial class Program;

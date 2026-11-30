@@ -135,6 +135,44 @@ public sealed class Database
             """;
         command.ExecuteNonQuery();
 
+        // Version 0.3: people who sign in to the console, their sessions, and API keys.
+        using (var auth = connection.CreateCommand())
+        {
+            auth.CommandText = """
+                CREATE TABLE IF NOT EXISTS users (
+                    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    password_hash  TEXT NOT NULL,
+                    role           TEXT NOT NULL,
+                    totp_secret    TEXT,
+                    totp_pending   TEXT,
+                    totp_last_step INTEGER NOT NULL DEFAULT 0,
+                    created_at     TEXT NOT NULL,
+                    last_login_at  TEXT,
+                    failed_logins  INTEGER NOT NULL DEFAULT 0,
+                    locked_until   TEXT
+                );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    stage      INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    ip         TEXT
+                );
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name         TEXT NOT NULL,
+                    key_hash     TEXT NOT NULL UNIQUE,
+                    role         TEXT NOT NULL,
+                    created_at   TEXT NOT NULL,
+                    created_by   TEXT NOT NULL,
+                    last_used_at TEXT
+                );
+                """;
+            auth.ExecuteNonQuery();
+        }
+
         // Version 0.1.9: devices.primary_ip (the PC's own main IPv4 address).
         AddColumnIfMissing(connection, "devices", "primary_ip", "TEXT");
 

@@ -18,7 +18,7 @@ public sealed class UpdatesAndCommandsTests : IDisposable
     private readonly HttpClient _admin;
     private readonly string _agentDir = Path.Combine(Path.GetTempPath(), "devicehaven-agent-tests", Guid.NewGuid().ToString("N"));
 
-    public UpdatesAndCommandsTests() => _admin = _factory.CreateClient();
+    public UpdatesAndCommandsTests() => _admin = _factory.CreateAdminClient();
 
     public void Dispose()
     {

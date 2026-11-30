@@ -30,6 +30,7 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
         builder.UseSetting("DeviceHaven:DataDirectory", DataDirectory);
         builder.UseSetting("DeviceHaven:PublicUrl", "https://devicehaven.test:8443");
         builder.UseSetting("DeviceHaven:EnrollPerMinute", "1000");
+        builder.UseSetting("DeviceHaven:LoginPerMinute", "1000");
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<TimeProvider>();
@@ -44,9 +45,30 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
         try { Directory.Delete(DataDirectory, recursive: true); } catch (IOException) { }
     }
 
+    private string? _adminKey;
+
+    /// <summary>An HTTPS client signed in with an admin API key.</summary>
+    public HttpClient CreateAdminClient(string role = "admin")
+    {
+        var client = CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
+        var key = role == "admin"
+            ? _adminKey ??= Services.GetRequiredService<Security.AuthService>().CreateApiKey("tests", role, "tests").Key
+            : Services.GetRequiredService<Security.AuthService>().CreateApiKey("tests-" + role, role, "tests").Key;
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+        return client;
+    }
+
+    /// <summary>An HTTPS client with no credentials, keeping cookies like a browser.</summary>
+    public HttpClient CreateBrowserClient()
+    {
+        var client = CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), HandleCookies = true });
+        client.DefaultRequestHeaders.Add(Endpoints.AuthEndpoints.CsrfHeader, "1");
+        return client;
+    }
+
     public async Task<string> CreateCodeAsync(int validHours = 24)
     {
-        using var client = CreateClient();
+        using var client = CreateAdminClient();
         var response = await client.PostAsJsonAsync("/api/admin/enrollment-codes", new { validHours });
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadFromJsonAsync<EnrollmentCodeResponse>();

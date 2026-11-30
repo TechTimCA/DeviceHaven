@@ -54,6 +54,9 @@ public static class Secrets
         return secret.Length >= 40;
     }
 
+    /// <summary>A 256-bit random token for sessions and API keys.</summary>
+    public static string NewOpaqueToken() => Base64Url(RandomNumberGenerator.GetBytes(32));
+
     /// <summary>SHA-256 is enough here: every secret is long and random, never a password.</summary>
     public static string Hash(string value) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));

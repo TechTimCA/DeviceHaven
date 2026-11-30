@@ -1,4 +1,3 @@
-using System.Net;
 using DeviceHaven.Server.Data;
 using DeviceHaven.Server.Security;
 using DeviceHaven.Shared;
@@ -24,9 +23,14 @@ public sealed record ApproveRequest(IReadOnlyList<ApprovalItem> Items);
 
 public sealed record ServerInfo(string Version, string ServerUrl, string Fingerprint, int DeviceCount);
 
+public sealed record NewUserRequest(string? Username, string? Password, string? Role);
+public sealed record RoleRequest(string? Role);
+public sealed record NewApiKeyRequest(string? Name, string? Role);
+public sealed record Me(string Name, string Role);
+
 /// <summary>
-/// Dashboard API. Until admin sign-in with two-step verification lands,
-/// these endpoints only answer requests made on the server itself.
+/// Dashboard API. Every request needs a signed-in person (who has passed
+/// two-step sign-in) or an API key. Read-only accounts can look but not change.
 /// </summary>
 public static class AdminEndpoints
 {
@@ -34,14 +38,108 @@ public static class AdminEndpoints
     {
         var admin = app.MapGroup("/api/admin").AddEndpointFilter(async (context, next) =>
         {
-            var ip = context.HttpContext.Connection.RemoteIpAddress;
-            if (ip is null || !IPAddress.IsLoopback(ip))
-            {
-                return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "local_only",
-                    "The admin API is only available on the server itself until admin sign-in is enabled.");
-            }
+            var http = context.HttpContext;
+            var principal = AuthEndpoints.Resolve(http, http.RequestServices.GetRequiredService<AuthService>());
+            if (principal is null)
+                return AgentEndpoints.Error(StatusCodes.Status401Unauthorized, "signin_required", "Please sign in.");
+
+            var reading = HttpMethods.IsGet(http.Request.Method);
+            if (!reading && !principal.IsApiKey && !http.Request.Headers.ContainsKey(AuthEndpoints.CsrfHeader))
+                return AgentEndpoints.Error(StatusCodes.Status400BadRequest, "csrf", "Missing request header.");
+            if (!reading && !principal.IsAdmin)
+                return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "read_only", "Your account can view but not change anything.");
+
+            CurrentPrincipal.Value = principal;
             return await next(context);
         });
+
+        admin.MapGet("/me", () => new Me(CurrentPrincipal.Value!.Name, CurrentPrincipal.Value.Role));
+
+        // ---------- People and API keys (admins only) ----------
+
+        admin.MapGet("/users", (AuthService users) =>
+            RequireAdmin() ?? Results.Ok(users.ListUsers()));
+
+        admin.MapPost("/users", (NewUserRequest request, AuthService users, Store store) =>
+        {
+            if (RequireAdmin() is { } denied) return denied;
+            var role = request.Role ?? Roles.Viewer;
+            if (!Roles.IsValid(role)) return AgentEndpoints.Error(400, "invalid_role", "Role must be admin or viewer.");
+            if (AuthService.UsernameProblem(request.Username) is { } u) return AgentEndpoints.Error(400, "invalid_username", u);
+            if (Passwords.Problem(request.Password, request.Username) is { } p) return AgentEndpoints.Error(400, "weak_password", p);
+            if (users.CreateUser(request.Username!, request.Password!, role) is not { } id)
+                return AgentEndpoints.Error(409, "exists", "That username is already taken.");
+            store.Audit(Actor, "user.created", request.Username!.Trim(), $"Role {role}");
+            return Results.Ok(new { id });
+        });
+
+        admin.MapPut("/users/{id:long}/role", (long id, RoleRequest request, AuthService users, Store store) =>
+        {
+            if (RequireAdmin() is { } denied) return denied;
+            if (!Roles.IsValid(request.Role)) return AgentEndpoints.Error(400, "invalid_role", "Role must be admin or viewer.");
+            var target = users.ListUsers().FirstOrDefault(x => x.Id == id);
+            if (target is null) return Results.NotFound();
+            if (target.Role == Roles.Admin && request.Role != Roles.Admin && users.CountAdmins() == 1)
+                return AgentEndpoints.Error(409, "last_admin", "There must always be at least one admin.");
+            users.SetRole(id, request.Role!);
+            store.Audit(Actor, "user.role_changed", target.Username, request.Role);
+            return Results.NoContent();
+        });
+
+        admin.MapPost("/users/{id:long}/reset-mfa", (long id, AuthService users, Store store) =>
+        {
+            if (RequireAdmin() is { } denied) return denied;
+            var target = users.ListUsers().FirstOrDefault(x => x.Id == id);
+            if (target is null || !users.ResetMfa(id)) return Results.NotFound();
+            store.Audit(Actor, "user.mfa_reset", target.Username);
+            return Results.NoContent();
+        });
+
+        admin.MapPost("/users/{id:long}/reset-password", (long id, AuthService users, Store store) =>
+        {
+            if (RequireAdmin() is { } denied) return denied;
+            var target = users.ListUsers().FirstOrDefault(x => x.Id == id);
+            if (target is null) return Results.NotFound();
+            var password = Passwords.NewRandom();
+            users.SetPassword(id, password);
+            store.Audit(Actor, "user.password_reset", target.Username);
+            return Results.Ok(new { password });
+        });
+
+        admin.MapDelete("/users/{id:long}", (long id, AuthService users, Store store) =>
+        {
+            if (RequireAdmin() is { } denied) return denied;
+            var target = users.ListUsers().FirstOrDefault(x => x.Id == id);
+            if (target is null) return Results.NotFound();
+            if (target.Role == Roles.Admin && users.CountAdmins() == 1)
+                return AgentEndpoints.Error(409, "last_admin", "You can't remove the last admin.");
+            users.DeleteUser(id);
+            store.Audit(Actor, "user.deleted", target.Username);
+            return Results.NoContent();
+        });
+
+        admin.MapGet("/api-keys", (AuthService users) => RequireAdmin() ?? Results.Ok(users.ListApiKeys()));
+
+        admin.MapPost("/api-keys", (NewApiKeyRequest request, AuthService users, Store store) =>
+        {
+            if (RequireAdmin() is { } denied) return denied;
+            var role = request.Role ?? Roles.Viewer;
+            if (!Roles.IsValid(role)) return AgentEndpoints.Error(400, "invalid_role", "Role must be admin or viewer.");
+            if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 64) return AgentEndpoints.Error(400, "invalid_name", "Give the key a name of up to 64 characters.");
+            var (id, key) = users.CreateApiKey(request.Name, role, Actor);
+            store.Audit(Actor, "api_key.created", request.Name.Trim(), $"Role {role}");
+            return Results.Ok(new { id, key });
+        });
+
+        admin.MapDelete("/api-keys/{id:long}", (long id, AuthService users, Store store) =>
+        {
+            if (RequireAdmin() is { } denied) return denied;
+            if (!users.DeleteApiKey(id)) return Results.NotFound();
+            store.Audit(Actor, "api_key.deleted", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return Results.NoContent();
+        });
+
+        // ---------- Devices ----------
 
         admin.MapGet("/server", (Store store, CertificateProvider certs, IOptions<ServerOptions> options) =>
             new ServerInfo(
@@ -157,6 +255,12 @@ public static class AdminEndpoints
         _ => "",
     };
 
-    // Replaced by the signed-in admin's name once sign-in exists.
-    private const string Actor = "local-admin";
+    /// <summary>Who made the current request, set by the group filter above.</summary>
+    internal static readonly AsyncLocal<Principal?> CurrentPrincipal = new();
+
+    internal static string Actor => CurrentPrincipal.Value?.Name ?? "unknown";
+
+    private static IResult? RequireAdmin() =>
+        CurrentPrincipal.Value is { IsAdmin: true } ? null
+            : AgentEndpoints.Error(StatusCodes.Status403Forbidden, "admins_only", "Only admins can do that.");
 }

@@ -23,6 +23,9 @@ public sealed class ServerOptions
     /// <summary>Enrolment attempts allowed per IP address per minute.</summary>
     public int EnrollPerMinute { get; set; } = 10;
 
+    /// <summary>Sign-in attempts allowed per IP address per minute (on top of the per-account lock).</summary>
+    public int LoginPerMinute { get; set; } = 10;
+
     public string ResolveDataDirectory()
     {
         var dir = DataDirectory;

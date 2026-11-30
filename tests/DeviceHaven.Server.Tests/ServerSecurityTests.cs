@@ -13,7 +13,7 @@ public sealed class ServerSecurityTests : IDisposable
     private readonly TestServerFactory _factory = new();
     private readonly HttpClient _client;
 
-    public ServerSecurityTests() => _client = _factory.CreateClient();
+    public ServerSecurityTests() => _client = _factory.CreateAdminClient();
 
     public void Dispose()
     {
@@ -128,15 +128,16 @@ public sealed class ServerSecurityTests : IDisposable
     }
 
     [Fact]
-    public async Task Admin_api_refuses_requests_from_other_computers()
+    public async Task Admin_api_needs_sign_in_from_anywhere_including_the_server()
     {
+        using var anonymous = _factory.CreateBrowserClient();
+        var local = await anonymous.GetAsync("/api/admin/devices");
+        Assert.Equal(HttpStatusCode.Unauthorized, local.StatusCode);
+
+        // With credentials, other computers on the network can use it now.
         using var message = new HttpRequestMessage(HttpMethod.Get, "/api/admin/devices");
         message.Headers.Add(TestServerFactory.RemoteIpHeader, "192.168.1.50");
-        var remote = await _client.SendAsync(message);
-        var local = await _client.GetAsync("/api/admin/devices");
-
-        Assert.Equal(HttpStatusCode.Forbidden, remote.StatusCode);
-        Assert.Equal(HttpStatusCode.OK, local.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(message)).StatusCode);
     }
 
     [Fact]

@@ -12,11 +12,11 @@
   async function api(path, options = {}) {
     const res = await fetch(`/api/admin/${path}`, {
       ...options,
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      headers: { 'Content-Type': 'application/json', 'X-DeviceHaven': '1', ...(options.headers || {}) },
     });
-    if (res.status === 403) {
-      showNotice('The console only works when opened on the server itself (https://localhost) until admin sign-in is added.', true);
-      throw new Error('forbidden');
+    if (res.status === 401) {
+      startAuth();
+      throw new Error('signin_required');
     }
     if (!res.ok && res.status !== 204) {
       let message = `Request failed (${res.status})`;
@@ -80,6 +80,7 @@
     add: ['Add devices', 'Create a code, then install the agent with the MSI'],
     settings: ['Agent settings', 'How often agents check in and report'],
     audit: ['Security & audit', 'Everything that changed, and the server\'s identity'],
+    people: ['People & access', 'Who can sign in, and API keys for other tools'],
   };
 
   function show(view) {
@@ -92,6 +93,7 @@
     if (view === 'settings') fillSettings();
     if (view === 'updates') loadUpdates();
     if (view === 'messages') fillTargets();
+    if (view === 'people') loadPeople();
   }
 
   window.addEventListener('hashchange', () => show(location.hash.slice(1)));
@@ -456,9 +458,185 @@
     try { localStorage.setItem('dh-theme', dark ? 'dark' : 'light'); } catch { /* ignore */ }
   });
 
+  // ---------- Signing in ----------
+
+  async function authCall(path, body) {
+    const res = await fetch(`/api/auth/${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DeviceHaven': '1' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* empty */ }
+    if (!res.ok) throw new Error(data?.message || `Something went wrong (${res.status})`);
+    return data;
+  }
+
+  const authForms = ['f-setup', 'f-setup-remote', 'f-login', 'f-code', 'f-enroll'];
+  function authShow(id, error) {
+    $('shell').hidden = true;
+    $('auth').hidden = false;
+    authForms.forEach((f) => { $(f).hidden = f !== id; });
+    $('auth-error').textContent = error || '';
+    $('auth-error').hidden = !error;
+    const first = $(id).querySelector('input');
+    if (first) first.focus();
+  }
+
+  async function startAuth() {
+    let status;
+    try { status = await authCall('status'); } catch (e) { authShow('f-login', e.message); return; }
+    if (status.setupRequired) { authShow(status.setupAllowedHere ? 'f-setup' : 'f-setup-remote'); return; }
+    if (status.stage === 'code') { authShow('f-code'); return; }
+    if (status.stage === 'enroll') { await showEnroll(); return; }
+    if (status.stage === 'done') { await enterConsole(); return; }
+    authShow('f-login');
+  }
+
+  async function showEnroll() {
+    try {
+      const setup = await authCall('mfa/setup');
+      $('en-qr').src = setup.qrPng;
+      $('en-secret').textContent = setup.secret.replace(/(.{4})/g, '$1 ').trim();
+      authShow('f-enroll');
+    } catch (e) { authShow('f-login', e.message); }
+  }
+
+  function next(stage) {
+    if (stage === 'code') authShow('f-code');
+    else if (stage === 'enroll') showEnroll();
+    else enterConsole();
+  }
+
+  $('f-setup').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if ($('su-pass').value !== $('su-pass2').value) { authShow('f-setup', 'The two passwords don\'t match.'); return; }
+    try { next((await authCall('setup', { username: $('su-user').value, password: $('su-pass').value })).stage); }
+    catch (err) { authShow('f-setup', err.message); }
+  });
+
+  $('f-login').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { next((await authCall('login', { username: $('li-user').value, password: $('li-pass').value })).stage); }
+    catch (err) { authShow('f-login', err.message); }
+    $('li-pass').value = '';
+  });
+
+  $('f-code').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { next((await authCall('verify', { code: $('co-code').value })).stage); }
+    catch (err) { authShow('f-code', err.message); }
+    $('co-code').value = '';
+  });
+
+  $('co-back').addEventListener('click', async () => { await authCall('logout', {}).catch(() => {}); authShow('f-login'); });
+
+  $('f-enroll').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { next((await authCall('mfa/enroll', { code: $('en-code').value })).stage); }
+    catch (err) { authShow('f-enroll', err.message); }
+    $('en-code').value = '';
+  });
+
+  $('sign-out').addEventListener('click', async () => {
+    await authCall('logout', {}).catch(() => {});
+    state.me = null;
+    authShow('f-login');
+  });
+
+  let started = false;
+  async function enterConsole() {
+    state.me = await api('me');
+    $('me-name').textContent = state.me.name;
+    $('me-role').textContent = state.me.role === 'admin' ? '· Admin' : '· Read-only';
+    $('nav-people').hidden = state.me.role !== 'admin';
+    document.body.classList.toggle('read-only', state.me.role !== 'admin');
+    $('auth').hidden = true;
+    $('shell').hidden = false;
+    show(location.hash.slice(1) || 'console');
+    loadDevices();
+    if (!started) { started = true; setInterval(() => { if (state.me) loadDevices(); }, 30000); }
+  }
+
+  // ---------- People & access ----------
+
+  async function loadPeople() {
+    if (state.me?.role !== 'admin') return;
+    const [people, keys] = await Promise.all([api('users'), api('api-keys')]);
+    $('people').replaceChildren(...people.map((p) => el('tr', {},
+      el('td', { class: 'name' }, p.username, p.username === state.me.name ? ' (you)' : ''),
+      el('td', {}, el('select', { 'aria-label': `Role for ${p.username}`, onchange: (e) => setRole(p, e.target.value) },
+        el('option', { value: 'admin', ...(p.role === 'admin' ? { selected: '' } : {}) }, 'Admin'),
+        el('option', { value: 'viewer', ...(p.role === 'viewer' ? { selected: '' } : {}) }, 'Read-only'))),
+      el('td', {}, p.mfaEnrolled ? 'Set up' : el('span', { class: 'warn' }, 'Not yet')),
+      el('td', {}, p.locked ? el('span', { class: 'bad' }, 'Locked (too many wrong passwords)') : ago(p.lastLoginAt)),
+      el('td', { class: 'row-actions' },
+        el('button', { type: 'button', class: 'btn small', onclick: () => resetPassword(p) }, 'Reset password'),
+        el('button', { type: 'button', class: 'btn small', onclick: () => resetMfa(p) }, 'Reset two-step'),
+        p.username === state.me.name ? null : el('button', { type: 'button', class: 'btn small danger', onclick: () => removePerson(p) }, 'Remove')))));
+    $('keys').replaceChildren(...keys.map((k) => el('tr', {},
+      el('td', { class: 'name' }, k.name), el('td', {}, k.role === 'admin' ? 'Admin' : 'Read-only'),
+      el('td', {}, new Date(k.createdAt).toLocaleDateString()), el('td', {}, ago(k.lastUsedAt)),
+      el('td', {}, el('button', { type: 'button', class: 'btn small danger', onclick: () => removeKey(k) }, 'Delete')))));
+  }
+
+  async function setRole(p, role) {
+    try { await api(`users/${p.id}/role`, { method: 'PUT', body: JSON.stringify({ role }) }); } finally { loadPeople(); }
+  }
+
+  async function resetPassword(p) {
+    if (!window.confirm(`Give ${p.username} a new temporary password? They'll be signed out everywhere.`)) return;
+    const r = await api(`users/${p.id}/reset-password`, { method: 'POST' });
+    showNotice(`New temporary password for ${p.username}: ${r.password} — give it to them privately. It won't be shown again.`, true);
+  }
+
+  async function resetMfa(p) {
+    if (!window.confirm(`Reset two-step sign-in for ${p.username}? They'll set it up again with their phone next time they sign in.`)) return;
+    await api(`users/${p.id}/reset-mfa`, { method: 'POST' });
+    showNotice(`${p.username} will set up two-step sign-in again at their next sign-in.`);
+    loadPeople();
+  }
+
+  async function removePerson(p) {
+    if (!window.confirm(`Remove ${p.username}? They won't be able to sign in any more.`)) return;
+    await api(`users/${p.id}`, { method: 'DELETE' });
+    loadPeople();
+  }
+
+  async function removeKey(k) {
+    if (!window.confirm(`Delete the API key "${k.name}"? Anything using it will stop working.`)) return;
+    await api(`api-keys/${k.id}`, { method: 'DELETE' });
+    loadPeople();
+  }
+
+  $('person-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await api('users', { method: 'POST', body: JSON.stringify({ username: $('np-user').value, password: $('np-pass').value, role: $('np-role').value }) });
+    showNotice(`Added ${$('np-user').value}. They'll set up two-step sign-in the first time they sign in.`);
+    e.target.reset();
+    loadPeople();
+  });
+
+  $('key-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await api('api-keys', { method: 'POST', body: JSON.stringify({ name: $('nk-name').value, role: $('nk-role').value }) });
+    const p = $('new-key');
+    p.replaceChildren('New key (copy it now, it won\'t be shown again): ', el('code', { class: 'wrap' }, r.key));
+    p.hidden = false;
+    e.target.reset();
+    loadPeople();
+  });
+
+  $('password-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await authCall('password', { currentPassword: $('pw-old').value, newPassword: $('pw-new').value });
+      showNotice('Password changed. Other sessions have been signed out.');
+      e.target.reset();
+    } catch (err) { showNotice(err.message, true); }
+  });
+
   // ---------- Start ----------
 
-  show(location.hash.slice(1) || 'console');
-  loadDevices();
-  setInterval(loadDevices, 30000);
+  startAuth();
 })();

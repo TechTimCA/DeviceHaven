@@ -1,0 +1,183 @@
+using System.Net;
+using DeviceHaven.Server.Data;
+using DeviceHaven.Server.Security;
+
+namespace DeviceHaven.Server.Endpoints;
+
+public sealed record SetupRequest(string? Username, string? Password);
+public sealed record LoginRequest(string? Username, string? Password);
+public sealed record CodeRequest(string? Code);
+public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
+public sealed record AuthStatus(bool SetupRequired, bool SetupAllowedHere, string? Username, string? Role, string? Stage);
+public sealed record MfaSetup(string Secret, string Uri, string QrPng);
+
+/// <summary>
+/// Signing in to the console: username and password, then a 6-digit code from
+/// an authenticator app. Everyone must set up two-step sign-in before they
+/// can see anything. The very first admin account can only be created on the
+/// server itself.
+/// </summary>
+public static class AuthEndpoints
+{
+    public const string SessionCookie = "dh_session";
+    public const string LoginRateLimit = "login";
+
+    /// <summary>
+    /// Sent by the console on every change. Other websites can't add custom
+    /// headers to a request, so this (plus SameSite=Strict cookies) blocks
+    /// cross-site request forgery.
+    /// </summary>
+    public const string CsrfHeader = "X-DeviceHaven";
+
+    public static void MapAuthEndpoints(this WebApplication app)
+    {
+        var auth = app.MapGroup("/api/auth").AddEndpointFilter(async (ctx, next) =>
+        {
+            if (!HttpMethods.IsGet(ctx.HttpContext.Request.Method) && !ctx.HttpContext.Request.Headers.ContainsKey(CsrfHeader))
+                return AgentEndpoints.Error(StatusCodes.Status400BadRequest, "csrf", "Missing request header.");
+            return await next(ctx);
+        });
+
+        auth.MapGet("/status", (HttpContext http, AuthService users) =>
+        {
+            var session = users.GetSession(http.Request.Cookies[SessionCookie]);
+            var setup = !users.AnyUsers();
+            return new AuthStatus(setup, setup && IsLocal(http), session?.Username, session?.Role, session is null ? null : StageName(session.Stage));
+        });
+
+        auth.MapPost("/setup", (SetupRequest request, HttpContext http, AuthService users, Store store) =>
+        {
+            if (users.AnyUsers()) return AgentEndpoints.Error(StatusCodes.Status409Conflict, "already_set_up", "An admin account already exists. Sign in instead.");
+            if (!IsLocal(http))
+                return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "local_only", "Create the first admin account on the server itself (https://localhost).");
+            if (AuthService.UsernameProblem(request.Username) is { } u) return AgentEndpoints.Error(400, "invalid_username", u);
+            if (Passwords.Problem(request.Password, request.Username) is { } p) return AgentEndpoints.Error(400, "weak_password", p);
+
+            var id = users.CreateUser(request.Username!, request.Password!, Roles.Admin);
+            if (id is null) return AgentEndpoints.Error(StatusCodes.Status409Conflict, "already_set_up", "That account already exists.");
+            store.Audit(request.Username!.Trim(), "user.created", request.Username!.Trim(), "First admin account");
+            StartSession(http, users, id.Value, SessionStage.NeedsMfaEnrollment);
+            return Results.Ok(new { stage = StageName(SessionStage.NeedsMfaEnrollment) });
+        });
+
+        auth.MapPost("/login", (LoginRequest request, HttpContext http, AuthService users, Store store) =>
+        {
+            var (result, userId) = users.CheckPassword(request.Username, request.Password);
+            var who = (request.Username ?? "").Trim();
+            if (who.Length > 64) who = who[..64];
+            switch (result)
+            {
+                case AuthService.LoginResult.Locked:
+                    store.Audit(who, "signin.locked", null, Ip(http));
+                    return AgentEndpoints.Error(StatusCodes.Status423Locked, "locked",
+                        "Too many wrong passwords. This account is locked for 15 minutes.");
+                case AuthService.LoginResult.Invalid:
+                    store.Audit(who, "signin.failed", null, Ip(http));
+                    return AgentEndpoints.Error(StatusCodes.Status401Unauthorized, "invalid", "That username and password don't match.");
+            }
+            var enrolled = users.ListUsers().First(u => u.Id == userId).MfaEnrolled;
+            var stage = enrolled ? SessionStage.NeedsMfa : SessionStage.NeedsMfaEnrollment;
+            StartSession(http, users, userId, stage);
+            return Results.Ok(new { stage = StageName(stage) });
+        }).RequireRateLimiting(LoginRateLimit);
+
+        auth.MapPost("/verify", (CodeRequest request, HttpContext http, AuthService users, Store store) =>
+        {
+            var token = http.Request.Cookies[SessionCookie];
+            var session = users.GetSession(token);
+            if (session is not { Stage: SessionStage.NeedsMfa }) return AgentEndpoints.Error(401, "signin_required", "Sign in first.");
+            if (!users.VerifyMfa(session.UserId, request.Code))
+            {
+                store.Audit(session.Username, "signin.code_failed", null, Ip(http));
+                return AgentEndpoints.Error(StatusCodes.Status401Unauthorized, "invalid_code", "That code isn't right. Codes change every 30 seconds.");
+            }
+            users.SetSessionStage(token!, SessionStage.Complete);
+            users.RecordLogin(session.UserId);
+            store.Audit(session.Username, "signin.ok", null, Ip(http));
+            return Results.Ok(new { stage = StageName(SessionStage.Complete) });
+        }).RequireRateLimiting(LoginRateLimit);
+
+        auth.MapGet("/mfa/setup", (HttpContext http, AuthService users) =>
+        {
+            var session = users.GetSession(http.Request.Cookies[SessionCookie]);
+            if (session is not { Stage: SessionStage.NeedsMfaEnrollment }) return AgentEndpoints.Error(401, "signin_required", "Sign in first.");
+            var secret = users.BeginMfaEnrollment(session.UserId);
+            var uri = Totp.SetupUri("DeviceHaven", session.Username, secret);
+            using var qr = new QRCoder.QRCodeGenerator();
+            using var data = qr.CreateQrCode(uri, QRCoder.QRCodeGenerator.ECCLevel.M);
+            var png = new QRCoder.PngByteQRCode(data).GetGraphic(6);
+            return Results.Ok(new MfaSetup(Totp.ToBase32(secret), uri, "data:image/png;base64," + Convert.ToBase64String(png)));
+        });
+
+        auth.MapPost("/mfa/enroll", (CodeRequest request, HttpContext http, AuthService users, Store store) =>
+        {
+            var token = http.Request.Cookies[SessionCookie];
+            var session = users.GetSession(token);
+            if (session is not { Stage: SessionStage.NeedsMfaEnrollment }) return AgentEndpoints.Error(401, "signin_required", "Sign in first.");
+            if (!users.CompleteMfaEnrollment(session.UserId, request.Code))
+                return AgentEndpoints.Error(StatusCodes.Status400BadRequest, "invalid_code", "That code isn't right. Check the time on your phone and try the newest code.");
+            users.SetSessionStage(token!, SessionStage.Complete);
+            users.RecordLogin(session.UserId);
+            store.Audit(session.Username, "mfa.enrolled", session.Username, Ip(http));
+            return Results.Ok(new { stage = StageName(SessionStage.Complete) });
+        }).RequireRateLimiting(LoginRateLimit);
+
+        auth.MapPost("/logout", (HttpContext http, AuthService users) =>
+        {
+            if (http.Request.Cookies[SessionCookie] is { } token) users.EndSession(token);
+            http.Response.Cookies.Delete(SessionCookie, CookieOptions());
+            return Results.NoContent();
+        });
+
+        auth.MapPost("/password", (ChangePasswordRequest request, HttpContext http, AuthService users, Store store) =>
+        {
+            var session = users.GetSession(http.Request.Cookies[SessionCookie]);
+            if (session is not { Stage: SessionStage.Complete }) return AgentEndpoints.Error(401, "signin_required", "Sign in first.");
+            if (users.CheckPassword(session.Username, request.CurrentPassword).Result != AuthService.LoginResult.Ok)
+                return AgentEndpoints.Error(StatusCodes.Status400BadRequest, "invalid", "Your current password isn't right.");
+            if (Passwords.Problem(request.NewPassword, session.Username) is { } p) return AgentEndpoints.Error(400, "weak_password", p);
+            users.SetPassword(session.UserId, request.NewPassword!);   // also signs out everywhere
+            store.Audit(session.Username, "password.changed", session.Username, Ip(http));
+            StartSession(http, users, session.UserId, SessionStage.Complete);
+            return Results.NoContent();
+        });
+    }
+
+    /// <summary>The person or API key behind an admin API request, or null.</summary>
+    public static Principal? Resolve(HttpContext http, AuthService users)
+    {
+        var header = http.Request.Headers.Authorization.ToString();
+        if (header.StartsWith("Bearer " + AuthService.ApiKeyPrefix, StringComparison.Ordinal))
+            return users.AuthenticateApiKey(header[7..].Trim());
+
+        var session = users.GetSession(http.Request.Cookies[SessionCookie]);
+        return session is { Stage: SessionStage.Complete } ? new Principal(session.UserId, session.Username, session.Role, false) : null;
+    }
+
+    private static void StartSession(HttpContext http, AuthService users, long userId, SessionStage stage)
+    {
+        if (http.Request.Cookies[SessionCookie] is { } old) users.EndSession(old);
+        var token = users.CreateSession(userId, stage, Ip(http));
+        http.Response.Cookies.Append(SessionCookie, token, CookieOptions());
+    }
+
+    private static CookieOptions CookieOptions() => new()
+    {
+        HttpOnly = true,
+        Secure = true,
+        SameSite = SameSiteMode.Strict,
+        Path = "/",
+        IsEssential = true,
+    };
+
+    internal static bool IsLocal(HttpContext http) => http.Connection.RemoteIpAddress is { } ip && IPAddress.IsLoopback(ip);
+
+    private static string? Ip(HttpContext http) => AgentEndpoints.ClientIp(http);
+
+    private static string StageName(SessionStage stage) => stage switch
+    {
+        SessionStage.NeedsMfa => "code",
+        SessionStage.NeedsMfaEnrollment => "enroll",
+        _ => "done",
+    };
+}
