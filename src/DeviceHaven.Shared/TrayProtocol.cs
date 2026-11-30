@@ -27,6 +27,8 @@ public static class NotificationKinds
     public const string Message = "message";
     public const string UpdatesInstalled = "updates";
     public const string Restart = "restart";
+    public const string UpdatesInstalling = "installing";
+    public const string Health = "health";
 }
 
 public sealed record RestartInfo(DateTimeOffset Deadline, string? Reason, bool Initiated);
@@ -40,7 +42,8 @@ public sealed record TrayStatus(
     bool ShowTrayIcon,
     int UpdatesWaiting,
     RestartInfo? Restart,
-    IReadOnlyList<TrayNotification> Notifications);
+    IReadOnlyList<TrayNotification> Notifications,
+    bool RestartReminders = true);
 
 public sealed record TrayReply(bool Ok, string? Message, TrayStatus? Status);
 

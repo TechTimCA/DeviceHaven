@@ -268,6 +268,7 @@
         fact('Processor', inv ? `${inv.cpuName ?? 'Unknown'} (${inv.cpuCores} threads)` : null),
         fact('Memory', inv ? bytes(inv.totalMemoryBytes) : null),
         fact('Signed-in user', inv?.loggedOnUser),
+        fact('Virus protection', inv?.defenderRealTimeOn == null ? 'Unknown or another product' : inv.defenderRealTimeOn ? 'Defender on' : 'Defender real-time protection OFF'),
         fact('IP address', d.primaryIp ?? inv?.primaryIpv4),
         fact('Connected from', d.lastIp),
         fact('Inventory updated', detail.inventoryAt ? ago(detail.inventoryAt) : 'Not yet')),
@@ -398,6 +399,10 @@
     $('set-updatescan').value = state.settings.updateScanHours;
     $('set-restart').value = state.settings.restartDeadlineHours;
     $('set-tray').checked = state.settings.showTrayIcon;
+    $('set-n-updates').checked = state.settings.notifyUpdates !== false;
+    $('set-n-restart').checked = state.settings.notifyRestart !== false;
+    $('set-n-health').checked = state.settings.notifyHealth !== false;
+    $('set-n-messages').checked = state.settings.notifyMessages !== false;
   }
 
   $('settings-form').addEventListener('submit', async (e) => {
@@ -412,6 +417,10 @@
         updateScanHours: Number($('set-updatescan').value),
         restartDeadlineHours: Number($('set-restart').value),
         showTrayIcon: $('set-tray').checked,
+        notifyUpdates: $('set-n-updates').checked,
+        notifyRestart: $('set-n-restart').checked,
+        notifyHealth: $('set-n-health').checked,
+        notifyMessages: $('set-n-messages').checked,
       }),
     });
     fillSettings();

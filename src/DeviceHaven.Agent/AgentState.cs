@@ -25,6 +25,12 @@ public sealed class AgentStateData
     public AgentSettings? Settings { get; set; }
     public string? LastInventoryHash { get; set; }
     public DateTimeOffset? LastInventoryAt { get; set; }
+
+    /// <summary>The agent version that sent the last inventory: a new version always sends a fresh one.</summary>
+    public string? LastInventoryAgentVersion { get; set; }
+
+    /// <summary>When each health problem was last shown, so the user is told at most once a day.</summary>
+    public Dictionary<string, DateTimeOffset> HealthNotifiedAt { get; set; } = [];
     public bool ForceInventory { get; set; }
     public DateTimeOffset? LastCheckInAt { get; set; }
 
@@ -41,8 +47,22 @@ public sealed class AgentStateData
     public string? AcceptedUpdatesHash { get; set; }
     public DateTimeOffset? LastUpdateScanAt { get; set; }
 
+    /// <summary>
+    /// Adds a notification for the tray app, unless the admin has switched
+    /// that kind off in the console (Agent settings).
+    /// </summary>
     public void Notify(string kind, string title, string message)
     {
+        var s = (Settings ?? AgentSettings.Default).Normalize();
+        var on = kind switch
+        {
+            NotificationKinds.UpdatesInstalled or NotificationKinds.UpdatesInstalling => s.NotifyUpdates,
+            NotificationKinds.Restart => s.NotifyRestart,
+            NotificationKinds.Health => s.NotifyHealth,
+            NotificationKinds.Message => s.NotifyMessages,
+            _ => true,
+        };
+        if (!on) return;
         Notifications.Add(new TrayNotification(Guid.NewGuid(), kind, title, message, DateTimeOffset.UtcNow));
         Notifications.RemoveAll(n => n.CreatedAt < DateTimeOffset.UtcNow.AddDays(-7));
         if (Notifications.Count > 30) Notifications.RemoveRange(0, Notifications.Count - 30);

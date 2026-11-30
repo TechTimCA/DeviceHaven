@@ -203,6 +203,15 @@
           <small>Stops every PC checking in at the same moment</small>
         </label>
         <label class="check"><input type="checkbox" id="set-tray"> Show the tray icon on PCs</label>
+        <fieldset class="toggles">
+          <legend>Notifications on PCs</legend>
+          <small>Choose what the person using each PC is told about.</small>
+          <label class="check"><input type="checkbox" id="set-n-updates"> Updates installing and installed</label>
+          <label class="check"><input type="checkbox" id="set-n-restart"> Restart needed (Restart now / Later)</label>
+          <label class="check"><input type="checkbox" id="set-n-health"> Health problems: disk almost full, virus protection off, drive not encrypted</label>
+          <label class="check"><input type="checkbox" id="set-n-messages"> Messages you send from the console</label>
+          <small>With restart reminders off, a restart still happens at the deadline, after a 10-minute warning.</small>
+        </fieldset>
         <button type="submit" class="btn primary">Save settings</button>
         <span id="settings-saved" class="ok" hidden>Saved</span>
       </form>

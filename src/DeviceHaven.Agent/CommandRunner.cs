@@ -123,6 +123,8 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             {
                 var keys = ValidKeys(Parse(command, ProtocolJson.Default.InstallUpdatesPayload));
                 var known = store.ReadState().Updates?.Apps.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase) ?? [];
+                store.Update(s => s.Notify(NotificationKinds.UpdatesInstalling, "Updating apps",
+                    Summarise(keys.Select(k => known.TryGetValue(k, out var a) ? a.Name : k).ToList()) + ". Some apps may close briefly."));
                 var items = await updates.InstallAppsAsync(keys, ct).ConfigureAwait(false);
                 var installed = items.Where(i => i.Success).Select(i => known.TryGetValue(i.Key, out var a) ? a.Name : i.Key).ToList();
                 if (installed.Count > 0)
@@ -135,6 +137,8 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             {
                 var keys = ValidKeys(Parse(command, ProtocolJson.Default.InstallUpdatesPayload));
                 var known = store.ReadState().Updates?.Windows.ToDictionary(w => w.UpdateId, StringComparer.OrdinalIgnoreCase) ?? [];
+                store.Update(s => s.Notify(NotificationKinds.UpdatesInstalling, "Installing Windows updates",
+                    Summarise(keys.Select(k => known.TryGetValue(k, out var w) ? (w.Kb ?? w.Title) : k).ToList()) + ". You can keep working."));
                 var (items, reboot) = await updates.InstallWindowsAsync(keys, ct).ConfigureAwait(false);
                 var installed = items.Where(i => i.Success && i.Message is "Installed" or "Installed with errors")
                     .Select(i => known.TryGetValue(i.Key, out var w) ? (w.Kb ?? w.Title) : i.Key).ToList();

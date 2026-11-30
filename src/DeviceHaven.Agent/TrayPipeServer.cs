@@ -111,6 +111,7 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             settings.ShowTrayIcon,
             (state.Updates?.Apps.Count ?? 0) + (state.Updates?.Windows.Count ?? 0),
             state.Restart is { } r ? new RestartInfo(r.Deadline, r.Reason, r.Initiated) : null,
-            state.Notifications.TakeLast(20).ToList());
+            state.Notifications.TakeLast(20).ToList(),
+            settings.NotifyRestart);
     }
 }

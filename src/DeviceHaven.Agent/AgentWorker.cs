@@ -151,10 +151,12 @@ public sealed class AgentWorker : BackgroundService
         var hash = state.LastInventoryHash;
         var collectedAt = state.LastInventoryAt;
         var due = state.ForceInventory || state.LastInventoryAt is null
+            || state.LastInventoryAgentVersion != AgentInfo.Version
             || DateTimeOffset.UtcNow - state.LastInventoryAt > TimeSpan.FromMinutes(settings.InventoryMinutes);
         if (due)
         {
             var collected = _collector.Collect();
+            _store.Update(s => HealthChecks.NotifyProblems(collected, s, DateTimeOffset.UtcNow));
             var newHash = InventoryHash.Compute(collected);
             collectedAt = DateTimeOffset.UtcNow;
             if (state.ForceInventory || !string.Equals(newHash, hash, StringComparison.Ordinal))
@@ -181,6 +183,7 @@ public sealed class AgentWorker : BackgroundService
             s.PendingResults.RemoveAll(r => sentIds.Contains(r.Id));
             s.LastInventoryHash = hash;
             s.LastInventoryAt = collectedAt;
+            if (due) s.LastInventoryAgentVersion = AgentInfo.Version;
             if (inventory is not null) s.ForceInventory = false;
             s.Settings = response.Settings.Normalize();
             s.LastCheckInAt = DateTimeOffset.UtcNow;

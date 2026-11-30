@@ -124,7 +124,11 @@ public sealed record AgentSettings(
     bool LiveConnection,
     bool ShowTrayIcon,
     int UpdateScanHours = AgentSettings.DefaultUpdateScanHours,
-    int RestartDeadlineHours = AgentSettings.DefaultRestartDeadlineHours)
+    int RestartDeadlineHours = AgentSettings.DefaultRestartDeadlineHours,
+    bool NotifyUpdates = true,
+    bool NotifyRestart = true,
+    bool NotifyHealth = true,
+    bool NotifyMessages = true)
 {
     public const int MinCheckInSeconds = 30;
     public const int MaxCheckInSeconds = 86_400;      // once a day
@@ -178,7 +182,8 @@ public sealed record InventorySnapshot(
     IReadOnlyList<DiskInfo> Disks,
     IReadOnlyList<InstalledApp> Apps,
     DateTimeOffset CollectedAt,
-    IReadOnlyList<NetworkAdapter>? Networks = null)
+    IReadOnlyList<NetworkAdapter>? Networks = null,
+    bool? DefenderRealTimeOn = null)
 {
     /// <summary>
     /// The address people think of as "the PC's IP": the IPv4 address on the

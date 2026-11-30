@@ -235,6 +235,7 @@ internal sealed unsafe class TrayApp
     private void RemindAboutRestart(TrayStatus status)
     {
         if (status.Restart is not { Initiated: false } restart) return;
+        if (!status.RestartReminders) return; // switched off in the console; the deadline still applies
         var left = restart.Deadline - DateTimeOffset.UtcNow;
 
         if (left <= TimeSpan.FromMinutes(15) && !_finalWarningShown)

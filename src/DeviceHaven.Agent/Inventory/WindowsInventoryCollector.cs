@@ -20,6 +20,8 @@ public sealed class WindowsInventoryCollector(ILogger<WindowsInventoryCollector>
         var os = QueryFirst("SELECT Caption, Version, BuildNumber, TotalVisibleMemorySize FROM Win32_OperatingSystem");
 
         var memoryKb = AsLong(os?["TotalVisibleMemorySize"]);
+        // Microsoft Defender's real-time protection. Missing when another antivirus product has taken over.
+        var defender = QueryFirst("SELECT RealTimeProtectionEnabled FROM MSFT_MpComputerStatus", @"root\Microsoft\Windows\Defender");
 
         return new InventorySnapshot(
             Hostname: Environment.MachineName,
@@ -36,7 +38,8 @@ public sealed class WindowsInventoryCollector(ILogger<WindowsInventoryCollector>
             Disks: ReadDisks(),
             Apps: ReadInstalledApps(),
             CollectedAt: DateTimeOffset.UtcNow,
-            Networks: BasicInventoryCollector.ReadNetworks());
+            Networks: BasicInventoryCollector.ReadNetworks(),
+            DefenderRealTimeOn: defender?["RealTimeProtectionEnabled"] is bool rt ? rt : null);
     }
 
     private ManagementBaseObject? QueryFirst(string wql, string scope = @"root\cimv2")
