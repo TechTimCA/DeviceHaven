@@ -202,7 +202,8 @@ jobs:
           "Fresh install OK; enrolment code not in the log"
 
           # Installed with ALLOWSCRIPTS=0: the PC refuses scripts whatever the server asks
-          $locked = WaitFor { @(Api 'devices') | Where-Object { $_.id -ne $id -and $_.scriptsAllowed -eq $false } | Select-Object -First 1 } 180 'locked agent checking in'
+          # (The reinstalled agent may keep its old enrolment, so look at every PC, not just new ones.)
+          $locked = WaitFor { @(Api 'devices') | Where-Object { -not $_.revoked -and $_.scriptsAllowed -eq $false } | Select-Object -First 1 } 180 'locked agent checking in'
           $run = Post 'scripts/run' (@{ body = 'whoami'; deviceIds = @($locked.id) } | ConvertTo-Json)
           $c = Job $run.jobs[0].commandId 120 'refused script'
           if ($c.status -ne 'failed' -or $c.result -notmatch 'ALLOWSCRIPTS=0') { throw "A locked PC ran a script: $($c.status) $($c.result)" }
