@@ -128,7 +128,8 @@ public sealed record AgentSettings(
     bool NotifyUpdates = true,
     bool NotifyRestart = true,
     bool NotifyHealth = true,
-    bool NotifyMessages = true)
+    bool NotifyMessages = true,
+    MaintenanceWindow? Maintenance = null)
 {
     public const int MinCheckInSeconds = 30;
     public const int MaxCheckInSeconds = 86_400;      // once a day
@@ -164,6 +165,34 @@ public sealed record AgentSettings(
         var spread = s.CheckInSeconds * s.JitterPercent / 100.0;
         var seconds = s.CheckInSeconds + ((random.NextDouble() * 2) - 1) * spread;
         return TimeSpan.FromSeconds(Math.Max(MinCheckInSeconds, seconds));
+    }
+}
+
+/// <summary>
+/// When installs and forced restarts may happen, in the PC's local time.
+/// Days are 0 = Sunday to 6 = Saturday. A window that ends at or before it
+/// starts runs past midnight (22 to 5 is 10 pm to 5 am), counted from the
+/// day it starts. Start equal to end means the whole day.
+/// </summary>
+public sealed record MaintenanceWindow(IReadOnlyList<int> Days, int StartHour, int EndHour)
+{
+    public bool Contains(DateTime local)
+    {
+        if (Days.Count == 0) return false;
+        int day = (int)local.DayOfWeek, hour = local.Hour;
+        int start = Math.Clamp(StartHour, 0, 23), end = Math.Clamp(EndHour, 0, 24);
+        if (start == end) return Days.Contains(day);
+        if (start < end) return Days.Contains(day) && hour >= start && hour < end;
+        var yesterday = (day + 6) % 7;
+        return (Days.Contains(day) && hour >= start) || (Days.Contains(yesterday) && hour < end);
+    }
+
+    public string Describe()
+    {
+        var names = new[] { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+        var days = Days.Count == 7 ? "Every day" : string.Join(", ", Days.Order().Select(d => names[Math.Clamp(d, 0, 6)]));
+        string H(int h) => h % 24 == 0 ? "midnight" : h == 12 ? "noon" : h < 12 ? $"{h} am" : $"{h - 12} pm";
+        return StartHour == EndHour ? $"{days}, all day" : $"{days}, {H(StartHour)} to {H(EndHour)}";
     }
 }
 

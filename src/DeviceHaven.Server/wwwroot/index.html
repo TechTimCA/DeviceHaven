@@ -73,6 +73,7 @@
     <div class="nav">
       <a href="#console" data-view="console" class="active">Console</a>
       <a href="#updates" data-view="updates">Updates <span id="nav-updates" class="badge" hidden></span></a>
+      <a href="#groups" data-view="groups">Groups &amp; rings</a>
       <a href="#messages" data-view="messages">Messages &amp; restarts</a>
       <a href="#add" data-view="add">Add devices</a>
       <a href="#settings" data-view="settings">Agent settings</a>
@@ -124,7 +125,7 @@
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Name</th><th>Status</th><th>OS</th><th>Agent</th><th>Last seen</th><th>IP address</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>Status</th><th>Group</th><th>OS</th><th>Agent</th><th>Last seen</th><th>IP address</th><th></th></tr></thead>
             <tbody id="devices"></tbody>
           </table>
         </div>
@@ -135,7 +136,7 @@
     <!-- Updates -->
     <section id="view-updates" class="view" hidden>
       <div class="toolbar">
-        <p class="muted">Nothing installs until you approve it. Approved updates install at the PC's next check-in, and users are told when they're done.</p>
+        <p class="muted">Nothing installs until you or a <a href="#groups">group rule</a> approves it. Approved updates install at the PC's next check-in (or in its group's maintenance window), and users are told when they're done.</p>
         <button type="button" class="btn" id="scan-all">Scan all PCs now</button>
       </div>
       <div class="card">
@@ -234,6 +235,69 @@
     </section>
 
     <!-- Settings -->
+    <!-- Groups -->
+    <section id="view-groups" class="view" hidden>
+      <div class="card">
+        <div class="card-head"><h2>Groups</h2><span class="muted small">Every PC is in one group. New PCs join Everyone.</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Group</th><th>PCs</th><th>Windows updates</th><th>App updates</th><th>Installs and restarts</th><th></th></tr></thead>
+          <tbody id="groups"></tbody>
+        </table></div>
+        <form class="inline-form admin-only" id="group-new">
+          <label>New group <input id="ng-name" required maxlength="64" placeholder="e.g. Test PCs"></label>
+          <button class="btn" type="submit">Add group</button>
+        </form>
+      </div>
+      <form class="card pad narrow" id="group-form" hidden>
+        <h2 id="gf-title">Group</h2>
+        <label>Name <input id="gf-name" required maxlength="64"></label>
+        <fieldset class="toggles">
+          <legend>Windows updates</legend>
+          <label>Approve automatically
+            <select id="gf-win">
+              <option value="off">No, I'll approve them</option>
+              <option value="security">Security and critical updates</option>
+              <option value="all">All updates</option>
+            </select></label>
+          <label>Wait this many days after an update first appears
+            <input type="number" id="gf-win-days" min="0" max="60" required>
+            <small>Rings: 0 days for a test group, a few days for everyone else, so test PCs get updates first. Virus definitions never wait.</small></label>
+          <label class="check"><input type="checkbox" id="gf-drivers"> Never auto-approve drivers</label>
+        </fieldset>
+        <fieldset class="toggles">
+          <legend>App updates (winget)</legend>
+          <label>Approve automatically
+            <select id="gf-apps">
+              <option value="off">No, I'll approve them</option>
+              <option value="listed">Only the apps listed below</option>
+              <option value="all">All apps</option>
+            </select></label>
+          <label id="gf-list-wrap">Apps to update automatically (winget IDs, one per line)
+            <textarea id="gf-list" rows="5" spellcheck="false" placeholder="Google.Chrome&#10;Mozilla.Firefox&#10;7zip.7zip"></textarea>
+            <small id="gf-list-hint"></small></label>
+          <label>Wait this many days after an update first appears
+            <input type="number" id="gf-app-days" min="0" max="60" required></label>
+        </fieldset>
+        <fieldset class="toggles">
+          <legend>Maintenance window</legend>
+          <label class="check"><input type="checkbox" id="gf-window-on"> Only install updates and force restarts during set hours</label>
+          <div id="gf-window" class="window-pick">
+            <div class="days" id="gf-days"></div>
+            <div class="hours">
+              <label>From <select id="gf-start"></select></label>
+              <label>To <select id="gf-end"></select></label>
+            </div>
+            <small>The server's time zone. Messages, scans and restart reminders still happen any time; users can always restart sooner.</small>
+          </div>
+        </fieldset>
+        <div class="row-actions">
+          <button type="submit" class="btn primary">Save group</button>
+          <button type="button" class="btn" id="gf-cancel">Close</button>
+          <span id="group-saved" class="ok" hidden>Saved</span>
+        </div>
+      </form>
+    </section>
+
     <section id="view-settings" class="view" hidden>
       <form class="card pad narrow" id="settings-form">
         <h2>Agent settings</h2>

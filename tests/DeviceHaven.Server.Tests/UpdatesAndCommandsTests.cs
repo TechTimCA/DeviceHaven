@@ -4,6 +4,7 @@ using DeviceHaven.Agent;
 using DeviceHaven.Agent.Inventory;
 using DeviceHaven.Agent.Updates;
 using DeviceHaven.Server.Data;
+using DeviceHaven.Server.Security;
 using DeviceHaven.Shared;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -253,5 +254,159 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         Assert.False(other.Ok);
         await Task.CompletedTask;
         GC.KeepAlive(worker);
+    }
+
+    // ---------- Groups, rings, auto-approval and maintenance windows ----------
+
+    private const string CumulativeUpdate = "11111111-2222-3333-4444-555555555555";
+    private const string DriverUpdate = "99999999-2222-3333-4444-555555555555";
+
+    private async Task<long> CreateGroupAsync(string name, object policy)
+    {
+        var created = await _admin.PostAsJsonAsync("/api/admin/groups", new { name, policy });
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        return (await created.Content.ReadFromJsonAsync<Dictionary<string, long>>())!["id"];
+    }
+
+    private async Task MoveAsync(Guid deviceId, long groupId) =>
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await _admin.PutAsJsonAsync($"/api/admin/devices/{deviceId}/group", new { groupId })).StatusCode);
+
+    private async Task<DeviceUpdateState> UpdatesFor(Guid deviceId) =>
+        (await _admin.GetFromJsonAsync<DeviceUpdateState>($"/api/admin/devices/{deviceId}/updates"))!;
+
+    [Fact]
+    public void Maintenance_windows_handle_days_hours_and_overnight()
+    {
+        var weeknights = new MaintenanceWindow([1, 2, 3, 4, 5], 22, 5);    // Mon-Fri 10 pm to 5 am
+        var wednesday = new DateTime(2026, 11, 25);
+        Assert.True(weeknights.Contains(wednesday.AddHours(23)));
+        Assert.True(weeknights.Contains(wednesday.AddHours(2)));          // Tuesday night's window
+        Assert.False(weeknights.Contains(wednesday.AddHours(12)));
+        Assert.True(weeknights.Contains(new DateTime(2026, 11, 28, 3, 0, 0)));   // Friday night runs into Saturday
+        Assert.False(weeknights.Contains(new DateTime(2026, 11, 28, 23, 0, 0))); // but not Saturday night
+        Assert.True(new MaintenanceWindow([0, 6], 0, 0).Contains(new DateTime(2026, 11, 29, 15, 0, 0)));
+        Assert.Equal("Mon, Tue, Wed, Thu, Fri, 10 pm to 5 am", weeknights.Describe());
+    }
+
+    [Fact]
+    public async Task Test_group_gets_security_updates_automatically_but_never_drivers()
+    {
+        var (worker, _, updates, _, deviceId) = await EnrolledAgentAsync();
+        updates.Windows.Add(new(DriverUpdate, "Intel - Display - 31.0.101", null, null, ["Drivers"], 50_000_000, true));
+        var test = await CreateGroupAsync("Test PCs", new { windowsAuto = "security", skipDrivers = true });
+        await MoveAsync(deviceId, test);
+
+        await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
+        await worker.RunOnceAsync(CancellationToken.None);               // report, and the rules approve
+
+        var state = await UpdatesFor(deviceId);
+        Assert.Equal("approved", state.Updates.Single(u => u.Key == CumulativeUpdate).ApprovalStatus);
+        Assert.Null(state.Updates.Single(u => u.Key == DriverUpdate).ApprovalStatus);
+        Assert.Null(state.Updates.Single(u => u.Key == "Google.Chrome").ApprovalStatus);   // apps are off
+
+        await CycleAsync(worker);
+        Assert.Equal([CumulativeUpdate], updates.InstalledWindows);
+        var audit = await _admin.GetStringAsync("/api/admin/audit");
+        Assert.Contains("auto-approve (Test PCs)", audit, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Ring_delays_hold_updates_until_they_have_been_out_long_enough()
+    {
+        var (worker, _, updates, _, deviceId) = await EnrolledAgentAsync();
+        var everyone = await _admin.PutAsJsonAsync("/api/admin/groups/1", new
+        {
+            policy = new { windowsAuto = "all", windowsDelayDays = 3, appsAuto = "listed", appAllowList = new[] { "7zip.7zip" }, appDelayDays = 2 },
+        });
+        Assert.Equal(HttpStatusCode.NoContent, everyone.StatusCode);
+
+        await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.All((await UpdatesFor(deviceId)).Updates, u => Assert.Null(u.ApprovalStatus));
+
+        _factory.Time.Advance(TimeSpan.FromDays(2.1));
+        await worker.RunOnceAsync(CancellationToken.None);
+        var day2 = await UpdatesFor(deviceId);
+        Assert.Equal("approved", day2.Updates.Single(u => u.Key == "7zip.7zip").ApprovalStatus);
+        Assert.Null(day2.Updates.Single(u => u.Key == "Google.Chrome").ApprovalStatus);   // not on the list
+        Assert.Null(day2.Updates.Single(u => u.Key == CumulativeUpdate).ApprovalStatus);
+
+        _factory.Time.Advance(TimeSpan.FromDays(1));
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Equal("approved", (await UpdatesFor(deviceId)).Updates.Single(u => u.Key == CumulativeUpdate).ApprovalStatus);
+        GC.KeepAlive(updates);
+    }
+
+    [Fact]
+    public async Task Approved_installs_wait_for_the_maintenance_window()
+    {
+        var (worker, store, updates, _, deviceId) = await EnrolledAgentAsync();
+        // The test clock is Wednesday 6 pm UTC. Window: every day, 1 am to 5 am.
+        var nightly = await CreateGroupAsync("Nightly", new { window = new { days = new[] { 0, 1, 2, 3, 4, 5, 6 }, startHour = 1, endHour = 5 } });
+        await MoveAsync(deviceId, nightly);
+        await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
+        await worker.RunOnceAsync(CancellationToken.None);
+
+        await _admin.PostAsJsonAsync("/api/admin/updates/approve",
+            new { items = new[] { new { kind = UpdateKinds.App, key = "Google.Chrome" } } });
+        await _admin.PostAsJsonAsync($"/api/admin/devices/{deviceId}/commands",
+            new { kind = CommandKinds.Notify, message = "Messages aren't held." });
+        await CycleAsync(worker);
+
+        Assert.Empty(updates.InstalledApps);
+        Assert.Contains(store.ReadState().Notifications, n => n.Message == "Messages aren't held.");
+        Assert.Equal("1 am to 5 am", store.ReadState().Settings!.Maintenance!.Describe()[^12..]);
+
+        _factory.Time.Advance(TimeSpan.FromHours(8));                     // 2 am Thursday
+        await CycleAsync(worker);
+        Assert.Equal(["Google.Chrome"], updates.InstalledApps);
+    }
+
+    [Fact]
+    public async Task Forced_restart_waits_for_the_maintenance_window()
+    {
+        var (worker, store, _, system, deviceId) = await EnrolledAgentAsync();
+        var notToday = (int)DateTime.Now.AddDays(3).DayOfWeek;
+        var group = await CreateGroupAsync("Weekly", new { window = new { days = new[] { notToday }, startHour = 0, endHour = 0 } });
+        await MoveAsync(deviceId, group);
+        await _admin.PostAsJsonAsync($"/api/admin/devices/{deviceId}/commands",
+            new { kind = CommandKinds.RequestRestart, deadlineMinutes = 60 });
+        await CycleAsync(worker);
+
+        store.Update(s => s.Restart!.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1));
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Empty(system.Restarts);                                    // deadline passed, window shut
+
+        await _admin.PutAsJsonAsync($"/api/admin/devices/{deviceId}/group", new { groupId = 1 });   // Everyone: any time
+        await worker.RunOnceAsync(CancellationToken.None);               // picks up the new settings
+        await worker.RunOnceAsync(CancellationToken.None);               // and acts on them
+        Assert.Single(system.Restarts);
+    }
+
+    [Fact]
+    public async Task Deleting_a_group_moves_its_pcs_to_everyone_and_everyone_stays()
+    {
+        var (_, _, _, _, deviceId) = await EnrolledAgentAsync();
+        var lab = await CreateGroupAsync("Lab", new { });
+        await MoveAsync(deviceId, lab);
+        Assert.Equal(HttpStatusCode.Conflict, (await _admin.PostAsJsonAsync("/api/admin/groups", new { name = "lab" })).StatusCode);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.DeleteAsync($"/api/admin/groups/{lab}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await _admin.DeleteAsync("/api/admin/groups/1")).StatusCode);
+
+        var devices = await _admin.GetFromJsonAsync<List<DeviceSummary>>("/api/admin/devices");
+        Assert.Equal((1L, "Everyone"), (devices!.Single().GroupId, devices.Single().GroupName));
+        var groups = await _admin.GetFromJsonAsync<List<GroupInfo>>("/api/admin/groups");
+        Assert.Equal(1, groups!.Single().DeviceCount);
+    }
+
+    [Fact]
+    public async Task Viewers_can_see_groups_but_not_change_them()
+    {
+        using var viewer = _factory.CreateAdminClient(Roles.Viewer);
+        Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync("/api/admin/groups")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync("/api/admin/groups", new { name = "Sneaky" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PutAsJsonAsync("/api/admin/groups/1", new { policy = new { appsAuto = "all" } })).StatusCode);
     }
 }

@@ -173,12 +173,37 @@ public sealed class Database
             auth.ExecuteNonQuery();
         }
 
+        // Version 0.3: device groups with update policies, and when each update was first seen.
+        using (var groups = connection.CreateCommand())
+        {
+            groups.CommandText = """
+                CREATE TABLE IF NOT EXISTS device_groups (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    policy     TEXT,
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO device_groups (id, name, policy, created_at)
+                SELECT 1, 'Everyone', NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE NOT EXISTS (SELECT 1 FROM device_groups WHERE id = 1);
+                CREATE TABLE IF NOT EXISTS update_first_seen (
+                    kind          TEXT NOT NULL,
+                    key           TEXT NOT NULL,
+                    first_seen_at TEXT NOT NULL,
+                    PRIMARY KEY (kind, key)
+                );
+                """;
+            groups.ExecuteNonQuery();
+        }
+
         // Version 0.1.9: devices.primary_ip (the PC's own main IPv4 address).
         AddColumnIfMissing(connection, "devices", "primary_ip", "TEXT");
 
         // Version 0.2: update reports.
         AddColumnIfMissing(connection, "devices", "updates_hash", "TEXT");
         AddColumnIfMissing(connection, "devices", "updates_at", "TEXT");
+        AddColumnIfMissing(connection, "devices", "group_id", "INTEGER");
+        AddColumnIfMissing(connection, "device_updates", "categories", "TEXT");
         AddColumnIfMissing(connection, "devices", "reboot_pending", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(connection, "devices", "updates_error", "TEXT");
     }

@@ -63,13 +63,16 @@ public static class AgentEndpoints
                 store.SaveUpdateReport(device.Id, request.Updates, updatesHash);
             }
 
+            // Group rules: approve what the policy allows (and whose ring delay has passed).
+            store.AutoApprove(device.Id);
+
             // Ask for a full inventory or update list if the server doesn't hold the version the agent has.
             var inventoryRequested = request.InventoryHash is not null
                 && !string.Equals(request.InventoryHash, storedHash, StringComparison.OrdinalIgnoreCase);
             var updatesRequested = request.UpdatesHash is not null
                 && !string.Equals(request.UpdatesHash, updatesHash, StringComparison.OrdinalIgnoreCase);
 
-            return Results.Ok(new CheckInResponse(store.GetAgentSettings(), inventoryRequested,
+            return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id), inventoryRequested,
                 store.TakePendingCommands(device.Id), updatesRequested));
         }).WithMetadata(new RequestSizeLimitAttribute(MaxCheckInBytes));
     }

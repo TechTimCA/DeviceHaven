@@ -232,7 +232,10 @@ public sealed class AgentWorker : BackgroundService
             return;
         }
 
-        if (!restart.Initiated && DateTimeOffset.UtcNow >= restart.Deadline)
+        // With a maintenance window, a forced restart waits until the window opens.
+        var window = (state.Settings ?? AgentSettings.Default).Maintenance;
+        if (!restart.Initiated && DateTimeOffset.UtcNow >= restart.Deadline
+            && (window is null || window.Contains(DateTime.Now)))
         {
             _log.LogInformation("Restart deadline reached; restarting in 10 minutes");
             _system.Restart(TimeSpan.FromMinutes(10),

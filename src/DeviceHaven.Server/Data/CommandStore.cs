@@ -85,13 +85,19 @@ public sealed partial class Store
     /// <summary>Hands a device its waiting commands and marks them sent.</summary>
     public IReadOnlyList<AgentCommand> TakePendingCommands(Guid deviceId)
     {
+        // Update installs wait for the group's maintenance window; everything else goes straight away.
+        var installsAllowed = InMaintenanceWindow(deviceId);
         using var c = Db.Open();
         using var tx = c.BeginTransaction();
         var list = new List<AgentCommand>();
         using (var read = c.CreateCommand())
         {
             read.Transaction = tx;
-            read.CommandText = "SELECT id, kind, payload FROM commands WHERE device_id = $d AND status = 'pending' ORDER BY created_at LIMIT 20";
+            read.CommandText = $"""
+                SELECT id, kind, payload FROM commands WHERE device_id = $d AND status = 'pending'
+                {(installsAllowed ? "" : $"AND kind NOT IN ('{CommandKinds.InstallAppUpdates}', '{CommandKinds.InstallWindowsUpdates}')")}
+                ORDER BY created_at LIMIT 20
+                """;
             read.Parameters.AddWithValue("$d", deviceId.ToString());
             using var r = read.ExecuteReader();
             while (r.Read()) list.Add(new AgentCommand(Guid.Parse(r.GetString(0)), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2)));
@@ -188,14 +194,17 @@ public sealed partial class Store
             clear.ExecuteNonQuery();
         }
 
-        void Insert(string kind, string key, string title, string? current, string? available, string? severity, string? kb, long? size, bool restart)
+        void Insert(string kind, string key, string title, string? current, string? available, string? severity, string? kb, long? size, bool restart, string? categories = null)
         {
             using var cmd = c.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT OR REPLACE INTO device_updates (device_id, kind, key, title, current_version, available_version, severity, kb, size_bytes, may_restart)
-                VALUES ($d, $k, $key, $t, $cur, $av, $sev, $kb, $size, $r)
+                INSERT OR REPLACE INTO device_updates (device_id, kind, key, title, current_version, available_version, severity, kb, size_bytes, may_restart, categories)
+                VALUES ($d, $k, $key, $t, $cur, $av, $sev, $kb, $size, $r, $cat);
+                INSERT OR IGNORE INTO update_first_seen (kind, key, first_seen_at) VALUES ($k, $key, $now);
                 """;
+            cmd.Parameters.AddWithValue("$cat", (object?)Clip(categories, 300) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$now", Now);
             cmd.Parameters.AddWithValue("$d", deviceId.ToString());
             cmd.Parameters.AddWithValue("$k", kind);
             cmd.Parameters.AddWithValue("$key", Clip(key, 200));
@@ -212,7 +221,8 @@ public sealed partial class Store
         foreach (var app in report.Apps.Take(500))
             Insert(UpdateKinds.App, app.Id, app.Name, app.CurrentVersion, app.AvailableVersion, null, null, null, false);
         foreach (var wu in report.Windows.Take(500))
-            Insert(UpdateKinds.Windows, wu.UpdateId, wu.Title, null, null, wu.Severity, wu.Kb, wu.SizeBytes, wu.MayRequireRestart);
+            Insert(UpdateKinds.Windows, wu.UpdateId, wu.Title, null, null, wu.Severity, wu.Kb, wu.SizeBytes, wu.MayRequireRestart,
+                string.Join('|', wu.Categories ?? []));
 
         // Approvals for updates that are no longer waiting are finished: drop them.
         using (var tidy = c.CreateCommand())

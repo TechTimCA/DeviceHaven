@@ -5,7 +5,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
-  const state = { devices: [], settings: null, server: null, updates: [] };
+  const state = { devices: [], settings: null, server: null, updates: [], groups: [] };
 
   // ---------- Helpers ----------
 
@@ -76,6 +76,7 @@
   const titles = {
     console: ['Console', 'Every device on your network at a glance'],
     updates: ['Updates', 'App and Windows updates waiting on your PCs'],
+    groups: ['Groups & rings', 'Who gets updates first, what installs on its own, and when'],
     messages: ['Messages & restarts', 'Tell users something, or ask PCs to restart'],
     add: ['Add devices', 'Create a code, then install the agent with the MSI'],
     settings: ['Agent settings', 'How often agents check in and report'],
@@ -94,6 +95,7 @@
     if (view === 'updates') loadUpdates();
     if (view === 'messages') fillTargets();
     if (view === 'people') loadPeople();
+    if (view === 'groups') loadGroups();
   }
 
   window.addEventListener('hashchange', () => show(location.hash.slice(1)));
@@ -104,6 +106,7 @@
     try {
       [state.devices, state.settings, state.server, state.updates] =
         await Promise.all([api('devices'), api('settings/agent'), api('server'), api('updates')]);
+      state.groups = await api('groups');
     } catch { return; }
     $('version').textContent = `v${state.server.version}`;
     renderDevices();
@@ -125,13 +128,14 @@
     $('nav-updates').hidden = waiting === 0;
 
     const term = $('search').value.trim().toLowerCase();
-    const rows = active.filter((d) => !term || `${d.hostname} ${d.osName} ${d.primaryIp ?? ''} ${d.lastIp ?? ''}`.toLowerCase().includes(term));
+    const rows = active.filter((d) => !term || `${d.hostname} ${d.osName} ${d.groupName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''}`.toLowerCase().includes(term));
     const body = $('devices');
     body.replaceChildren(...rows.map((d) => {
       const on = isOnline(d);
       return el('tr', {},
         el('td', { class: 'name' }, d.hostname),
         el('td', {}, el('span', { class: `status ${on ? 'ok' : 'bad'}` }, on ? 'Online' : 'Offline')),
+        el('td', {}, d.groupName ?? 'Everyone'),
         el('td', {}, d.osName),
         el('td', {}, d.agentVersion),
         el('td', {}, ago(d.lastSeen)),
@@ -196,6 +200,126 @@
   $('scan-all').addEventListener('click', async () => {
     const r = await api('commands/broadcast', { method: 'POST', body: JSON.stringify({ kind: 'updates.scan' }) });
     showNotice(`Asked ${r.devices} PC${r.devices === 1 ? '' : 's'} to look for updates. Results appear here within a few minutes.`);
+  });
+
+  // ---------- Groups ----------
+
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const hourName = (h) => (h % 24 === 0 ? 'Midnight' : h === 12 ? 'Noon' : h < 12 ? `${h} am` : `${h - 12} pm`);
+
+  function windowsText(p) {
+    if (p.windowsAuto === 'off') return 'You approve';
+    const what = p.windowsAuto === 'security' ? 'Security' : 'All';
+    return `${what}, after ${p.windowsDelayDays} day${p.windowsDelayDays === 1 ? '' : 's'}${p.skipDrivers ? ', no drivers' : ''}`;
+  }
+  function appsText(p) {
+    if (p.appsAuto === 'off') return 'You approve';
+    const what = p.appsAuto === 'all' ? 'All apps' : `${(p.appAllowList ?? []).length} listed app${(p.appAllowList ?? []).length === 1 ? '' : 's'}`;
+    return `${what}, after ${p.appDelayDays} day${p.appDelayDays === 1 ? '' : 's'}`;
+  }
+  function describePolicy(g) {
+    const p = g.policy;
+    return `Windows: ${windowsText(p).toLowerCase()}. Apps: ${appsText(p).toLowerCase()}. ${g.windowText ? `Installs ${g.windowText}.` : 'Installs any time.'}`;
+  }
+
+  async function loadGroups() {
+    state.groups = await api('groups');
+    const admin = state.me?.role === 'admin';
+    $('groups').replaceChildren(...state.groups.map((g) => el('tr', {},
+      el('td', { class: 'name' }, g.name),
+      el('td', {}, g.deviceCount),
+      el('td', {}, windowsText(g.policy)),
+      el('td', {}, appsText(g.policy)),
+      el('td', {}, g.windowText ?? 'Any time'),
+      el('td', {}, el('div', { class: 'row-actions' },
+        el('button', { type: 'button', class: 'btn small', onclick: () => editGroup(g) }, admin ? 'Edit' : 'View'),
+        g.isDefault || !admin ? null : el('button', { type: 'button', class: 'btn small danger', onclick: () => deleteGroup(g) }, 'Delete'))))));
+  }
+
+  async function deleteGroup(g) {
+    if (!window.confirm(`Delete the ${g.name} group? Its ${g.deviceCount} PC(s) move to Everyone.`)) return;
+    await api(`groups/${g.id}`, { method: 'DELETE' });
+    $('group-form').hidden = true;
+    showNotice(`Deleted ${g.name}.`);
+    loadGroups();
+    loadDevices();
+  }
+
+  // Fill the hour pickers and day checkboxes once.
+  for (const id of ['gf-start', 'gf-end']) {
+    $(id).replaceChildren(...Array.from({ length: 24 }, (_, h) => el('option', { value: h }, hourName(h))));
+  }
+  $('gf-days').replaceChildren(...dayNames.map((name, i) =>
+    el('label', {}, el('input', { type: 'checkbox', value: i }), name)));
+
+  let editing = null;
+  function syncGroupForm() {
+    $('gf-window').hidden = !$('gf-window-on').checked;
+    $('gf-list-wrap').hidden = $('gf-apps').value !== 'listed';
+    $('gf-win-days').disabled = $('gf-win').value === 'off';
+    $('gf-drivers').disabled = $('gf-win').value === 'off';
+    $('gf-app-days').disabled = $('gf-apps').value === 'off';
+  }
+  for (const id of ['gf-window-on', 'gf-apps', 'gf-win']) $(id).addEventListener('change', syncGroupForm);
+
+  function editGroup(g) {
+    editing = g;
+    $('group-saved').hidden = true;
+    const p = g.policy;
+    $('gf-title').textContent = g.name;
+    $('gf-name').value = g.name;
+    $('gf-name').disabled = g.isDefault;
+    $('gf-win').value = p.windowsAuto;
+    $('gf-win-days').value = p.windowsDelayDays;
+    $('gf-drivers').checked = p.skipDrivers;
+    $('gf-apps').value = p.appsAuto;
+    $('gf-list').value = (p.appAllowList ?? []).join('\n');
+    $('gf-app-days').value = p.appDelayDays;
+    $('gf-window-on').checked = !!p.window;
+    const w = p.window ?? { days: [1, 2, 3, 4, 5], startHour: 22, endHour: 5 };
+    $('gf-days').querySelectorAll('input').forEach((b) => { b.checked = w.days.includes(Number(b.value)); });
+    $('gf-start').value = w.startHour;
+    $('gf-end').value = w.endHour;
+    const waiting = [...new Set(state.updates.filter((u) => u.kind === 'app').map((u) => u.key))];
+    $('gf-list-hint').textContent = waiting.length ? `Apps with updates waiting right now: ${waiting.slice(0, 12).join(', ')}` : '';
+    const readOnly = state.me?.role !== 'admin';
+    $('group-form').querySelectorAll('input, select, textarea, button[type=submit]').forEach((x) => { if (readOnly) x.disabled = true; });
+    syncGroupForm();
+    $('group-form').hidden = false;
+    $('group-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  $('gf-cancel').addEventListener('click', () => { $('group-form').hidden = true; editing = null; });
+
+  $('group-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!editing) return;
+    const days = [...$('gf-days').querySelectorAll('input:checked')].map((b) => Number(b.value));
+    if ($('gf-window-on').checked && days.length === 0) { showNotice('Pick at least one day for the maintenance window.'); return; }
+    const policy = {
+      windowsAuto: $('gf-win').value,
+      windowsDelayDays: Number($('gf-win-days').value),
+      skipDrivers: $('gf-drivers').checked,
+      appsAuto: $('gf-apps').value,
+      appAllowList: $('gf-list').value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean),
+      appDelayDays: Number($('gf-app-days').value),
+      window: $('gf-window-on').checked ? { days, startHour: Number($('gf-start').value), endHour: Number($('gf-end').value) } : null,
+    };
+    await api(`groups/${editing.id}`, { method: 'PUT', body: JSON.stringify({ name: $('gf-name').value.trim(), policy }) });
+    $('group-saved').hidden = false;
+    setTimeout(() => { $('group-saved').hidden = true; }, 3000);
+    await loadGroups();
+    editing = state.groups.find((g) => g.id === editing.id) ?? null;
+    if (editing) $('gf-title').textContent = editing.name;
+  });
+
+  $('group-new').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await api('groups', { method: 'POST', body: JSON.stringify({ name: $('ng-name').value.trim() }) });
+    $('ng-name').value = '';
+    await loadGroups();
+    const g = state.groups.find((x) => x.id === r.id);
+    if (g) editGroup(g);
   });
 
   // ---------- Messages and restarts ----------
@@ -279,6 +403,23 @@
     const msgInput = el('input', { type: 'text', maxlength: '500', placeholder: 'Message to show on this PC' });
     const restartSelect = el('select', {}, ...[['30', '30 minutes'], ['120', '2 hours'], ['240', '4 hours'], ['1440', '24 hours']]
       .map(([v, t]) => el('option', v === '240' ? { value: v, selected: 'selected' } : { value: v }, t)));
+    const groupSelect = el('select', { class: 'group-select', 'aria-label': 'Group' },
+      ...state.groups.map((g) => el('option', g.id === d.groupId ? { value: g.id, selected: 'selected' } : { value: g.id }, g.name)));
+    if (state.me?.role !== 'admin') groupSelect.disabled = true;
+    const groupNote = el('span', { class: 'muted small' });
+    const describeGroup = (groupId) => {
+      const g = state.groups.find((x) => x.id === groupId);
+      groupNote.textContent = g ? describePolicy(g) : '';
+    };
+    describeGroup(d.groupId);
+    groupSelect.addEventListener('change', async () => {
+      const groupId = Number(groupSelect.value);
+      await api(`devices/${id}/group`, { method: 'PUT', body: JSON.stringify({ groupId }) });
+      describeGroup(groupId);
+      showNotice(`${d.hostname} is now in ${groupSelect.selectedOptions[0].textContent}. Its rules apply from its next check-in.`);
+      loadDevices();
+    });
+    parts.push(el('div', { class: 'inline-form' }, el('span', {}, 'Group'), groupSelect, groupNote));
     parts.push(el('div', { class: 'actions' },
       el('button', { type: 'button', class: 'btn small', onclick: async () => {
         await api(`devices/${id}/commands`, { method: 'POST', body: JSON.stringify({ kind: 'inventory.scan' }) });
