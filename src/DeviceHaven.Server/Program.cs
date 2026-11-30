@@ -34,6 +34,14 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(new Database(dataDirectory));
 builder.Services.AddSingleton<Store>();
 builder.Services.AddSingleton<AuthService>();
+
+// Alerts: Discord, Teams, webhooks (Home Assistant etc.) and email. Nothing is sent until you add a destination.
+builder.Services.AddHttpClient(AlertSender.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(15))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+builder.Services.AddSingleton<AlertDestinations>();
+builder.Services.AddSingleton<IAlertSender, AlertSender>();
+builder.Services.AddSingleton<AlertMonitor>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AlertMonitor>());
 builder.Services.AddSingleton(sp => new CertificateProvider(
     dataDirectory, sp.GetRequiredService<IDataProtectionProvider>(), sp.GetRequiredService<ILogger<CertificateProvider>>()));
 

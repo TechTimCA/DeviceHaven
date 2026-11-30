@@ -76,6 +76,8 @@
   const titles = {
     console: ['Console', 'Every device on your network at a glance'],
     updates: ['Updates', 'App and Windows updates waiting on your PCs'],
+    alerts: ['Alerts', 'Problems on your PCs, and where you hear about them'],
+    reports: ['Reports', 'Patch status, health, hardware and software, ready to export'],
     groups: ['Groups & rings', 'Who gets updates first, what installs on its own, and when'],
     messages: ['Messages & restarts', 'Tell users something, or ask PCs to restart'],
     add: ['Add devices', 'Create a code, then install the agent with the MSI'],
@@ -96,6 +98,8 @@
     if (view === 'messages') fillTargets();
     if (view === 'people') loadPeople();
     if (view === 'groups') loadGroups();
+    if (view === 'alerts') loadAlerts();
+    if (view === 'reports') loadReport(currentReport);
   }
 
   window.addEventListener('hashchange', () => show(location.hash.slice(1)));
@@ -107,6 +111,7 @@
       [state.devices, state.settings, state.server, state.updates] =
         await Promise.all([api('devices'), api('settings/agent'), api('server'), api('updates')]);
       state.groups = await api('groups');
+      state.alerts = await api('alerts');
     } catch { return; }
     $('version').textContent = `v${state.server.version}`;
     renderDevices();
@@ -126,6 +131,9 @@
     $('s-updates-note').textContent = waiting ? `On ${pcs} PC${pcs === 1 ? '' : 's'}` : 'All up to date';
     $('nav-updates').textContent = waiting;
     $('nav-updates').hidden = waiting === 0;
+    const problems = state.alerts?.active?.length ?? 0;
+    $('nav-alerts').textContent = problems;
+    $('nav-alerts').hidden = problems === 0;
 
     const term = $('search').value.trim().toLowerCase();
     const rows = active.filter((d) => !term || `${d.hostname} ${d.osName} ${d.groupName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''}`.toLowerCase().includes(term));
@@ -322,6 +330,183 @@
     if (g) editGroup(g);
   });
 
+  // ---------- Alerts ----------
+
+  const kindNames = {
+    offline: 'PC offline', low_disk: 'Disk almost full', defender_off: 'Virus protection off', bitlocker_off: 'BitLocker off',
+    drive_problem: 'Drive may be failing', battery_worn: 'Battery worn', update_failed: 'Update failed', restart_overdue: 'Restart overdue',
+  };
+  const destNames = { discord: 'Discord', teams: 'Teams', webhook: 'Webhook', email: 'Email' };
+  const destHelp = {
+    discord: 'In Discord: Server settings > Integrations > Webhooks > New Webhook > Copy Webhook URL.',
+    teams: 'In Teams: open the channel, choose ... > Workflows > "Post to a channel when a webhook request is received", then copy the address it gives you.',
+    webhook: 'Home Assistant: make an automation with a Webhook trigger, then paste http://<your HA address>:8123/api/webhook/<webhook ID>. DeviceHaven sends JSON with event, kind, device.hostname, title and message, which you can use in the automation (trigger.json.title, for example).',
+    email: 'Gmail and Outlook need an app password, not your normal one. Port 587 with STARTTLS works for most providers.',
+  };
+
+  function syncDestForm() {
+    const kind = $('dest-kind').value;
+    $('dest-help').textContent = destHelp[kind];
+    $('dest-email').hidden = kind !== 'email';
+    $('dest-url-wrap').hidden = kind === 'email';
+    $('dest-url').placeholder = kind === 'discord' ? 'https://discord.com/api/webhooks/...' : kind === 'teams' ? 'https://...' : 'http://homeassistant.local:8123/api/webhook/devicehaven';
+  }
+  $('dest-kind').addEventListener('change', syncDestForm);
+  syncDestForm();
+
+  async function loadAlerts() {
+    const a = state.alerts = await api('alerts');
+    const admin = state.me?.role === 'admin';
+    $('problems').replaceChildren(...a.active.map((p) => el('tr', {},
+      el('td', { class: 'name' }, p.hostname),
+      el('td', {}, kindNames[p.kind] ?? p.title),
+      el('td', {}, p.message),
+      el('td', {}, ago(p.since)),
+      el('td', {}, p.alertedAt ? el('span', { class: 'pill approved' }, 'Sent') : el('span', { class: 'pill' }, p.kind === 'restart_overdue' ? 'Waiting' : 'Pending')))));
+    $('no-problems').hidden = a.active.length > 0;
+
+    $('destinations').replaceChildren(...a.destinations.map((d) => el('tr', {},
+      el('td', { class: 'name' }, d.name),
+      el('td', {}, destNames[d.kind] ?? d.kind),
+      el('td', {}, el('code', {}, d.target)),
+      el('td', { class: d.lastResult ? (/^Sent/.test(d.lastResult) ? 'result-ok' : 'result-bad') : '' }, d.lastResult ? `${d.lastResult} · ${ago(d.lastSentAt)}` : 'Nothing sent yet'),
+      el('td', {}, el('div', { class: 'row-actions' },
+        d.enabled ? null : el('span', { class: 'pill paused' }, 'Paused'),
+        !admin ? null : el('button', { type: 'button', class: 'btn small', onclick: () => testDestination(d) }, 'Send test'),
+        !admin ? null : el('button', { type: 'button', class: 'btn small', onclick: () => toggleDestination(d) }, d.enabled ? 'Pause' : 'Resume'),
+        !admin ? null : el('button', { type: 'button', class: 'btn small danger', onclick: () => deleteDestination(d) }, 'Delete'))))));
+    $('no-destinations').hidden = a.destinations.length > 0;
+
+    const s = a.settings;
+    document.querySelectorAll('#alert-rules input[data-kind]').forEach((b) => { b.checked = s.kinds.includes(b.dataset.kind); b.disabled = !admin; });
+    $('ar-offline').value = s.offlineHours;
+    $('ar-restart').value = s.restartOverdueHours;
+    $('ar-resolved').checked = s.notifyResolved;
+    for (const id of ['ar-offline', 'ar-restart', 'ar-resolved']) $(id).disabled = !admin;
+
+    $('alert-history').replaceChildren(...a.history.map((h) => el('tr', {},
+      el('td', {}, new Date(h.at).toLocaleString()),
+      el('td', { class: 'name' }, h.hostname),
+      el('td', {}, h.resolved ? el('span', { class: 'pill approved' }, `Fixed: ${kindNames[h.kind] ?? h.title}`) : el('span', { class: 'pill failed' }, kindNames[h.kind] ?? h.title)),
+      el('td', {}, h.message),
+      el('td', { class: 'small' }, h.delivery ?? ''))));
+    $('no-history').hidden = a.history.length > 0;
+    renderDevices();
+  }
+
+  async function testDestination(d) {
+    const r = await api(`alerts/destinations/${d.id}/test`, { method: 'POST', body: '{}' });
+    showNotice(r.result);
+    loadAlerts();
+  }
+  async function toggleDestination(d) {
+    await api(`alerts/destinations/${d.id}`, { method: 'PUT', body: JSON.stringify({ enabled: !d.enabled }) });
+    loadAlerts();
+  }
+  async function deleteDestination(d) {
+    if (!window.confirm(`Delete ${d.name}? Alerts stop going there.`)) return;
+    await api(`alerts/destinations/${d.id}`, { method: 'DELETE' });
+    loadAlerts();
+  }
+
+  $('dest-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const kind = $('dest-kind').value;
+    const config = kind === 'email'
+      ? { smtpHost: $('dest-host').value.trim(), smtpPort: Number($('dest-port').value), smtpStartTls: $('dest-tls').checked,
+          smtpUser: $('dest-user').value.trim() || null, smtpPassword: $('dest-pass').value || null,
+          from: $('dest-from').value.trim(), to: $('dest-to').value.trim() }
+      : { url: $('dest-url').value.trim() };
+    const r = await api('alerts/destinations', { method: 'POST', body: JSON.stringify({ name: $('dest-name').value.trim(), kind, config }) });
+    for (const id of ['dest-name', 'dest-url', 'dest-pass']) $(id).value = '';
+    await loadAlerts();
+    const added = state.alerts.destinations.find((d) => d.id === r.id);
+    if (added) testDestination(added);
+  });
+
+  $('alert-rules').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const kinds = [...document.querySelectorAll('#alert-rules input[data-kind]:checked')].map((b) => b.dataset.kind);
+    await api('alerts/settings', { method: 'PUT', body: JSON.stringify({
+      kinds, offlineHours: Number($('ar-offline').value), restartOverdueHours: Number($('ar-restart').value), notifyResolved: $('ar-resolved').checked }) });
+    $('rules-saved').hidden = false;
+    setTimeout(() => { $('rules-saved').hidden = true; }, 3000);
+  });
+
+  // ---------- Reports ----------
+
+  const reportTabs = [['updates', 'Patch status'], ['health', 'Health'], ['hardware', 'Hardware'], ['software', 'Installed software']];
+  let currentReport = 'updates';
+  let report = null;
+  let sort = { col: 0, dir: 1 };
+  const badWords = /^(Update failed|Security updates missing|Off|Off or another product|Unhealthy)$|Warning|Unhealthy|read errors|Disk almost full|failing/;
+  const warnWords = /^(Updates waiting|Restart needed|Not scanned|Yes)$/;
+
+  $('report-tabs').replaceChildren(...reportTabs.map(([name, title]) =>
+    el('button', { type: 'button', role: 'tab', 'aria-selected': String(name === currentReport), 'data-report': name, onclick: () => loadReport(name) }, title)));
+
+  async function loadReport(name) {
+    currentReport = name;
+    sort = { col: 0, dir: 1 };
+    $('report-tabs').querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.report === name)));
+    report = await api(`reports/${name}`);
+    $('report-title').textContent = report.title;
+    $('report-desc').textContent = report.description;
+    $('report-when').textContent = `Generated ${new Date(report.generatedAt).toLocaleString()}`;
+    $('report-summary').replaceChildren(...report.summary.map((s) => el('span', {}, s)));
+    $('report-head').replaceChildren(...report.columns.map((c, i) => el('th', { onclick: () => sortReport(i) }, c)));
+    renderReport();
+  }
+
+  function sortReport(col) {
+    sort = { col, dir: sort.col === col ? -sort.dir : 1 };
+    renderReport();
+  }
+
+  function visibleRows() {
+    const term = $('report-filter').value.trim().toLowerCase();
+    const rows = report.rows.filter((r) => !term || r.join(' ').toLowerCase().includes(term));
+    const num = (v) => (/^-?\d+(\.\d+)?( GB|%)?/.test(v) ? parseFloat(v) : NaN);
+    return rows.sort((a, b) => {
+      const x = a[sort.col], y = b[sort.col];
+      const nx = num(x), ny = num(y);
+      const c = !Number.isNaN(nx) && !Number.isNaN(ny) ? nx - ny : x.localeCompare(y, undefined, { sensitivity: 'base', numeric: true });
+      return c * sort.dir;
+    });
+  }
+
+  function renderReport() {
+    if (!report) return;
+    $('report-head').querySelectorAll('th').forEach((th, i) => {
+      if (i === sort.col) th.setAttribute('aria-sort', sort.dir > 0 ? 'ascending' : 'descending'); else th.removeAttribute('aria-sort');
+    });
+    const rows = visibleRows();
+    $('report-body').replaceChildren(...rows.map((r) => el('tr', {}, ...r.map((v, i) =>
+      el('td', { class: i === 0 ? 'name' : badWords.test(v) ? 'bad-cell' : warnWords.test(v) && report.name !== 'hardware' ? 'warn-cell' : '' }, v)))));
+    $('report-empty').hidden = report.rows.length > 0;
+  }
+
+  $('report-filter').addEventListener('input', renderReport);
+
+  // CSV for Excel. Cells that start with = + - @ are prefixed with ' so Excel never runs them as formulas.
+  $('report-csv').addEventListener('click', () => {
+    if (!report) return;
+    const cell = (v) => {
+      let s = String(v ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const lines = [report.columns, ...visibleRows()].map((r) => r.map(cell).join(','));
+    const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = el('a', { href: URL.createObjectURL(blob), download: `devicehaven-${report.name}-${new Date().toISOString().slice(0, 10)}.csv` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+
+  $('report-print').addEventListener('click', () => window.print());
+
   // ---------- Messages and restarts ----------
 
   function fillTargets() {
@@ -467,6 +652,27 @@
         el('tbody', {}, ...inv.disks.map((k) => el('tr', {},
           el('td', {}, k.name), el('td', {}, bytes(k.sizeBytes)), el('td', {}, bytes(k.freeBytes)),
           el('td', {}, k.bitLockerOn == null ? 'Unknown' : k.bitLockerOn ? 'On' : 'Off')))))));
+      if (inv.drives?.length) {
+        parts.push(el('h3', {}, 'Drive health'));
+        parts.push(el('div', { class: 'table-wrap' }, el('table', {},
+          el('thead', {}, el('tr', {}, el('th', {}, 'Drive'), el('th', {}, 'Type'), el('th', {}, 'Size'), el('th', {}, 'Health'), el('th', {}, 'Wear'), el('th', {}, 'Read errors'))),
+          el('tbody', {}, ...inv.drives.map((x) => el('tr', {},
+            el('td', {}, x.name), el('td', {}, [x.mediaType, x.busType].filter(Boolean).join(' · ') || '–'), el('td', {}, bytes(x.sizeBytes)),
+            el('td', { class: x.health === 'Healthy' ? '' : x.health === 'Unknown' ? '' : 'bad-cell' }, x.health),
+            el('td', { class: x.wearPercent >= 90 ? 'bad-cell' : '' }, x.wearPercent == null ? '–' : `${x.wearPercent}%`),
+            el('td', { class: x.readErrors > 0 ? 'bad-cell' : '' }, x.readErrors ?? '–')))))));
+      }
+      if (inv.batteries?.length) {
+        parts.push(el('h3', {}, 'Battery'));
+        parts.push(el('div', { class: 'table-wrap' }, el('table', {},
+          el('thead', {}, el('tr', {}, el('th', {}, 'Battery'), el('th', {}, 'Health'), el('th', {}, 'Holds now'), el('th', {}, 'When new'), el('th', {}, 'Charge cycles'))),
+          el('tbody', {}, ...inv.batteries.map((b) => el('tr', {},
+            el('td', {}, b.name),
+            el('td', { class: b.healthPercent != null && b.healthPercent < 60 ? 'bad-cell' : '' }, b.healthPercent == null ? 'Unknown' : `${b.healthPercent}%`),
+            el('td', {}, b.fullChargeCapacityMwh ? `${(b.fullChargeCapacityMwh / 1000).toFixed(1)} Wh` : '–'),
+            el('td', {}, b.designCapacityMwh ? `${(b.designCapacityMwh / 1000).toFixed(1)} Wh` : '–'),
+            el('td', {}, b.cycleCount ?? '–')))))));
+      }
       if (inv.networks?.length) {
         parts.push(el('h3', {}, 'Network'));
         parts.push(el('div', { class: 'table-wrap' }, el('table', {},

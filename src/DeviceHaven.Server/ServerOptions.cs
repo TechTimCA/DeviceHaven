@@ -26,6 +26,9 @@ public sealed class ServerOptions
     /// <summary>Sign-in attempts allowed per IP address per minute (on top of the per-account lock).</summary>
     public int LoginPerMinute { get; set; } = 10;
 
+    /// <summary>Checks for problems and sends alerts once a minute. Tests switch it off and run checks themselves.</summary>
+    public bool AlertMonitor { get; set; } = true;
+
     public string ResolveDataDirectory()
     {
         var dir = DataDirectory;

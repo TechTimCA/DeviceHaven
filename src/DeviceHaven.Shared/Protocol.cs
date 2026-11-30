@@ -212,7 +212,9 @@ public sealed record InventorySnapshot(
     IReadOnlyList<InstalledApp> Apps,
     DateTimeOffset CollectedAt,
     IReadOnlyList<NetworkAdapter>? Networks = null,
-    bool? DefenderRealTimeOn = null)
+    bool? DefenderRealTimeOn = null,
+    IReadOnlyList<PhysicalDrive>? Drives = null,
+    IReadOnlyList<BatteryInfo>? Batteries = null)
 {
     /// <summary>
     /// The address people think of as "the PC's IP": the IPv4 address on the
@@ -224,6 +226,31 @@ public sealed record InventorySnapshot(
 }
 
 public sealed record DiskInfo(string Name, long SizeBytes, long FreeBytes, bool? BitLockerOn);
+
+/// <summary>
+/// A physical drive as Windows Storage sees it. Health is "Healthy", "Warning",
+/// "Unhealthy" or "Unknown". WearPercent is how much of an SSD's rated life is
+/// used (100 = worn out); not every drive reports it.
+/// </summary>
+public sealed record PhysicalDrive(
+    string Name,
+    string? MediaType,
+    string? BusType,
+    long SizeBytes,
+    string Health,
+    int? WearPercent,
+    long? ReadErrors)
+{
+    public bool HasProblem => Health is "Warning" or "Unhealthy" || WearPercent >= 90 || ReadErrors > 0;
+}
+
+/// <summary>A laptop battery. Health is how much charge it holds now compared with when new.</summary>
+public sealed record BatteryInfo(string Name, long? DesignCapacityMwh, long? FullChargeCapacityMwh, int? CycleCount)
+{
+    public int? HealthPercent => DesignCapacityMwh is > 0 && FullChargeCapacityMwh is { } full
+        ? (int)Math.Clamp(Math.Round(100.0 * full / DesignCapacityMwh.Value), 0, 100)
+        : null;
+}
 
 public sealed record InstalledApp(string Name, string? Version, string? Publisher);
 

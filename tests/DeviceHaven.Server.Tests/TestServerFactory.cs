@@ -22,6 +22,20 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
 
     public string DataDirectory { get; } = Path.Combine(Path.GetTempPath(), "devicehaven-tests", Guid.NewGuid().ToString("N"));
     public FakeTimeProvider Time { get; } = new(new DateTimeOffset(2026, 11, 25, 18, 0, 0, TimeSpan.Zero));
+    public FakeAlertSender Alerts { get; } = new();
+
+    /// <summary>Records alerts instead of sending them.</summary>
+    public sealed class FakeAlertSender : IAlertSender
+    {
+        public List<(string Kind, AlertMessage Alert)> Sent { get; } = [];
+        public bool Fail { get; set; }
+
+        public Task<(bool Ok, string Result)> SendAsync(string kind, Data.DestinationConfig config, AlertMessage alert, CancellationToken ct)
+        {
+            lock (Sent) Sent.Add((kind, alert));
+            return Task.FromResult(Fail ? (false, "Refused: HTTP 404 Not Found") : (true, "Sent (204)"));
+        }
+    }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -31,11 +45,14 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
         builder.UseSetting("DeviceHaven:PublicUrl", "https://devicehaven.test:8443");
         builder.UseSetting("DeviceHaven:EnrollPerMinute", "1000");
         builder.UseSetting("DeviceHaven:LoginPerMinute", "1000");
+        builder.UseSetting("DeviceHaven:AlertMonitor", "false");
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Time);
             services.AddSingleton<IStartupFilter, RemoteIpStartupFilter>();
+            services.RemoveAll<IAlertSender>();
+            services.AddSingleton<IAlertSender>(Alerts);
         });
     }
 

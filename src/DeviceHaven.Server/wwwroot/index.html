@@ -74,13 +74,15 @@
       <a href="#console" data-view="console" class="active">Console</a>
       <a href="#updates" data-view="updates">Updates <span id="nav-updates" class="badge" hidden></span></a>
       <a href="#groups" data-view="groups">Groups &amp; rings</a>
+      <a href="#alerts" data-view="alerts">Alerts <span id="nav-alerts" class="badge warn" hidden></span></a>
+      <a href="#reports" data-view="reports">Reports</a>
       <a href="#messages" data-view="messages">Messages &amp; restarts</a>
       <a href="#add" data-view="add">Add devices</a>
       <a href="#settings" data-view="settings">Agent settings</a>
       <a href="#audit" data-view="audit">Security &amp; audit</a>
       <a href="#people" data-view="people" id="nav-people" hidden>People &amp; access</a>
       <div class="nav-soon" aria-label="Coming soon">
-        <span>Policies</span><span>Remote</span><span>Imaging</span>
+        <span>Policies</span><span>Imaging</span>
         <small>Coming in later stages</small>
       </div>
     </div>
@@ -296,6 +298,104 @@
           <span id="group-saved" class="ok" hidden>Saved</span>
         </div>
       </form>
+    </section>
+
+    <!-- Alerts -->
+    <section id="view-alerts" class="view" hidden>
+      <div class="card">
+        <div class="card-head"><h2>Problems right now</h2><span class="muted small">Checked every minute. Each problem alerts once, then again when it's fixed.</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>PC</th><th>Problem</th><th>Details</th><th>Since</th><th>Alert</th></tr></thead>
+          <tbody id="problems"></tbody>
+        </table></div>
+        <p id="no-problems" class="empty" hidden>No problems on any PC.</p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Where alerts go</h2><span class="muted small">Webhook addresses and passwords are encrypted and never shown again</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Type</th><th>Sends to</th><th>Last result</th><th></th></tr></thead>
+          <tbody id="destinations"></tbody>
+        </table></div>
+        <p id="no-destinations" class="empty" hidden>No destinations yet. Add one below and alerts start straight away.</p>
+        <form class="pad dest-form admin-only" id="dest-form">
+          <div class="dest-row">
+            <label>Type
+              <select id="dest-kind">
+                <option value="discord">Discord</option>
+                <option value="teams">Microsoft Teams</option>
+                <option value="webhook">Home Assistant or other webhook</option>
+                <option value="email">Email</option>
+              </select></label>
+            <label>Name <input id="dest-name" required maxlength="64" placeholder="e.g. Home Discord"></label>
+          </div>
+          <p class="muted small" id="dest-help"></p>
+          <label id="dest-url-wrap">Webhook address <input id="dest-url" type="url" maxlength="1000" autocomplete="off" spellcheck="false"></label>
+          <div id="dest-email" class="dest-grid" hidden>
+            <label>Mail server <input id="dest-host" placeholder="smtp.gmail.com" autocomplete="off"></label>
+            <label>Port <input id="dest-port" type="number" min="1" max="65535" value="587"></label>
+            <label>Username <input id="dest-user" autocomplete="off"></label>
+            <label>Password or app password <input id="dest-pass" type="password" autocomplete="new-password"></label>
+            <label>From <input id="dest-from" type="email" placeholder="alerts@example.com"></label>
+            <label>To <input id="dest-to" placeholder="you@example.com, it@example.com"></label>
+            <label class="check"><input type="checkbox" id="dest-tls" checked> Use STARTTLS encryption (recommended)</label>
+          </div>
+          <button class="btn primary" type="submit">Add destination</button>
+        </form>
+      </div>
+      <form class="card pad narrow" id="alert-rules">
+        <h2>What to alert on</h2>
+        <fieldset class="toggles">
+          <legend>Problems</legend>
+          <label class="check"><input type="checkbox" data-kind="low_disk"> Disk almost full (under 10% or 10 GB free)</label>
+          <label class="check"><input type="checkbox" data-kind="drive_problem"> A drive may be failing (health warning, worn out, or read errors)</label>
+          <label class="check"><input type="checkbox" data-kind="defender_off"> Virus protection off</label>
+          <label class="check"><input type="checkbox" data-kind="bitlocker_off"> BitLocker off on the main drive</label>
+          <label class="check"><input type="checkbox" data-kind="battery_worn"> Laptop battery holds less than 60% of its original charge</label>
+          <label class="check"><input type="checkbox" data-kind="update_failed"> An approved update failed to install</label>
+          <label class="check"><input type="checkbox" data-kind="restart_overdue"> Restart overdue</label>
+          <label class="check"><input type="checkbox" data-kind="offline"> PC offline</label>
+        </fieldset>
+        <label>Alert when a PC has been offline for (hours)
+          <input type="number" id="ar-offline" min="1" max="336" required>
+          <small>PCs that are switched off at night count as offline, so a day is a good start.</small></label>
+        <label>Alert when Windows has waited for a restart for (hours)
+          <input type="number" id="ar-restart" min="1" max="336" required></label>
+        <label class="check"><input type="checkbox" id="ar-resolved"> Also tell me when a problem is fixed</label>
+        <button type="submit" class="btn primary admin-only">Save</button>
+        <span id="rules-saved" class="ok" hidden>Saved</span>
+      </form>
+      <div class="card">
+        <div class="card-head"><h2>Recent alerts</h2></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>When</th><th>PC</th><th>Alert</th><th>Details</th><th>Delivered</th></tr></thead>
+          <tbody id="alert-history"></tbody>
+        </table></div>
+        <p id="no-history" class="empty" hidden>No alerts yet.</p>
+      </div>
+    </section>
+
+    <!-- Reports -->
+    <section id="view-reports" class="view" hidden>
+      <div class="toolbar no-print">
+        <div class="tabs" id="report-tabs" role="tablist"></div>
+        <div class="row-actions">
+          <label class="search"><span class="sr">Filter rows</span><input type="search" id="report-filter" placeholder="Filter"></label>
+          <button type="button" class="btn" id="report-csv">Download CSV</button>
+          <button type="button" class="btn" id="report-print">Print or save as PDF</button>
+        </div>
+      </div>
+      <div class="card report" id="report-card">
+        <div class="card-head">
+          <div><h2 id="report-title">Report</h2><p class="muted small" id="report-desc"></p></div>
+          <span class="muted small" id="report-when"></span>
+        </div>
+        <div class="report-summary" id="report-summary"></div>
+        <div class="table-wrap"><table class="sortable">
+          <thead><tr id="report-head"></tr></thead>
+          <tbody id="report-body"></tbody>
+        </table></div>
+        <p id="report-empty" class="empty" hidden>Nothing to show yet. PCs appear here after their first check-in.</p>
+      </div>
     </section>
 
     <section id="view-settings" class="view" hidden>

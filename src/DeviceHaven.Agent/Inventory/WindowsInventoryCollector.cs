@@ -39,7 +39,89 @@ public sealed class WindowsInventoryCollector(ILogger<WindowsInventoryCollector>
             Apps: ReadInstalledApps(),
             CollectedAt: DateTimeOffset.UtcNow,
             Networks: BasicInventoryCollector.ReadNetworks(),
-            DefenderRealTimeOn: defender?["RealTimeProtectionEnabled"] is bool rt ? rt : null);
+            DefenderRealTimeOn: defender?["RealTimeProtectionEnabled"] is bool rt ? rt : null,
+            Drives: ReadPhysicalDrives(),
+            Batteries: ReadBatteries());
+    }
+
+    /// <summary>
+    /// Drive health from Windows Storage, plus SSD wear and read errors from the
+    /// drive's reliability counters (SMART). Temperature and power-on hours are
+    /// left out on purpose: they change every scan and would defeat the "only
+    /// send changes" inventory.
+    /// </summary>
+    private List<PhysicalDrive> ReadPhysicalDrives()
+    {
+        var drives = new List<PhysicalDrive>();
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage",
+                "SELECT * FROM MSFT_PhysicalDisk");
+            searcher.Options.Timeout = TimeSpan.FromSeconds(20);
+            foreach (ManagementObject disk in searcher.Get())
+            {
+                int? wear = null;
+                long? readErrors = null;
+                try
+                {
+                    foreach (var counter in disk.GetRelated("MSFT_StorageReliabilityCounter"))
+                    {
+                        wear = (int?)AsLong(counter["Wear"]);
+                        readErrors = AsLong(counter["ReadErrorsUncorrected"]);
+                    }
+                }
+                catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+                {
+                    log.LogDebug(ex, "Reliability counters unavailable for {Disk}", AsString(disk["FriendlyName"]));
+                }
+
+                drives.Add(new PhysicalDrive(
+                    Name: AsString(disk["FriendlyName"]) ?? $"Disk {AsString(disk["DeviceId"])}",
+                    MediaType: AsLong(disk["MediaType"]) switch { 3 => "HDD", 4 => "SSD", 5 => "SCM", _ => null },
+                    BusType: AsLong(disk["BusType"]) switch { 17 => "NVMe", 11 => "SATA", 7 => "USB", 10 => "SAS", 8 => "RAID", 3 => "ATA", _ => null },
+                    SizeBytes: AsLong(disk["Size"]) ?? 0,
+                    Health: AsLong(disk["HealthStatus"]) switch { 0 => "Healthy", 1 => "Warning", 2 => "Unhealthy", _ => "Unknown" },
+                    WearPercent: wear,
+                    ReadErrors: readErrors));
+            }
+        }
+        catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            log.LogWarning(ex, "Could not read drive health");
+        }
+        return drives;
+    }
+
+    /// <summary>Battery capacity now vs. when new, from the battery driver (laptops only).</summary>
+    private List<BatteryInfo> ReadBatteries()
+    {
+        var design = ReadByInstance("SELECT InstanceName, DesignedCapacity, DeviceName FROM BatteryStaticData");
+        if (design.Count == 0) return [];
+        var full = ReadByInstance("SELECT InstanceName, FullChargedCapacity FROM BatteryFullChargedCapacity");
+        var cycles = ReadByInstance("SELECT InstanceName, CycleCount FROM BatteryCycleCount");
+        return design.Select(pair => new BatteryInfo(
+                Name: AsString(pair.Value["DeviceName"]) ?? "Battery",
+                DesignCapacityMwh: AsLong(pair.Value["DesignedCapacity"]),
+                FullChargeCapacityMwh: full.TryGetValue(pair.Key, out var f) ? AsLong(f["FullChargedCapacity"]) : null,
+                CycleCount: cycles.TryGetValue(pair.Key, out var c) && AsLong(c["CycleCount"]) is long n and > 0 ? (int)n : null))
+            .ToList();
+
+        Dictionary<string, ManagementBaseObject> ReadByInstance(string wql)
+        {
+            var result = new Dictionary<string, ManagementBaseObject>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using var searcher = new ManagementObjectSearcher(@"root\wmi", wql);
+                searcher.Options.Timeout = TimeSpan.FromSeconds(10);
+                foreach (var item in searcher.Get())
+                    if (AsString(item["InstanceName"]) is { } name) result[name] = item;
+            }
+            catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+            {
+                log.LogDebug(ex, "Battery query failed: {Query}", wql);
+            }
+            return result;
+        }
     }
 
     private ManagementBaseObject? QueryFirst(string wql, string scope = @"root\cimv2")

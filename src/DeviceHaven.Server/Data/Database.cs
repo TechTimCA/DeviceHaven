@@ -186,6 +186,38 @@ public sealed class Database
                 INSERT INTO device_groups (id, name, policy, created_at)
                 SELECT 1, 'Everyone', NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                 WHERE NOT EXISTS (SELECT 1 FROM device_groups WHERE id = 1);
+                CREATE TABLE IF NOT EXISTS alert_destinations (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name         TEXT NOT NULL,
+                    kind         TEXT NOT NULL,
+                    enabled      INTEGER NOT NULL DEFAULT 1,
+                    target       TEXT NOT NULL,
+                    config       TEXT NOT NULL,
+                    created_at   TEXT NOT NULL,
+                    last_sent_at TEXT,
+                    last_result  TEXT
+                );
+                CREATE TABLE IF NOT EXISTS alert_state (
+                    device_id  TEXT NOT NULL,
+                    key        TEXT NOT NULL,
+                    kind       TEXT NOT NULL,
+                    title      TEXT NOT NULL,
+                    message    TEXT NOT NULL,
+                    since      TEXT NOT NULL,
+                    alerted_at TEXT,
+                    PRIMARY KEY (device_id, key)
+                );
+                CREATE TABLE IF NOT EXISTS alert_history (
+                    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                    at        TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    hostname  TEXT NOT NULL,
+                    kind      TEXT NOT NULL,
+                    title     TEXT NOT NULL,
+                    message   TEXT NOT NULL,
+                    resolved  INTEGER NOT NULL,
+                    delivery  TEXT
+                );
                 CREATE TABLE IF NOT EXISTS update_first_seen (
                     kind          TEXT NOT NULL,
                     key           TEXT NOT NULL,

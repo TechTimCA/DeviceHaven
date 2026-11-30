@@ -29,6 +29,8 @@ public sealed record NewApiKeyRequest(string? Name, string? Role);
 public sealed record Me(string Name, string Role);
 public sealed record GroupRequest(string? Name, UpdatePolicy? Policy);
 public sealed record DeviceGroupRequest(long GroupId);
+public sealed record DestinationRequest(string? Name, string? Kind, DestinationConfig? Config);
+public sealed record DestinationUpdate(bool Enabled);
 
 /// <summary>
 /// Dashboard API. Every request needs a signed-in person (who has passed
@@ -201,6 +203,61 @@ public static class AdminEndpoints
             foreach (var device in targets) store.CreateCommand(device.Id, request.Kind, payload, Actor);
             store.Audit(Actor, $"command.{request.Kind}", $"{targets.Count} device(s)", Describe(request.Kind, request.Title, request.Message, request.DeadlineMinutes));
             return Results.Ok(new { devices = targets.Count });
+        });
+
+        // ---------- Reports ----------
+
+        admin.MapGet("/reports", () => Store.ReportNames.Select(r => new { name = r.Name, title = r.Title }));
+        admin.MapGet("/reports/{name}", (string name, Store store) =>
+            store.BuildReport(name) is { } report ? Results.Ok(report) : Results.NotFound());
+
+        // ---------- Alerts ----------
+
+        admin.MapGet("/alerts", (Store store, AlertDestinations destinations) => new
+        {
+            settings = store.GetAlertSettings(),
+            destinations = destinations.List(),
+            active = store.ListActiveProblems(),
+            history = store.ListAlertHistory(100),
+        });
+
+        admin.MapPut("/alerts/settings", (AlertSettings request, Store store) =>
+        {
+            var saved = store.SaveAlertSettings(request);
+            store.Audit(Actor, "alerts.settings_changed", null,
+                $"{string.Join(", ", saved.Kinds ?? [])}; offline after {saved.OfflineHours}h; restart after {saved.RestartOverdueHours}h; fixed alerts {(saved.NotifyResolved ? "on" : "off")}");
+            return Results.Ok(saved);
+        });
+
+        admin.MapPost("/alerts/destinations", (DestinationRequest request, AlertDestinations destinations, Store store) =>
+        {
+            var (id, error) = destinations.Add(request.Name, request.Kind, request.Config ?? new DestinationConfig());
+            if (error is not null) return AgentEndpoints.Error(400, "invalid_destination", error);
+            store.Audit(Actor, "alerts.destination_added", request.Name?.Trim(), request.Kind);
+            return Results.Ok(new { id });
+        });
+
+        admin.MapPut("/alerts/destinations/{id:long}", (long id, DestinationUpdate request, Store store) =>
+        {
+            if (!store.SetDestinationEnabled(id, request.Enabled)) return Results.NotFound();
+            store.Audit(Actor, request.Enabled ? "alerts.destination_enabled" : "alerts.destination_paused", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return Results.NoContent();
+        });
+
+        admin.MapDelete("/alerts/destinations/{id:long}", (long id, Store store) =>
+        {
+            if (!store.DeleteDestination(id)) return Results.NotFound();
+            store.Audit(Actor, "alerts.destination_deleted", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return Results.NoContent();
+        });
+
+        admin.MapPost("/alerts/destinations/{id:long}/test", async (long id, AlertMonitor monitor, AlertDestinations destinations, TimeProvider time,
+            Microsoft.Extensions.Options.IOptions<ServerOptions> options, CancellationToken ct) =>
+        {
+            if (destinations.List().All(d => d.Id != id)) return Results.NotFound();
+            var result = await monitor.DeliverAsync(new AlertMessage("test", null, "DeviceHaven", "test", "Test alert",
+                "If you can read this, DeviceHaven alerts reach you here.", time.GetUtcNow(), options.Value.ResolvePublicUrl()), ct, id);
+            return Results.Ok(new { result });
         });
 
         // ---------- Groups and update policies ----------

@@ -161,3 +161,43 @@ textarea { width: 100%; border: 1px solid var(--input); border-radius: 10px; pad
 .group-select { height: 36px; border: 1px solid var(--input); border-radius: 8px; padding: 0 10px; background: var(--card); color: var(--text); font: inherit; }
 body.read-only .admin-only { display: none !important; }
 #group-form .row-actions { justify-content: flex-start; align-items: center; gap: 12px; }
+
+/* Alerts */
+.badge.warn { background: #E8A33D; color: #1F1300; }
+.dest-form { display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--border); padding: 16px 20px 20px; }
+.dest-form > .btn { align-self: flex-start; }
+.dest-form p { margin: 0; }
+.dest-row { display: flex; flex-wrap: wrap; gap: 12px; }
+.dest-row label { flex: 1 1 240px; }
+.dest-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.dest-grid[hidden] { display: none; }
+.pill.paused { color: var(--muted); }
+.result-ok { color: var(--teal-text); }
+.result-bad { color: var(--bad); }
+
+/* Reports */
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.tabs button { height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--sub); font: inherit; font-weight: 600; cursor: pointer; }
+.tabs button[aria-selected=true] { background: var(--navy, #0B2D5B); border-color: transparent; color: #fff; }
+.report .card-head h2 { margin: 0; }
+.report .card-head p { margin: 4px 0 0; }
+.report-summary { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 20px 0; }
+.report-summary span { border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; font-size: 13px; font-weight: 600; color: var(--sub); }
+table.sortable th { cursor: pointer; user-select: none; white-space: nowrap; }
+table.sortable th[aria-sort=ascending]::after { content: " ▲"; font-size: 10px; }
+table.sortable th[aria-sort=descending]::after { content: " ▼"; font-size: 10px; }
+td.bad-cell { color: var(--bad); font-weight: 600; }
+td.warn-cell { color: var(--warn); font-weight: 600; }
+
+@media print {
+  body { background: #fff !important; color: #000 !important; }
+  .side, header.top, .no-print, #notice, dialog { display: none !important; }
+  .shell { display: block !important; }
+  main { padding: 0 !important; }
+  .view:not(#view-reports) { display: none !important; }
+  .card { box-shadow: none !important; border: 1px solid #ccc !important; break-inside: auto; }
+  .table-wrap { overflow: visible !important; }
+  table { font-size: 10px; }
+  th, td { padding: 4px 6px !important; color: #000 !important; }
+  @page { size: landscape; margin: 12mm; }
+}
