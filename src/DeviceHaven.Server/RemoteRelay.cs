@@ -92,6 +92,11 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
                 await CloseAsync(viewer, "The PC didn't connect. It may be offline, nobody is signed in, or the request wasn't answered.").ConfigureAwait(false);
                 return;
             }
+            catch (InvalidOperationException refused)
+            {
+                await CloseAsync(viewer, refused.Message).ConfigureAwait(false);
+                return;
+            }
         }
 
         session.Started = time.GetUtcNow();
@@ -147,9 +152,8 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
         if (!_sessions.TryRemove(session.Id, out _)) return;
         store.Audit(session.Admin, "remote.refused", session.Hostname, reason);
         log.LogInformation("Remote session to {Host} refused: {Reason}", session.Hostname, reason);
+        // The waiting viewer handler sees this and closes its own socket with the reason.
         session.Pc.TrySetException(new InvalidOperationException(reason));
-        if (session.Viewer.Task.IsCompletedSuccessfully)
-            _ = CloseAsync(session.Viewer.Task.Result, reason);
     }
 
     private static async Task PumpAsync(WebSocket from, WebSocket to, bool fromViewer, bool viewOnly, CancellationTokenSource end)
