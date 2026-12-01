@@ -20,7 +20,7 @@ public sealed class MsiAgentInstaller : IAgentInstaller
         // outlive us: a separate process, not waited on.
         var msiexec = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "msiexec.exe");
         var psi = new ProcessStartInfo(msiexec) { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var a in new[] { "/i", msiPath, "/qn", "/norestart", "/l*v", logPath }) psi.ArgumentList.Add(a);
+        foreach (var a in new[] { "/i", msiPath, "/qn", "/norestart", "DHSELFUPDATE=1", "/l*v", logPath }) psi.ArgumentList.Add(a);
         Process.Start(psi)?.Dispose();
     }
 }

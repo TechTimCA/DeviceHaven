@@ -41,6 +41,8 @@
     <Property Id="ENROLLCODE" Secure="yes" Hidden="yes" />
     <!-- ALLOWSCRIPTS=0 locks this PC against scripts and remote tools, whatever the server says. Leave it out to keep the current setting. -->
     <Property Id="ALLOWSCRIPTS" Secure="yes" />
+    <!-- Set by the agent when it updates itself. -->
+    <Property Id="DHSELFUPDATE" Secure="yes" />
 
     <!-- Set by the agent once it has saved its settings: upgrades then need no properties. -->
     <Property Id="AGENTCONFIGURED" Secure="yes">
@@ -93,8 +95,13 @@
   </Package>
 
   <Fragment>
-    <!-- Close the tray app during upgrades and uninstalls so its file can be replaced. -->
-    <util:CloseApplication Id="CloseTray" Target="DeviceHaven.Tray.exe" CloseMessage="no" TerminateProcess="0" RebootPrompt="no" />
+    <!--
+      Close the tray app during upgrades and uninstalls so its file can be replaced.
+      Self-updates (DHSELFUPDATE=1, run by the agent service) skip this: the agent has
+      already told the tray to close, and this step can't run from a service.
+    -->
+    <util:CloseApplication Id="CloseTray" Target="DeviceHaven.Tray.exe" CloseMessage="no" TerminateProcess="0" RebootPrompt="no"
+                           Condition="NOT DHSELFUPDATE" />
 
     <ComponentGroup Id="AgentComponents">
 
