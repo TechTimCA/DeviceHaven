@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Compression;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -17,6 +18,8 @@ namespace DeviceHaven.Tray;
 internal sealed unsafe class RemoteSession
 {
     private const int FrameMs = 120;
+    private const long MaxFileBytes = 200L * 1024 * 1024;
+    private const int MaxClipboardChars = 100_000;
     private readonly Guid _sessionId;
     private readonly Action<string, string> _notify;   // chat and status messages shown by the tray (UI thread)
     private readonly Action _ended;
@@ -24,9 +27,19 @@ internal sealed unsafe class RemoteSession
     private readonly SemaphoreSlim _write = new(1, 1);
     private volatile bool _stop;
     private bool _viewOnly = true;
-    private int _width, _height;
+
+    // What's being shown: one monitor, or all of them (-1). Coordinates are on the whole desktop.
+    private List<RECT> _monitors = [];
+    private int _primary;
+    private volatile int _wantMonitor;
+    private int _monitor, _originX, _originY, _width, _height;
+
+    private readonly Dictionary<string, Incoming> _files = new(StringComparer.Ordinal);
 
     public string Admin { get; private set; } = "your IT admin";
+
+    /// <summary>A chat message from the admin, for the tray's chat window.</summary>
+    public Action<string>? ChatReceived { get; init; }
 
     public RemoteSession(Guid sessionId, Action<string, string> notify, Action ended)
     {
@@ -42,6 +55,9 @@ internal sealed unsafe class RemoteSession
         _stop = true;
         try { _pipe?.Dispose(); } catch (IOException) { }
     }
+
+    /// <summary>The person at the PC typed a reply.</summary>
+    public void SendChat(string text) => SendJson(w => { w.WriteString("t", "chat"); w.WriteString("s", text.Length > 1000 ? text[..1000] : text); });
 
     private void Run()
     {
@@ -59,9 +75,29 @@ internal sealed unsafe class RemoteSession
                 _viewOnly = !doc.RootElement.TryGetProperty("viewOnly", out var v) || v.GetBoolean();
             }
 
-            _width = GetSystemMetrics(SM_CXSCREEN);
-            _height = GetSystemMetrics(SM_CYSCREEN);
-            SendText($$"""{"t":"hello","w":{{_width}},"h":{{_height}},"viewOnly":{{(_viewOnly ? "true" : "false")}}}""");
+            _monitors = Monitors();
+            _primary = Math.Max(0, _monitors.FindIndex(m => m.Left == 0 && m.Top == 0));
+            _wantMonitor = _primary;
+            SetView(_primary);
+            SendJson(w =>
+            {
+                w.WriteString("t", "hello");
+                w.WriteNumber("w", _width);
+                w.WriteNumber("h", _height);
+                w.WriteBoolean("viewOnly", _viewOnly);
+                w.WriteNumber("m", _monitor);
+                w.WriteStartArray("monitors");
+                for (var i = 0; i < _monitors.Count; i++)
+                {
+                    var r = _monitors[i];
+                    w.WriteStartObject();
+                    w.WriteNumber("w", r.Right - r.Left);
+                    w.WriteNumber("h", r.Bottom - r.Top);
+                    w.WriteBoolean("primary", i == _primary);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+            });
 
             var input = new Thread(ReadInput) { IsBackground = true, Name = "DeviceHaven remote input" };
             input.Start();
@@ -75,43 +111,108 @@ internal sealed unsafe class RemoteSession
         {
             _stop = true;
             try { _pipe?.Dispose(); } catch (IOException) { }
+            lock (_files)
+            {
+                foreach (var f in _files.Values) f.Abandon();
+                _files.Clear();
+            }
             _ended();
         }
+    }
+
+    // ---------- Monitors ----------
+
+    private static List<RECT>? s_found;
+
+    private static List<RECT> Monitors()
+    {
+        lock (typeof(RemoteSession))
+        {
+            s_found = [];
+            EnumDisplayMonitors(0, 0, &OnMonitor, 0);
+            var list = s_found;
+            s_found = null;
+            if (list.Count == 0)
+                list.Add(new RECT { Left = 0, Top = 0, Right = GetSystemMetrics(SM_CXSCREEN), Bottom = GetSystemMetrics(SM_CYSCREEN) });
+            return list.OrderBy(r => r.Left).ThenBy(r => r.Top).ToList();
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static int OnMonitor(nint monitor, nint dc, RECT* rect, nint data)
+    {
+        var info = new MONITORINFO { cbSize = (uint)sizeof(MONITORINFO) };
+        s_found?.Add(GetMonitorInfo(monitor, &info) ? info.rcMonitor : *rect);
+        return 1;
+    }
+
+    /// <summary>Shows one monitor, or the whole desktop for -1.</summary>
+    private void SetView(int index)
+    {
+        if (index < 0 || index >= _monitors.Count)
+        {
+            index = -1;
+            _originX = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            _originY = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            _width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            _height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        }
+        else
+        {
+            var r = _monitors[index];
+            (_originX, _originY, _width, _height) = (r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+        }
+        _monitor = index;
     }
 
     // ---------- Picture ----------
 
     private void CaptureLoop()
     {
+        while (!_stop)
+        {
+            if (_wantMonitor != _monitor)
+            {
+                SetView(_wantMonitor);
+                SendJson(w => { w.WriteString("t", "size"); w.WriteNumber("w", _width); w.WriteNumber("h", _height); w.WriteNumber("m", _monitor); });
+            }
+            CaptureView();
+        }
+    }
+
+    /// <summary>Sends the current view until it changes to another monitor or the session ends.</summary>
+    private void CaptureView()
+    {
+        var (width, height, originX, originY, showing) = (_width, _height, _originX, _originY, _monitor);
         var screen = GetDC(0);
         var mem = CreateCompatibleDC(screen);
         var header = new BITMAPINFOHEADER
         {
-            biSize = (uint)sizeof(BITMAPINFOHEADER), biWidth = _width, biHeight = -_height,   // top-down
+            biSize = (uint)sizeof(BITMAPINFOHEADER), biWidth = width, biHeight = -height,   // top-down
             biPlanes = 1, biBitCount = 32,
         };
         void* bits;
         var dib = CreateDIBSection(screen, &header, 0, &bits, 0, 0);
         var old = SelectObject(mem, dib);
-        var stride = _width * 4;
-        var previous = new byte[stride * _height];
+        var stride = width * 4;
+        var previous = new byte[stride * height];
         var first = true;
         var tile = new byte[RemoteProtocol.TileSize * RemoteProtocol.TileSize * 4];
         try
         {
-            while (!_stop)
+            while (!_stop && _wantMonitor == showing)
             {
                 var started = Environment.TickCount64;
-                BitBlt(mem, 0, 0, _width, _height, screen, 0, 0, SRCCOPY | CAPTUREBLT);
-                DrawCursor(mem);
-                var current = new ReadOnlySpan<byte>(bits, stride * _height);
+                BitBlt(mem, 0, 0, width, height, screen, originX, originY, SRCCOPY | CAPTUREBLT);
+                DrawCursor(mem, originX, originY);
+                var current = new ReadOnlySpan<byte>(bits, stride * height);
 
-                for (var ty = 0; ty < _height && !_stop; ty += RemoteProtocol.TileSize)
+                for (var ty = 0; ty < height && !_stop; ty += RemoteProtocol.TileSize)
                 {
-                    var h = Math.Min(RemoteProtocol.TileSize, _height - ty);
-                    for (var tx = 0; tx < _width && !_stop; tx += RemoteProtocol.TileSize)
+                    var h = Math.Min(RemoteProtocol.TileSize, height - ty);
+                    for (var tx = 0; tx < width && !_stop; tx += RemoteProtocol.TileSize)
                     {
-                        var w = Math.Min(RemoteProtocol.TileSize, _width - tx);
+                        var w = Math.Min(RemoteProtocol.TileSize, width - tx);
                         var rowBytes = w * 4;
                         var changed = first;
                         for (var row = 0; row < h && !changed; row++)
@@ -144,7 +245,7 @@ internal sealed unsafe class RemoteSession
         }
     }
 
-    private static void DrawCursor(nint dc)
+    private static void DrawCursor(nint dc, int originX, int originY)
     {
         var info = new CURSORINFO { cbSize = (uint)sizeof(CURSORINFO) };
         if (!GetCursorInfo(&info) || (info.flags & CURSOR_SHOWING) == 0 || info.hCursor == 0) return;
@@ -157,7 +258,7 @@ internal sealed unsafe class RemoteSession
             if (icon.hbmMask != 0) DeleteObject(icon.hbmMask);
             if (icon.hbmColor != 0) DeleteObject(icon.hbmColor);
         }
-        DrawIconEx(dc, info.ptScreenPos.X - hx, info.ptScreenPos.Y - hy, info.hCursor, 0, 0, 0, 0, DI_NORMAL);
+        DrawIconEx(dc, info.ptScreenPos.X - originX - hx, info.ptScreenPos.Y - originY - hy, info.hCursor, 0, 0, 0, 0, DI_NORMAL);
     }
 
     private void SendTile(int x, int y, int w, int h, ReadOnlySpan<byte> pixels)
@@ -170,7 +271,17 @@ internal sealed unsafe class RemoteSession
         Send(RemoteProtocol.FrameBinary, message.ToArray());
     }
 
-    private void SendText(string json) => Send(RemoteProtocol.FrameText, Encoding.UTF8.GetBytes(json));
+    private void SendJson(Action<Utf8JsonWriter> write)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            write(writer);
+            writer.WriteEndObject();
+        }
+        Send(RemoteProtocol.FrameText, buffer.WrittenSpan.ToArray());
+    }
 
     private void Send(byte kind, byte[] data)
     {
@@ -181,7 +292,7 @@ internal sealed unsafe class RemoteSession
         finally { _write.Release(); }
     }
 
-    // ---------- Mouse, keyboard and chat from the console ----------
+    // ---------- Mouse, keyboard, chat, clipboard and files from the console ----------
 
     private void ReadInput()
     {
@@ -193,13 +304,22 @@ internal sealed unsafe class RemoteSession
                 using var doc = JsonDocument.Parse(frame.Data);
                 var m = doc.RootElement;
                 var t = m.TryGetProperty("t", out var tp) ? tp.GetString() : null;
-                if (t == "chat")
+                switch (t)
                 {
-                    var text = m.TryGetProperty("s", out var s) ? s.GetString() ?? "" : "";
-                    if (text.Length > 0) _notify($"Message from {Admin}", text.Length > 240 ? text[..240] : text);
-                    continue;
+                    case "chat":
+                        var text = m.TryGetProperty("s", out var s) ? s.GetString() ?? "" : "";
+                        if (text.Length == 0) continue;
+                        text = text.Length > 1000 ? text[..1000] : text;
+                        if (ChatReceived is { } chat) chat(text);
+                        else _notify($"Message from {Admin}", text.Length > 240 ? text[..240] : text);
+                        continue;
+                    case "monitor":
+                        var i = m.GetProperty("i").GetInt32();
+                        if (i >= -1 && i < _monitors.Count) _wantMonitor = i;
+                        continue;
+                    case "end":
+                        return;
                 }
-                if (t == "end") break;
                 if (_viewOnly) continue;
                 switch (t)
                 {
@@ -207,25 +327,195 @@ internal sealed unsafe class RemoteSession
                     case "b": Button(m); break;
                     case "w": Wheel(m.GetProperty("d").GetInt32()); break;
                     case "k": Key(m.GetProperty("c").GetString(), m.GetProperty("d").GetBoolean()); break;
+                    case "clip": SetClipboardText(m.GetProperty("s").GetString() ?? ""); break;
+                    case "clipget":
+                        var clip = GetClipboardText() ?? "";
+                        SendJson(w => { w.WriteString("t", "clip"); w.WriteString("s", clip.Length > MaxClipboardChars ? clip[..MaxClipboardChars] : clip); });
+                        break;
+                    case "file": FileStart(m); break;
+                    case "chunk": FileChunk(m); break;
+                    case "fileend": FileEnd(m); break;
+                    case "filecancel": FileCancel(m.GetProperty("id").GetString() ?? ""); break;
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException or FormatException) { }
         finally { Stop(); }
     }
 
     private void Move(JsonElement m)
     {
-        var x = Math.Clamp(m.GetProperty("x").GetInt32(), 0, _width - 1);
-        var y = Math.Clamp(m.GetProperty("y").GetInt32(), 0, _height - 1);
+        var x = Math.Clamp(m.GetProperty("x").GetInt32(), 0, _width - 1) + _originX;
+        var y = Math.Clamp(m.GetProperty("y").GetInt32(), 0, _height - 1) + _originY;
+        // Absolute positions across all monitors: 0–65535 spans the whole desktop.
+        var vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        var vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        var vw = Math.Max(2, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        var vh = Math.Max(2, GetSystemMetrics(SM_CYVIRTUALSCREEN));
         var input = new INPUT
         {
             type = INPUT_MOUSE,
-            mouseDx = (int)(x * 65535L / Math.Max(1, _width - 1)),
-            mouseDy = (int)(y * 65535L / Math.Max(1, _height - 1)),
-            mouseFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+            mouseDx = (int)((x - vx) * 65535L / (vw - 1)),
+            mouseDy = (int)((y - vy) * 65535L / (vh - 1)),
+            mouseFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         };
         SendInput(1, &input, sizeof(INPUT));
+    }
+
+    // ---------- Clipboard ----------
+
+    private static void SetClipboardText(string text)
+    {
+        if (text.Length > MaxClipboardChars) text = text[..MaxClipboardChars];
+        if (!OpenWithRetry()) return;
+        try
+        {
+            EmptyClipboard();
+            var bytes = (nuint)((text.Length + 1) * 2);
+            var mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if (mem == 0) return;
+            var target = (char*)GlobalLock(mem);
+            fixed (char* source = text) Buffer.MemoryCopy(source, target, (long)bytes, text.Length * 2);
+            target[text.Length] = '\0';
+            GlobalUnlock(mem);
+            if (SetClipboardData(CF_UNICODETEXT, mem) == 0) GlobalFree(mem);   // on success Windows owns it
+        }
+        finally { CloseClipboard(); }
+    }
+
+    private static string? GetClipboardText()
+    {
+        if (!OpenWithRetry()) return null;
+        try
+        {
+            var mem = GetClipboardData(CF_UNICODETEXT);
+            if (mem == 0) return null;
+            var text = (char*)GlobalLock(mem);
+            try { return text is null ? null : new string(text); }
+            finally { GlobalUnlock(mem); }
+        }
+        finally { CloseClipboard(); }
+    }
+
+    /// <summary>Another program may have the clipboard open for a moment.</summary>
+    private static bool OpenWithRetry()
+    {
+        for (var i = 0; i < 10; i++)
+        {
+            if (OpenClipboard(0)) return true;
+            Thread.Sleep(30);
+        }
+        return false;
+    }
+
+    // ---------- Files sent from the console (saved in Downloads\DeviceHaven) ----------
+
+    private sealed class Incoming(string id, string name, string partPath, string finalPath, long size)
+    {
+        public string Id { get; } = id;
+        public string Name { get; } = name;
+        public string FinalPath { get; } = finalPath;
+        public long Size { get; } = size;
+        public long Received { get; set; }
+        public FileStream Stream { get; } = new(partPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        public string PartPath { get; } = partPath;
+
+        public void Abandon()
+        {
+            Stream.Dispose();
+            try { File.Delete(PartPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private void FileStart(JsonElement m)
+    {
+        var id = m.GetProperty("id").GetString() ?? "";
+        var size = m.GetProperty("size").GetInt64();
+        var name = SafeName(m.GetProperty("name").GetString());
+        if (id.Length is 0 or > 40 || size is < 0 or > MaxFileBytes)
+        {
+            FileFailed(id, size > MaxFileBytes ? "Files up to 200 MB can be sent." : "That file can't be sent.");
+            return;
+        }
+        lock (_files)
+        {
+            if (_files.Count >= 3 || _files.ContainsKey(id)) { FileFailed(id, "Too many files at once. Wait for the others to finish."); return; }
+            try
+            {
+                var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "DeviceHaven");
+                Directory.CreateDirectory(folder);
+                var final = Path.Combine(folder, name);
+                for (var n = 2; File.Exists(final); n++)
+                    final = Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(name)} ({n}){Path.GetExtension(name)}");
+                _files[id] = new Incoming(id, Path.GetFileName(final), final + $".{id}.part", final, size);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                FileFailed(id, "The file couldn't be saved on the PC.");
+            }
+        }
+    }
+
+    private void FileChunk(JsonElement m)
+    {
+        var id = m.GetProperty("id").GetString() ?? "";
+        Incoming? file;
+        lock (_files) _files.TryGetValue(id, out file);
+        if (file is null) return;
+        var data = Convert.FromBase64String(m.GetProperty("d").GetString() ?? "");
+        if (file.Received + data.Length > file.Size) { FileCancel(id); FileFailed(id, "The file was bigger than announced."); return; }
+        try
+        {
+            file.Stream.Write(data);
+            file.Received += data.Length;
+        }
+        catch (IOException)
+        {
+            FileCancel(id);
+            FileFailed(id, "The PC's disk is full or the file couldn't be written.");
+        }
+    }
+
+    private void FileEnd(JsonElement m)
+    {
+        var id = m.GetProperty("id").GetString() ?? "";
+        Incoming? file;
+        lock (_files) { _files.Remove(id, out file); }
+        if (file is null) return;
+        if (file.Received != file.Size) { file.Abandon(); FileFailed(id, "Part of the file went missing."); return; }
+        try
+        {
+            file.Stream.Dispose();
+            File.Move(file.PartPath, file.FinalPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            file.Abandon();
+            FileFailed(id, "The file couldn't be saved on the PC.");
+            return;
+        }
+        SendJson(w => { w.WriteString("t", "filedone"); w.WriteString("id", id); w.WriteString("name", file.Name); });
+        _notify($"{Admin} sent you a file", $"{file.Name} is in your Downloads folder, under DeviceHaven.");
+    }
+
+    private void FileCancel(string id)
+    {
+        Incoming? file;
+        lock (_files) { _files.Remove(id, out file); }
+        file?.Abandon();
+    }
+
+    private void FileFailed(string id, string message) =>
+        SendJson(w => { w.WriteString("t", "fileerror"); w.WriteString("id", id); w.WriteString("message", message); });
+
+    /// <summary>Just a file name: no folders, no characters Windows won't accept, not too long.</summary>
+    private static string SafeName(string? name)
+    {
+        name = Path.GetFileName(name ?? "") ?? "";
+        var invalid = Path.GetInvalidFileNameChars();
+        name = new string(name.Select(c => invalid.Contains(c) || c < 32 ? '_' : c).ToArray()).Trim().TrimEnd('.');
+        if (name.Length > 120) name = name[..100] + Path.GetExtension(name)[..Math.Min(20, Path.GetExtension(name).Length)];
+        return name.Length == 0 || name.StartsWith('.') ? "file" + name : name;
     }
 
     private void Button(JsonElement m)

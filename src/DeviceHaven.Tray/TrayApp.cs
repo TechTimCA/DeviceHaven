@@ -30,8 +30,11 @@ internal sealed unsafe class TrayApp
     private bool _finalWarningShown;
 
     // Remote screen
-    private const uint RemoteEndedMessage = WM_APP + 7, RemoteNoticeMessage = WM_APP + 6;
-    private const int BannerEndButton = 2001;
+    private const uint RemoteEndedMessage = WM_APP + 7, RemoteNoticeMessage = WM_APP + 6, ChatMessage = WM_APP + 8;
+    private const int BannerEndButton = 2001, BannerChatButton = 2002, ChatHistory = 2010, ChatInput = 2011, ChatSend = 2012, IDOK = 1;
+    private readonly Queue<string> _chatIn = new();
+    private nint _chat, _chatHistory, _chatInput;
+    private string _chatAdmin = "IT";
     private readonly HashSet<Guid> _answered = [];
     private readonly Queue<(string Title, string Text)> _notices = new();
     private RemoteSession? _remote;
@@ -88,6 +91,7 @@ internal sealed unsafe class TrayApp
             while (PeekMessage(&msg, 0, 0, 0, PM_REMOVE))
             {
                 if (msg.message == WM_QUIT) return;
+                if (_chat != 0 && IsDialogMessage(_chat, &msg)) continue;   // Enter sends, Tab moves between boxes
                 TranslateMessage(&msg);
                 DispatchMessage(&msg);
             }
@@ -120,7 +124,7 @@ internal sealed unsafe class TrayApp
         {
             try
             {
-                if (app.Handle(msg, wParam, lParam)) return 0;
+                if (app.Handle(hwnd, msg, wParam, lParam)) return 0;
             }
             catch (Exception)
             {
@@ -130,17 +134,41 @@ internal sealed unsafe class TrayApp
         return DefWindowProc(hwnd, msg, wParam, lParam);
     }
 
-    private bool Handle(uint msg, nint wParam, nint lParam)
+    private bool Handle(nint hwnd, uint msg, nint wParam, nint lParam)
     {
         if (msg == WM_COMMAND && (wParam & 0xFFFF) == BannerEndButton)
         {
             _remote?.Stop();   // the person pressed End on the banner
             return true;
         }
+        if (msg == WM_COMMAND && (wParam & 0xFFFF) == BannerChatButton)
+        {
+            ShowChat(activate: true);
+            return true;
+        }
+        if (msg == WM_COMMAND && hwnd == _chat && (wParam & 0xFFFF) is ChatSend or IDOK)
+        {
+            SendChat();
+            return true;
+        }
+        if (msg == WM_CLOSE && hwnd == _chat && _chat != 0)
+        {
+            ShowWindow(_chat, SW_HIDE);   // closing the chat only hides it; the session goes on
+            return true;
+        }
+        if (msg == ChatMessage)
+        {
+            lock (_chatIn)
+                while (_chatIn.TryDequeue(out var text)) AddChatLine(_chatAdmin, text);
+            ShowChat(activate: false);
+            return true;
+        }
         if (msg == RemoteEndedMessage)
         {
             if (_banner != 0) DestroyWindow(_banner);
             _banner = 0;
+            if (_chat != 0) DestroyWindow(_chat);
+            _chat = _chatHistory = _chatInput = 0;
             _remote = null;
             ShowBalloon("Remote session ended", "Nobody is connected to this PC any more.");
             return true;
@@ -222,9 +250,13 @@ internal sealed unsafe class TrayApp
         var reply = AgentPipeClient.Send(new TrayRequest(TrayActions.RemoteAnswer, request.SessionId, Allow: allow));
         if (!allow || reply is not { Ok: true }) return;
 
+        _chatAdmin = request.Admin;
         _remote = new RemoteSession(request.SessionId,
             (title, text) => { lock (_notices) _notices.Enqueue((title, text)); PostMessage(_hwnd, RemoteNoticeMessage, 0, 0); },
-            () => PostMessage(_hwnd, RemoteEndedMessage, 0, 0));
+            () => PostMessage(_hwnd, RemoteEndedMessage, 0, 0))
+        {
+            ChatReceived = text => { lock (_chatIn) _chatIn.Enqueue(text); PostMessage(_hwnd, ChatMessage, 0, 0); },
+        };
         ShowBanner($"{request.Admin} can {(request.ViewOnly ? "see" : "see and control")} this PC");
         _remote.Start();
     }
@@ -232,16 +264,73 @@ internal sealed unsafe class TrayApp
     /// <summary>A bar across the top of the screen for as long as someone is connected, with an End button.</summary>
     private void ShowBanner(string text)
     {
-        const int w = 520, h = 40;
+        const int w = 600, h = 40;
         var x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
         _banner = CreateWindowEx(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, "DeviceHavenTrayWindow", Caption,
             WS_POPUP | WS_VISIBLE | WS_BORDER, x, 0, w, h, 0, 0, GetModuleHandle(0), 0);
         if (_banner == 0) return;
         var font = GetStockObject(DEFAULT_GUI_FONT);
-        var label = CreateWindowEx(0, "STATIC", $"  \u25CF  {text}", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, 0, 0, w - 90, h - 2, _banner, 0, GetModuleHandle(0), 0);
+        var label = CreateWindowEx(0, "STATIC", $"  \u25CF  {text}", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, 0, 0, w - 170, h - 2, _banner, 0, GetModuleHandle(0), 0);
+        var chat = CreateWindowEx(0, "BUTTON", "Chat", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, w - 164, 6, 74, h - 14, _banner, BannerChatButton, GetModuleHandle(0), 0);
         var button = CreateWindowEx(0, "BUTTON", "End", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, w - 84, 6, 74, h - 14, _banner, BannerEndButton, GetModuleHandle(0), 0);
         SendMessage(label, WM_SETFONT, font, 1);
+        SendMessage(chat, WM_SETFONT, font, 1);
         SendMessage(button, WM_SETFONT, font, 1);
+    }
+
+    // ---------- Chat with the admin during a session ----------
+
+    /// <summary>A small window with the conversation and a box to reply in.</summary>
+    private void ShowChat(bool activate)
+    {
+        if (_chat == 0)
+        {
+            const int w = 380, h = 330;
+            var x = GetSystemMetrics(SM_CXSCREEN) - w - 24;
+            var y = GetSystemMetrics(SM_CYSCREEN) - h - 72;
+            _chat = CreateWindowEx(WS_EX_TOPMOST | WS_EX_APPWINDOW, "DeviceHavenTrayWindow", $"Chat with {_chatAdmin}",
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, x, y, w, h, 0, 0, GetModuleHandle(0), 0);
+            if (_chat == 0) return;
+            var font = GetStockObject(DEFAULT_GUI_FONT);
+            _chatHistory = CreateWindowEx(WS_EX_CLIENTEDGE, "EDIT", "", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
+                10, 10, w - 36, h - 100, _chat, ChatHistory, GetModuleHandle(0), 0);
+            _chatInput = CreateWindowEx(WS_EX_CLIENTEDGE, "EDIT", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                10, h - 82, w - 116, 26, _chat, ChatInput, GetModuleHandle(0), 0);
+            var send = CreateWindowEx(0, "BUTTON", "Send", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                w - 100, h - 83, 74, 28, _chat, ChatSend, GetModuleHandle(0), 0);
+            foreach (var control in new[] { _chatHistory, _chatInput, send }) SendMessage(control, WM_SETFONT, font, 1);
+        }
+        ShowWindow(_chat, activate ? SW_SHOW : SW_SHOWNOACTIVATE);
+        if (activate)
+        {
+            SetForegroundWindow(_chat);
+            SetFocus(_chatInput);
+        }
+    }
+
+    private void SendChat()
+    {
+        if (_chatInput == 0 || _remote is null) return;
+        var length = GetWindowTextLength(_chatInput);
+        if (length <= 0) return;
+        var buffer = new char[Math.Min(length, 1000) + 1];
+        string text;
+        fixed (char* b = buffer) text = new string(b, 0, GetWindowText(_chatInput, b, buffer.Length)).Trim();
+        if (text.Length == 0) return;
+        _remote.SendChat(text);
+        SetWindowText(_chatInput, "");
+        AddChatLine("You", text);
+    }
+
+    private void AddChatLine(string who, string text)
+    {
+        if (_chatHistory == 0) ShowChat(activate: false);
+        if (_chatHistory == 0) return;
+        var line = $"{(GetWindowTextLength(_chatHistory) > 0 ? "\r\n" : "")}{who}: {text}";
+        var end = GetWindowTextLength(_chatHistory);
+        SendMessage(_chatHistory, EM_SETSEL, end, end);
+        fixed (char* l = line) SendMessage(_chatHistory, EM_REPLACESEL, 0, (nint)l);
+        SendMessage(_chatHistory, EM_SCROLLCARET, 0, 0);
     }
 
     private string Tooltip()

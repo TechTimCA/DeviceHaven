@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -105,8 +106,8 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
 
         using var end = CancellationTokenSource.CreateLinkedTokenSource(ct);
         end.CancelAfter(MaxLength);
-        var toViewer = PumpAsync(pc, viewer, fromViewer: false, session.ViewOnly, end);
-        var toPc = PumpAsync(viewer, pc, fromViewer: true, session.ViewOnly, end);
+        var toViewer = PumpAsync(pc, viewer, fromViewer: false, session.ViewOnly, end, null);
+        var toPc = PumpAsync(viewer, pc, fromViewer: true, session.ViewOnly, end, (kind, m) => AuditViewerAction(session, kind, m));
         await Task.WhenAny(toViewer, toPc).ConfigureAwait(false);
         await end.CancelAsync().ConfigureAwait(false);
         try { await Task.WhenAll(toViewer, toPc).ConfigureAwait(false); } catch (Exception ex) when (ex is OperationCanceledException or WebSocketException) { }
@@ -156,7 +157,29 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
         session.Pc.TrySetException(new InvalidOperationException(reason));
     }
 
-    private static async Task PumpAsync(WebSocket from, WebSocket to, bool fromViewer, bool viewOnly, CancellationTokenSource end)
+    /// <summary>Kinds of console message a view-only session lets through: chatting and picking a monitor.</summary>
+    private static readonly HashSet<string> ViewOnlyKinds = ["chat", "monitor"];
+
+    /// <summary>Files and clipboard use go in the audit log (names and sizes, never contents).</summary>
+    private void AuditViewerAction(Session session, string kind, JsonElement m)
+    {
+        switch (kind)
+        {
+            case "file":
+                var name = m.TryGetProperty("name", out var n) ? n.GetString() : null;
+                var size = m.TryGetProperty("size", out var z) && z.TryGetInt64(out var bytes) ? bytes : 0;
+                store.Audit(session.Admin, "remote.file_sent", session.Hostname, $"{(name is { Length: > 120 } ? name[..120] : name)} ({size.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} bytes)");
+                break;
+            case "clip":
+                store.Audit(session.Admin, "remote.clipboard_sent", session.Hostname);
+                break;
+            case "clipget":
+                store.Audit(session.Admin, "remote.clipboard_read", session.Hostname);
+                break;
+        }
+    }
+
+    private static async Task PumpAsync(WebSocket from, WebSocket to, bool fromViewer, bool viewOnly, CancellationTokenSource end, Action<string, JsonElement>? seen)
     {
         var buffer = new byte[256 * 1024];
         using var message = new MemoryStream();
@@ -180,7 +203,16 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
                 if (fromViewer)
                 {
                     if (r.MessageType != WebSocketMessageType.Text || message.Length > 8192) continue;
-                    if (viewOnly && !Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length).Contains("\"t\":\"chat\"", StringComparison.Ordinal)) continue;
+                    string kind;
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length));
+                        if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("t", out var t) || t.GetString() is not { } k) continue;
+                        kind = k;
+                        if (viewOnly && !ViewOnlyKinds.Contains(kind)) continue;
+                        seen?.Invoke(kind, doc.RootElement);
+                    }
+                    catch (JsonException) { continue; }
                 }
 
                 await to.SendAsync(message.GetBuffer().AsMemory(0, (int)message.Length), r.MessageType, true, end.Token).ConfigureAwait(false);

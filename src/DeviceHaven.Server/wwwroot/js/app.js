@@ -1167,6 +1167,9 @@
     status(r.unattended ? 'Connecting…' : `Asking the person at ${d.hostname} to allow it…`);
     canvas.classList.toggle('view-only', viewOnly);
     $('rv-stage').classList.toggle('fit', $('rv-fit').checked);
+    document.querySelector('.rv-control').hidden = viewOnly;
+    $('rv-monitor').hidden = true;
+    $('rv-log').replaceChildren();
     $('remote-dialog').showModal();
 
     const ws = new WebSocket(`wss://${location.host}/api/admin/remote/${r.sessionId}`);
@@ -1197,8 +1200,28 @@
           canvas.width = m.w;
           canvas.height = m.h;
           status(m.viewOnly ? 'Connected (view only)' : 'Connected. Click the picture to control the PC.');
+          const monitors = m.monitors ?? [];
+          if (monitors.length > 1) {
+            $('rv-monitor').replaceChildren(
+              ...monitors.map((mon, i) => el('option', { value: i }, `Screen ${i + 1}${mon.primary ? ' (main)' : ''} · ${mon.w}×${mon.h}`)),
+              el('option', { value: -1 }, 'All screens'));
+            $('rv-monitor').value = String(m.m);
+            $('rv-monitor').hidden = false;
+          }
+          chatNote(`Connected to ${d.hostname}.`);
           canvas.focus();
         }
+        if (m.t === 'size') {
+          canvas.width = m.w;
+          canvas.height = m.h;
+          ctx.fillStyle = '#05090F';
+          ctx.fillRect(0, 0, m.w, m.h);
+          screen = { ...screen, w: m.w, h: m.h };
+        }
+        if (m.t === 'chat') chatLine(`${d.hostname}`, m.s, false);
+        if (m.t === 'clip') gotClipboard(m.s);
+        if (m.t === 'filedone') fileDone(m.id, true, `Saved on the PC as Downloads\\DeviceHaven\\${m.name}`);
+        if (m.t === 'fileerror') fileDone(m.id, false, m.message);
         return;
       }
       const data = e.data;
@@ -1206,6 +1229,7 @@
     };
     ws.onclose = (e) => {
       status(e.reason ? `Ended: ${e.reason}` : 'Session ended');
+      chatNote(e.reason ? `Ended: ${e.reason}` : 'Session ended.');
       remote = null;
     };
 
@@ -1229,6 +1253,81 @@
     remote.send = send;
   }
 
+  function chatLine(who, text, mine) {
+    const log = $('rv-log');
+    log.append(el('div', { class: `msg ${mine ? 'me' : 'them'}`, title: who }, text));
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function chatNote(text) {
+    const log = $('rv-log');
+    log.append(el('div', { class: 'msg note' }, text));
+    log.scrollTop = log.scrollHeight;
+  }
+
+  // ---------- Clipboard and files during a session ----------
+
+  $('rv-monitor').addEventListener('change', () => remote?.send({ t: 'monitor', i: Number($('rv-monitor').value) }));
+
+  $('rv-paste').addEventListener('click', async () => {
+    if (!remote) return;
+    let text;
+    try { text = await navigator.clipboard.readText(); } catch { showNotice('Your browser didn\'t allow reading the clipboard.'); return; }
+    if (!text) { showNotice('Your clipboard has no text.'); return; }
+    if (new Blob([JSON.stringify({ t: 'clip', s: text })]).size > 8000) { showNotice('That\'s too much text to paste in one go (about 2,500 characters at most). Send it as a file instead.'); return; }
+    remote.send({ t: 'clip', s: text });
+    chatNote('Your clipboard text is now on the PC\'s clipboard. Press Ctrl+V there to paste it.');
+    $('rv-canvas').focus();
+  });
+
+  $('rv-copy').addEventListener('click', () => { remote?.send({ t: 'clipget' }); });
+
+  async function gotClipboard(text) {
+    if (!text) { chatNote('The PC\'s clipboard has no text.'); return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      chatNote(`Copied ${text.length.toLocaleString()} characters from the PC's clipboard to yours.`);
+    } catch {
+      chatNote('Your browser blocked the copy. Here is the PC\'s clipboard text:');
+      chatLine('PC clipboard', text, false);
+    }
+  }
+
+  const sending = new Map();
+
+  $('rv-send-file').addEventListener('click', () => $('rv-file').click());
+  $('rv-file').addEventListener('change', async () => {
+    const file = $('rv-file').files[0];
+    $('rv-file').value = '';
+    if (!file || !remote) return;
+    if (file.size > 200 * 1048576) { showNotice('Files up to 200 MB can be sent.'); return; }
+    const id = Math.random().toString(36).slice(2, 10);
+    const note = el('div', { class: 'msg note' }, `Sending ${file.name}… 0%`);
+    $('rv-log').append(note);
+    sending.set(id, note);
+    const ws = remote.ws;
+    remote.send({ t: 'file', id, name: file.name, size: file.size });
+    // Small pieces (the server only passes short messages from the console), paced so the browser's buffer stays small.
+    const piece = 5400;
+    for (let at = 0; at < file.size; at += piece) {
+      if (!remote || remote.ws !== ws || ws.readyState !== WebSocket.OPEN || !sending.has(id)) return;
+      while (ws.bufferedAmount > 1048576) await new Promise((r) => setTimeout(r, 50));
+      const bytes = new Uint8Array(await file.slice(at, at + piece).arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      ws.send(JSON.stringify({ t: 'chunk', id, d: btoa(bin) }));
+      if ((at / piece) % 40 === 0) note.textContent = `Sending ${file.name}… ${Math.floor((at / file.size) * 100)}%`;
+    }
+    note.textContent = `Sending ${file.name}… finishing`;
+    remote?.send({ t: 'fileend', id });
+  });
+
+  function fileDone(id, ok, text) {
+    const note = sending.get(id);
+    sending.delete(id);
+    if (note) { note.textContent = text; note.classList.toggle('bad', !ok); } else chatNote(text);
+  }
+
   function closeRemote() {
     if (remote) {
       remote.cleanup?.();
@@ -1247,7 +1346,7 @@
     if (!s || !remote) return;
     remote.send({ t: 'chat', s });
     $('rv-chat-text').value = '';
-    showNotice('Message sent. It pops up by the clock on the PC.');
+    chatLine('You', s, true);
   });
 
   /** Processes, services, event log, apps and scripts for one PC. */

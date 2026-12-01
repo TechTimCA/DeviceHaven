@@ -121,7 +121,7 @@ public sealed class RemoteScreenTests : IDisposable
     }
 
     [Fact]
-    public async Task View_only_sessions_pass_chat_but_never_clicks_or_keys()
+    public async Task View_only_sessions_pass_chat_and_monitor_changes_but_never_clicks_keys_files_or_clipboard()
     {
         var pc = await EnrollAsync();
         var start = await _admin.PostAsJsonAsync($"/api/admin/devices/{pc.DeviceId}/remote", new { viewOnly = true });
@@ -134,8 +134,39 @@ public sealed class RemoteScreenTests : IDisposable
 
         await SendTextAsync(viewer, """{"t":"k","c":"KeyA","d":true}""");
         await viewer.SendAsync(new byte[] { 1, 2, 3 }, WebSocketMessageType.Binary, true, CancellationToken.None);
+        await SendTextAsync(viewer, """{"t":"clipget"}""");
+        await SendTextAsync(viewer, """{"t":"file","id":"f1","name":"a.exe","size":10}""");
+        await SendTextAsync(viewer, """not json""");
         await SendTextAsync(viewer, """{"t":"chat","s":"Hi Mom, it's Tim"}""");
-        Assert.Equal("""{"t":"chat","s":"Hi Mom, it's Tim"}""", await ReceiveTextAsync(screen));   // the key and the bytes were dropped
+        Assert.Equal("""{"t":"chat","s":"Hi Mom, it's Tim"}""", await ReceiveTextAsync(screen));   // the key, bytes, clipboard and file were dropped
+        await SendTextAsync(viewer, """{"t":"monitor","i":1}""");
+        Assert.Equal("""{"t":"monitor","i":1}""", await ReceiveTextAsync(screen));               // watching another monitor is fine
+        Assert.DoesNotContain("remote.file_sent", await _admin.GetStringAsync("/api/admin/audit"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Files_and_clipboard_use_go_in_the_audit_log()
+    {
+        var pc = await EnrollAsync();
+        var start = await _admin.PostAsJsonAsync($"/api/admin/devices/{pc.DeviceId}/remote", new { });
+        var sessionId = (await start.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("sessionId").GetGuid();
+        var job = await TakeRemoteJobAsync(pc);
+        using var viewer = await ViewerAsync(sessionId);
+        await ReceiveTextAsync(viewer);
+        using var screen = await PcSocketAsync(pc, job);
+        await ReceiveTextAsync(viewer);
+
+        await SendTextAsync(viewer, """{"t":"file","id":"f1","name":"printer-setup.pdf","size":48213}""");
+        Assert.Contains("printer-setup.pdf", await ReceiveTextAsync(screen), StringComparison.Ordinal);
+        await SendTextAsync(viewer, """{"t":"clipget"}""");
+        await ReceiveTextAsync(screen);
+        await screen.SendAsync("""{"t":"chat","s":"Thanks!"}"""u8.ToArray(), WebSocketMessageType.Text, true, CancellationToken.None);
+        Assert.Equal("""{"t":"chat","s":"Thanks!"}""", await ReceiveTextAsync(viewer));   // replies from the PC reach the console
+
+        var audit = await _admin.GetStringAsync("/api/admin/audit");
+        Assert.Contains("remote.file_sent", audit, StringComparison.Ordinal);
+        Assert.Contains("printer-setup.pdf (48,213 bytes)", audit, StringComparison.Ordinal);
+        Assert.Contains("remote.clipboard_read", audit, StringComparison.Ordinal);
     }
 
     [Fact]

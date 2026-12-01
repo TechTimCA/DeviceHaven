@@ -747,11 +747,25 @@
     <strong id="rv-title">Remote screen</strong>
     <span id="rv-status" class="muted small"></span>
     <span class="grow"></span>
-    <form id="rv-chat" class="rv-chat"><input id="rv-chat-text" maxlength="240" placeholder="Message to the person at the PC" autocomplete="off"><button class="btn small" type="submit">Send</button></form>
+    <select id="rv-monitor" class="rv-select" aria-label="Screen" hidden></select>
+    <span class="rv-control">
+      <button type="button" class="btn small" id="rv-paste" title="Put the text on your clipboard onto the PC's clipboard">Paste to PC</button>
+      <button type="button" class="btn small" id="rv-copy" title="Copy the PC's clipboard text to yours">Copy from PC</button>
+      <button type="button" class="btn small" id="rv-send-file">Send a file</button>
+      <input type="file" id="rv-file" hidden>
+    </span>
     <label class="check small"><input type="checkbox" id="rv-fit" checked> Fit to window</label>
     <button type="button" class="btn small danger" id="rv-end">End session</button>
   </div>
-  <div class="remote-stage" id="rv-stage"><canvas id="rv-canvas" tabindex="0" width="1" height="1"></canvas></div>
+  <div class="remote-body">
+    <div class="remote-stage" id="rv-stage"><canvas id="rv-canvas" tabindex="0" width="1" height="1"></canvas></div>
+    <aside class="rv-side">
+      <h3>Chat</h3>
+      <div id="rv-log" class="rv-log" aria-live="polite"></div>
+      <form id="rv-chat" class="rv-chat"><input id="rv-chat-text" maxlength="1000" placeholder="Message to the person at the PC" autocomplete="off"><button class="btn small" type="submit">Send</button></form>
+      <p class="muted small">They can reply from the Chat button on the bar at the top of their screen.</p>
+    </aside>
+  </div>
 </dialog>
 
 <dialog id="device-dialog">
