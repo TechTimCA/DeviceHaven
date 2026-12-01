@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
+# "apt purge" removes your data too; "apt remove" keeps it for a reinstall.
+if [ "$1" = "purge" ]; then
+  rm -rf /var/lib/devicehaven /etc/devicehaven
+  if getent passwd devicehaven >/dev/null; then deluser --system devicehaven >/dev/null 2>&1 || true; fi
+  if getent group devicehaven >/dev/null; then delgroup --system devicehaven >/dev/null 2>&1 || true; fi
+fi
+exit 0

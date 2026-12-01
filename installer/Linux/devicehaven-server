@@ -1,0 +1,10 @@
+#!/bin/sh
+# DeviceHaven Server tools: setup-code, fingerprint, reset-admin, create-api-key.
+# Runs the server's own tool as the service account, so files keep the right owner.
+set -e
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Run this with sudo (it reads the server's locked data folder)." >&2
+  exit 1
+fi
+if [ $# -eq 0 ]; then set -- help; fi
+exec runuser -u devicehaven -- env DOTNET_NOLOGO=1 /opt/devicehaven/server/DeviceHaven.Server "$@"

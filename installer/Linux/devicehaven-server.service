@@ -1,0 +1,23 @@
+[Unit]
+Description=DeviceHaven Server (endpoint management)
+Documentation=https://github.com/TechTimCA/DeviceHaven
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=devicehaven
+Group=devicehaven
+ExecStart=/opt/devicehaven/server/DeviceHaven.Server
+WorkingDirectory=/opt/devicehaven/server
+Environment=DOTNET_CLI_TELEMETRY_OPTOUT=1
+Environment=DOTNET_NOLOGO=1
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+# The service account can't gain privileges, and can only write to its data folder.
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

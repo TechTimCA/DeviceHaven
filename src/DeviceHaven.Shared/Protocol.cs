@@ -180,7 +180,8 @@ public sealed record AgentSettings(
     bool NotifyRestart = true,
     bool NotifyHealth = true,
     bool NotifyMessages = true,
-    MaintenanceWindow? Maintenance = null)
+    MaintenanceWindow? Maintenance = null,
+    IReadOnlyList<string>? ServerUrls = null)
 {
     public const int MinCheckInSeconds = 30;
     public const int MaxCheckInSeconds = 86_400;      // once a day

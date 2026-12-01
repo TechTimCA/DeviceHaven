@@ -16,8 +16,15 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 });
 
 builder.Host.UseWindowsService(o => o.ServiceName = "DeviceHavenServer");
+// Command-line tools (setup-code, fingerprint...) print only their answer.
+if (args.Length > 0 && ServerCli.IsCommand(args[0])) builder.Logging.SetMinimumLevel(LogLevel.Warning);
+builder.Host.UseSystemd();   // Linux (the .deb): proper start-up and shutdown under systemd
 if (OperatingSystem.IsWindows() && !builder.Environment.IsEnvironment("Testing"))
     builder.Configuration.AddInMemoryCollection(ServerInstallerSettings.ReadFromRegistry());
+// Linux: settings live in /etc/devicehaven/server.json (kept across upgrades).
+if (OperatingSystem.IsLinux() && !builder.Environment.IsEnvironment("Testing"))
+    builder.Configuration.AddJsonFile("/etc/devicehaven/server.json", optional: true, reloadOnChange: false)
+        .AddEnvironmentVariables();
 
 builder.Services.Configure<ServerOptions>(builder.Configuration.GetSection(ServerOptions.Section));
 var options = builder.Configuration.GetSection(ServerOptions.Section).Get<ServerOptions>() ?? new ServerOptions();
@@ -34,6 +41,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(new Database(dataDirectory));
 builder.Services.AddSingleton<Store>();
 builder.Services.AddSingleton<AuthService>();
+builder.Services.AddSingleton<SetupCode>();
 
 // Alerts: Discord, Teams, webhooks (Home Assistant etc.) and email. Nothing is sent until you add a destination.
 builder.Services.AddHttpClient(AlertSender.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(15))
@@ -42,6 +50,8 @@ builder.Services.AddSingleton<AlertDestinations>();
 builder.Services.AddSingleton<IAlertSender, AlertSender>();
 builder.Services.AddSingleton<AlertMonitor>();
 builder.Services.AddSingleton<LiveHub>();
+builder.Services.AddSingleton<AccessGate>();
+builder.Services.AddSingleton<ServerAddresses>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AlertMonitor>());
 builder.Services.AddSingleton(sp => new CertificateProvider(
     dataDirectory, sp.GetRequiredService<IDataProtectionProvider>(), sp.GetRequiredService<ILogger<CertificateProvider>>()));
@@ -76,7 +86,7 @@ if (!builder.Environment.IsEnvironment("Testing"))
     {
         kestrel.AddServerHeader = false;
         kestrel.Limits.MaxRequestBodySize = 1024 * 1024;
-        kestrel.ListenAnyIP(options.Port, listen =>
+        void Https(ListenOptions listen)
         {
             listen.Protocols = HttpProtocols.Http1AndHttp2;
             listen.UseHttps(https =>
@@ -84,7 +94,10 @@ if (!builder.Environment.IsEnvironment("Testing"))
                 https.ServerCertificate = kestrel.ApplicationServices.GetRequiredService<CertificateProvider>().Certificate;
                 https.SslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13;
             });
-        });
+        }
+        kestrel.ListenAnyIP(options.Port, Https);
+        // Agents-only port, for PCs reporting in over the internet.
+        if (options.AgentPort > 0 && options.AgentPort != options.Port) kestrel.ListenAnyIP(options.AgentPort, Https);
     });
 }
 
@@ -105,6 +118,19 @@ app.Use(async (context, next) =>
     headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
     headers["Cache-Control"] = context.Request.Path.StartsWithSegments("/api") ? "no-store" : "no-cache";
     await next();
+});
+
+// Who may reach what: agents-only on the internet port, console only from your own networks.
+app.Use(async (context, next) =>
+{
+    var gate = context.RequestServices.GetRequiredService<AccessGate>();
+    if (gate.Check(context) is { } status)
+    {
+        context.Response.StatusCode = status;
+        return;
+    }
+    await next();
+    gate.Observe(context);
 });
 
 app.UseRateLimiter();

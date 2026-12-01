@@ -55,6 +55,9 @@ public sealed class AgentStateData
     public string? AcceptedUpdatesHash { get; set; }
     public DateTimeOffset? LastUpdateScanAt { get; set; }
 
+    /// <summary>The server address that last worked (home or internet). Tried first next time.</summary>
+    public string? ActiveServerUrl { get; set; }
+
     /// <summary>Apps people can install from the tray, as last sent by the server.</summary>
     public List<CatalogApp> SelfService { get; set; } = [];
 

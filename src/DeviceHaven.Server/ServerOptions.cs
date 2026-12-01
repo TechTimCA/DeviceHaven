@@ -9,6 +9,20 @@ public sealed class ServerOptions
     public int Port { get; set; } = 8443;
 
     /// <summary>
+    /// A second HTTPS port that answers agents only (check-ins, enrolment,
+    /// live link). This is the one to forward on your router so PCs away from
+    /// home can report in; the console isn't reachable on it. 0 turns it off.
+    /// </summary>
+    public int AgentPort { get; set; } = 8444;
+
+    /// <summary>
+    /// Where people may open the console from: "local" (the default: home
+    /// networks, Tailscale and VPN ranges), extra ranges such as
+    /// "local, 203.0.113.0/24", or "any".
+    /// </summary>
+    public string? ConsoleNetworks { get; set; }
+
+    /// <summary>
     /// Where the database, certificate and keys live. Defaults to
     /// %ProgramData%\DeviceHaven\Server on Windows.
     /// </summary>
@@ -36,9 +50,15 @@ public sealed class ServerOptions
         {
             dir = OperatingSystem.IsWindows()
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DeviceHaven", "Server")
-                : Path.Combine(AppContext.BaseDirectory, "data");
+                : "/var/lib/devicehaven";
         }
         Directory.CreateDirectory(dir);
+        // Linux: only the service account may open the data folder (database, certificate, keys).
+        if (!OperatingSystem.IsWindows())
+        {
+            try { File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+            catch (UnauthorizedAccessException) { }
+        }
         return dir;
     }
 

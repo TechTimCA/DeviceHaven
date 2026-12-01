@@ -4,7 +4,7 @@ using DeviceHaven.Server.Security;
 
 namespace DeviceHaven.Server.Endpoints;
 
-public sealed record SetupRequest(string? Username, string? Password);
+public sealed record SetupRequest(string? Username, string? Password, string? SetupCode = null);
 public sealed record LoginRequest(string? Username, string? Password);
 public sealed record CodeRequest(string? Code);
 public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
@@ -38,24 +38,30 @@ public static class AuthEndpoints
             return await next(ctx);
         });
 
-        auth.MapGet("/status", (HttpContext http, AuthService users) =>
+        auth.MapGet("/status", (HttpContext http, AuthService users, SetupCode setupCode) =>
         {
             var session = users.GetSession(http.Request.Cookies[SessionCookie]);
             var setup = !users.AnyUsers();
+            if (setup) setupCode.Get();   // make sure there's a code to read on the server
             return new AuthStatus(setup, setup && IsLocal(http), session?.Username, session?.Role, session is null ? null : StageName(session.Stage));
         });
 
-        auth.MapPost("/setup", (SetupRequest request, HttpContext http, AuthService users, Store store) =>
+        auth.MapPost("/setup", (SetupRequest request, HttpContext http, AuthService users, Store store, SetupCode setupCode) =>
         {
             if (users.AnyUsers()) return AgentEndpoints.Error(StatusCodes.Status409Conflict, "already_set_up", "An admin account already exists. Sign in instead.");
-            if (!IsLocal(http))
-                return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "local_only", "Create the first admin account on the server itself (https://localhost).");
+            if (!IsLocal(http) && !setupCode.Matches(request.SetupCode))
+            {
+                store.Audit("unknown", "setup.bad_code", null, Ip(http));
+                return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "setup_code",
+                    "That setup code isn't right. On the server, run: sudo devicehaven-server setup-code (Linux), or open the console on the server itself (Windows).");
+            }
             if (AuthService.UsernameProblem(request.Username) is { } u) return AgentEndpoints.Error(400, "invalid_username", u);
             if (Passwords.Problem(request.Password, request.Username) is { } p) return AgentEndpoints.Error(400, "weak_password", p);
 
             var id = users.CreateUser(request.Username!, request.Password!, Roles.Admin);
             if (id is null) return AgentEndpoints.Error(StatusCodes.Status409Conflict, "already_set_up", "That account already exists.");
             store.Audit(request.Username!.Trim(), "user.created", request.Username!.Trim(), "First admin account");
+            setupCode.Forget();
             StartSession(http, users, id.Value, SessionStage.NeedsMfaEnrollment);
             return Results.Ok(new { stage = StageName(SessionStage.NeedsMfaEnrollment) });
         });

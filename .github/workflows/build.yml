@@ -7,18 +7,20 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # needed to publish the MSIs on the Releases page
+  contents: write   # needed to publish the installers on the Releases page
+
+env:
+  VERSION: 0.4.${{ github.run_number }}
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
     env:
-      DOTNET_NOLOGO: true
-      DOTNET_CLI_TELEMETRY_OPTOUT: true
-      VERSION: 0.3.${{ github.run_number }}
       # The release the upgrade test starts from: what people have installed today.
-      UPGRADE_FROM: v0.2.14
+      UPGRADE_FROM: v0.3.20
 
     steps:
       - uses: actions/checkout@v4
@@ -230,19 +232,109 @@ jobs:
           name: DeviceHaven-Installers-${{ env.VERSION }}
           path: out/msi/*.msi
 
-      - name: Publish on the Releases page
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $notes = "Preview build: not for production use yet. Download DeviceHaven-Server.msi for the server and DeviceHaven-Agent.msi for each PC. See the README for silent install switches."
-          gh release create "v$env:VERSION" out/msi/DeviceHaven-Server.msi out/msi/DeviceHaven-Agent.msi `
-            --title "DeviceHaven $env:VERSION (preview)" --notes "$notes" --generate-notes --prerelease --target $env:GITHUB_SHA
-
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: test-results
           path: '**/TestResults/*.trx'
+
+  linux:
+    # The server as a .deb for Debian/Ubuntu (a Proxmox LXC), installed for real under systemd.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish server (linux-x64, self-contained)
+        run: >
+          dotnet publish src/DeviceHaven.Server/DeviceHaven.Server.csproj
+          --configuration Release --runtime linux-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:InvariantGlobalization=true
+          -p:Version=${{ env.VERSION }}
+          --output out/server-linux
+
+      - name: Build the .deb
+        run: installer/Linux/build-deb.sh out/server-linux "${{ env.VERSION }}" amd64 out/deb
+
+      - name: Install test (install, first admin with the setup code, reinstall, remove, purge)
+        run: |
+          set -eu
+          DEB=$(ls out/deb/*.deb)
+          code() { curl -sk --noproxy '*' -o /dev/null -w '%{http_code}' "$@"; }
+          wait_up() { for i in $(seq 1 60); do [ "$(code https://localhost:8443/api/health)" = 200 ] && return 0; sleep 2; done; echo "Server didn't start"; sudo journalctl -u devicehaven-server --no-pager | tail -50; exit 1; }
+
+          sudo apt-get install -y "./$DEB"
+          systemctl is-active devicehaven-server
+          wait_up
+          echo "Installed and running under systemd"
+
+          # Ports: console on 8443, agents only on 8444
+          [ "$(code https://localhost:8444/)" = 404 ] || { echo "Agent port shows the console"; exit 1; }
+          [ "$(code https://localhost:8444/api/auth/status)" = 404 ] || { echo "Agent port shows sign-in"; exit 1; }
+          [ "$(code https://localhost:8444/api/health)" = 200 ] || { echo "Agent port not answering"; exit 1; }
+          [ "$(code -X POST https://localhost:8444/api/agent/checkin -H 'Authorization: Bearer x.y' -H 'Content-Type: application/json' -d '{}')" = 401 ] || exit 1
+          echo "Agent-only port OK"
+
+          # Locked down
+          [ "$(sudo stat -c '%a %U' /var/lib/devicehaven)" = "700 devicehaven" ] || { sudo stat /var/lib/devicehaven; exit 1; }
+          pgrep -u devicehaven -f /opt/devicehaven/server/DeviceHaven.Server >/dev/null || { echo "Not running as the devicehaven account"; ps aux | grep -i devicehaven; exit 1; }
+          echo "Runs as 'devicehaven'; data folder 700"
+
+          # First admin from another PC needs the setup code
+          IP=$(hostname -I | awk '{print $1}')
+          SETUP=$(sudo devicehaven-server setup-code)
+          echo "$SETUP" | grep -Eq '^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$' || { echo "Bad setup code output: $SETUP"; exit 1; }
+          BODY='{"username":"tim","password":"Correct-Horse-Battery-9","setupCode":"WRONG-CODE-0000-0000"}'
+          [ "$(code -X POST "https://$IP:8443/api/auth/setup" -H 'X-DeviceHaven: 1' -H 'Content-Type: application/json' -d "$BODY")" = 403 ] || { echo "Wrong setup code accepted"; exit 1; }
+          BODY=$(printf '{"username":"tim","password":"Correct-Horse-Battery-9","setupCode":"%s"}' "$SETUP")
+          [ "$(code -X POST "https://$IP:8443/api/auth/setup" -H 'X-DeviceHaven: 1' -H 'Content-Type: application/json' -d "$BODY")" = 200 ] || { echo "Setup with the right code failed"; exit 1; }
+          echo "First admin created from $IP with the setup code"
+          FP=$(sudo devicehaven-server fingerprint)
+          echo "$FP" | grep -Eq '^([0-9A-F]{2}:){31}[0-9A-F]{2}$' || { echo "Bad fingerprint: $FP"; exit 1; }
+          echo "Fingerprint: $FP"
+
+          # Reinstall keeps everything
+          sudo apt-get install -y --reinstall "./$DEB"
+          wait_up
+          curl -sk --noproxy '*' https://localhost:8443/api/auth/status | grep -q '"setupRequired":false' || { echo "Admin lost on reinstall"; exit 1; }
+          [ "$(sudo devicehaven-server fingerprint)" = "$FP" ] || { echo "Certificate changed on reinstall"; exit 1; }
+          echo "Reinstall kept the admin and the certificate"
+
+          # Remove keeps data; purge removes it
+          sudo apt-get remove -y devicehaven-server
+          ! systemctl is-active --quiet devicehaven-server || { echo "Still running after remove"; exit 1; }
+          sudo test -d /var/lib/devicehaven || { echo "Remove deleted the data"; exit 1; }
+          sudo apt-get purge -y devicehaven-server
+          ! sudo test -e /var/lib/devicehaven || { echo "Purge left data behind"; exit 1; }
+          ! getent passwd devicehaven || { echo "Purge left the account"; exit 1; }
+          echo "Remove kept data; purge removed data and account"
+
+      - name: Upload .deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeviceHaven-Linux-${{ env.VERSION }}
+          path: out/deb/*.deb
+
+  release:
+    # Publish only when both the Windows and Linux install tests passed.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish on the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la out
+          NOTES="Preview build. Windows server: DeviceHaven-Server.msi. Linux server (Debian/Ubuntu, Proxmox LXC): devicehaven-server_${VERSION}_amd64.deb. Each PC: DeviceHaven-Agent.msi. See the README and docs/INTERNET.md."
+          gh release create "v$VERSION" out/*.msi out/*.deb --repo "$GITHUB_REPOSITORY" \
+            --title "DeviceHaven $VERSION (preview)" --notes "$NOTES" --generate-notes --prerelease --target "$GITHUB_SHA"

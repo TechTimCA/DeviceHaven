@@ -1008,7 +1008,27 @@
     $('r-uses').textContent = r.maxUses === 1 ? '1 PC' : `Up to ${r.maxUses} PCs`;
     $('r-exp').textContent = new Date(r.expiresAt).toLocaleString();
     $('r-cmd').textContent = r.installCommand;
+    $('r-cmd-net').textContent = r.internetInstallCommand ?? '';
+    $('r-internet').hidden = !r.internetInstallCommand;
+    $('r-no-internet').hidden = !!r.internetInstallCommand;
     $('code-result').hidden = false;
+  });
+
+  $('copy-cmd-net').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('r-cmd-net').textContent);
+      $('copy-cmd-net').textContent = 'Copied';
+      setTimeout(() => { $('copy-cmd-net').textContent = 'Copy command'; }, 2000);
+    } catch { /* clipboard blocked */ }
+  });
+
+  $('address-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const r = await api('server/internet-address', { method: 'PUT', body: JSON.stringify({ url: $('sa-internet').value.trim() || null }) });
+    $('sa-internet').value = r.internetUrl ?? '';
+    state.server = await api('server');
+    $('sa-saved').hidden = false;
+    setTimeout(() => { $('sa-saved').hidden = true; }, 4000);
   });
 
   $('copy-cmd').addEventListener('click', async () => {
@@ -1029,6 +1049,13 @@
     $('set-updatescan').value = state.settings.updateScanHours;
     $('set-restart').value = state.settings.restartDeadlineHours;
     $('set-tray').checked = state.settings.showTrayIcon;
+    if (state.server) {
+      $('sa-home').textContent = state.server.serverUrl;
+      $('sa-port').textContent = state.server.agentPort ? String(state.server.agentPort) : 'Off';
+      $('sa-console').textContent = state.server.consoleNetworks === 'anywhere' ? 'Anywhere' : 'Your home network, Tailscale and VPN only';
+      $('sa-internet').value = state.server.internetUrl ?? '';
+      $('sa-internet').disabled = state.me?.role !== 'admin';
+    }
     $('set-live').checked = state.settings.liveConnection !== false;
     $('set-n-updates').checked = state.settings.notifyUpdates !== false;
     $('set-n-restart').checked = state.settings.notifyRestart !== false;
@@ -1102,7 +1129,7 @@
     return data;
   }
 
-  const authForms = ['f-setup', 'f-setup-remote', 'f-login', 'f-code', 'f-enroll'];
+  const authForms = ['f-setup', 'f-login', 'f-code', 'f-enroll'];
   function authShow(id, error) {
     $('shell').hidden = true;
     $('auth').hidden = false;
@@ -1116,7 +1143,12 @@
   async function startAuth() {
     let status;
     try { status = await authCall('status'); } catch (e) { authShow('f-login', e.message); return; }
-    if (status.setupRequired) { authShow(status.setupAllowedHere ? 'f-setup' : 'f-setup-remote'); return; }
+    if (status.setupRequired) {
+      $('su-code-wrap').hidden = status.setupAllowedHere;
+      $('su-code').required = !status.setupAllowedHere;
+      authShow('f-setup');
+      return;
+    }
     if (status.stage === 'code') { authShow('f-code'); return; }
     if (status.stage === 'enroll') { await showEnroll(); return; }
     if (status.stage === 'done') { await enterConsole(); return; }
@@ -1141,7 +1173,7 @@
   $('f-setup').addEventListener('submit', async (e) => {
     e.preventDefault();
     if ($('su-pass').value !== $('su-pass2').value) { authShow('f-setup', 'The two passwords don\'t match.'); return; }
-    try { next((await authCall('setup', { username: $('su-user').value, password: $('su-pass').value })).stage); }
+    try { next((await authCall('setup', { username: $('su-user').value, password: $('su-pass').value, setupCode: $('su-code').value.trim() || null })).stage); }
     catch (err) { authShow('f-setup', err.message); }
   });
 

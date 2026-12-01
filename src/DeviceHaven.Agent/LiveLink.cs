@@ -25,6 +25,8 @@ public sealed class LiveLink(AgentStore store, Action wake, ILogger log)
             var settings = (store.ReadState().Settings ?? AgentSettings.Default).Normalize();
             var token = store.LoadToken();
             var config = store.LoadConfig();
+            // Use whichever address check-ins last reached (home or internet).
+            if (store.ReadState().ActiveServerUrl is { } active) config.ServerUrl = active;
             if (!settings.LiveConnection || token is null || config.ServerUrl is null || config.Fingerprint is null)
             {
                 await Task.Delay(TimeSpan.FromMinutes(1), ct).ConfigureAwait(false);

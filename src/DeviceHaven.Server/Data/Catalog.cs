@@ -175,3 +175,23 @@ public sealed partial class Store
     public static string ScriptHash(string body) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body)))[..16];
 }
+
+public sealed partial class Store
+{
+    private const string InternetUrlKey = "server.internet_url";
+
+    public string? GetInternetUrl()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT value FROM settings WHERE key = $k";
+        cmd.Parameters.AddWithValue("$k", InternetUrlKey);
+        return cmd.ExecuteScalar() as string is { Length: > 0 } url ? url : null;
+    }
+
+    public void SetInternetUrl(string? url)
+    {
+        if (url is null) Execute("DELETE FROM settings WHERE key = $k", ("$k", InternetUrlKey));
+        else Execute("INSERT INTO settings (key, value) VALUES ($k, $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value", ("$k", InternetUrlKey), ("$v", url));
+    }
+}

@@ -182,7 +182,7 @@ public sealed class AgentWorker : BackgroundService
             results.Count > 0 ? results : null, state.UpdatesHash, sendUpdates ? state.Updates : null,
             selfService.Count > 0 ? selfService : null, _runner.Capabilities());
 
-        var response = await CheckInAsync(client, token, request, ct).ConfigureAwait(false);
+        var response = await CheckInRoamingAsync(config, state, token, request, ct).ConfigureAwait(false);
 
         var sentIds = results.Select(r => r.Id).ToHashSet();
         var sentRequests = selfService.Select(r => r.RequestId).ToHashSet();
@@ -204,6 +204,47 @@ public sealed class AgentWorker : BackgroundService
         foreach (var command in response.Commands) _runner.Enqueue(command);
 
         return state.Settings!.NextCheckInDelay(_random);
+    }
+
+    /// <summary>
+    /// The addresses to try, best first: the one that last worked, then the
+    /// installed one, then any others the server has told us about (home and
+    /// internet). All must present the same pinned certificate.
+    /// </summary>
+    public static IReadOnlyList<string> CandidateUrls(AgentConfig config, AgentStateData state) =>
+        new[] { state.ActiveServerUrl, config.ServerUrl }
+            .Concat(state.Settings?.ServerUrls ?? [])
+            .OfType<string>()
+            .Where(u => Uri.TryCreate(u, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(4)
+            .ToList();
+
+    /// <summary>Checks in on the first address that answers, so a laptop works at home and away.</summary>
+    private async Task<CheckInResponse> CheckInRoamingAsync(AgentConfig config, AgentStateData state, string token, CheckInRequest request, CancellationToken ct)
+    {
+        Exception? first = null;
+        foreach (var url in CandidateUrls(config, state))
+        {
+            try
+            {
+                using var client = _clientFactory(new AgentConfig { ServerUrl = url, Fingerprint = config.Fingerprint });
+                var response = await CheckInAsync(client, token, request, ct).ConfigureAwait(false);
+                if (!string.Equals(state.ActiveServerUrl, url, StringComparison.OrdinalIgnoreCase))
+                {
+                    _store.Update(s => s.ActiveServerUrl = url);
+                    _log.LogInformation("Reached the server at {Url}", url);
+                }
+                return response;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException or IOException)
+            {
+                // Can't reach it this way (away from home, or offline): try the next address.
+                first ??= ex;
+                _log.LogDebug(ex, "Server not reachable at {Url}", url);
+            }
+        }
+        throw first ?? new HttpRequestException("No server address to try.");
     }
 
     private async Task<CheckInResponse> CheckInAsync(ServerClient client, string token, CheckInRequest request, CancellationToken ct)

@@ -25,13 +25,11 @@
       <label>Password <input id="su-pass" type="password" autocomplete="new-password" required minlength="12">
         <small>At least 12 characters. A short sentence works well.</small></label>
       <label>Confirm password <input id="su-pass2" type="password" autocomplete="new-password" required minlength="12"></label>
+      <label id="su-code-wrap" hidden>Setup code <input id="su-code" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX">
+        <small>Proves you control the server. On a Linux server run <code>sudo devicehaven-server setup-code</code>; on Windows, open the console on the server itself instead.</small></label>
       <button class="btn primary" type="submit">Create account</button>
     </form>
 
-    <div id="f-setup-remote" class="auth-form" hidden>
-      <h1>Finish setup on the server</h1>
-      <p class="muted">For security, the first admin account can only be created on the DeviceHaven server itself. Open <strong>DeviceHaven Console</strong> from the server's desktop or Start menu.</p>
-    </div>
 
     <form id="f-login" class="auth-form" hidden>
       <h1>Sign in</h1>
@@ -228,9 +226,17 @@
           <div class="kv"><span>Works for</span><span id="r-uses"></span></div>
           <div class="kv"><span>Expires</span><span id="r-exp"></span></div>
 
-          <h3>Silent install (Group Policy, RMM, Intune, or a script)</h3>
+          <h3>Silent install: PCs on your home network</h3>
           <pre id="r-cmd"></pre>
           <button type="button" class="btn" id="copy-cmd">Copy command</button>
+
+          <div id="r-internet" hidden>
+            <h3>Silent install: PCs at other homes (over the internet)</h3>
+            <pre id="r-cmd-net"></pre>
+            <button type="button" class="btn" id="copy-cmd-net">Copy command</button>
+            <p class="muted small">Either way, each PC learns both addresses and uses whichever works, so laptops keep reporting wherever they are.</p>
+          </div>
+          <p class="muted small" id="r-no-internet">For PCs at other homes, set an internet address under Agent settings &gt; Server addresses first.</p>
 
           <h3>Or install by hand</h3>
           <p class="muted">Run <strong>DeviceHaven-Agent.msi</strong> on the PC and enter the server address, fingerprint and code when asked.</p>
@@ -468,6 +474,19 @@
     </section>
 
     <section id="view-settings" class="view" hidden>
+      <form class="card pad narrow" id="address-form">
+        <h2>Server addresses</h2>
+        <p class="muted">PCs at other homes report in through your router. Forward the agent port to this server, point a DNS name at your home, and enter it here. PCs get both addresses and use whichever works.</p>
+        <div class="kv"><span>Home address</span><code id="sa-home"></code></div>
+        <div class="kv"><span>Agent-only port</span><code id="sa-port"></code></div>
+        <div class="kv"><span>Console opens from</span><span id="sa-console"></span></div>
+        <label>Internet address
+          <input id="sa-internet" placeholder="https://devicehaven.example.com:8444" spellcheck="false" autocomplete="off">
+          <small>Use the agent-only port: the console and sign-in page aren't reachable on it, so only agents are exposed to the internet. Leave empty for home-only.</small>
+        </label>
+        <button type="submit" class="btn primary admin-only">Save address</button>
+        <span id="sa-saved" class="ok" hidden>Saved. PCs pick it up at their next check-in.</span>
+      </form>
       <form class="card pad narrow" id="settings-form">
         <h2>Agent settings</h2>
         <p class="muted">These apply to every device. Agents pick up changes at their next check-in.</p>

@@ -13,7 +13,9 @@ public sealed record EnrollmentCodeResponse(
     int MaxUses,
     string ServerUrl,
     string Fingerprint,
-    string InstallCommand);
+    string InstallCommand,
+    string? InternetUrl = null,
+    string? InternetInstallCommand = null);
 
 public sealed record DeviceCommandRequest(string Kind, string? Title, string? Message, int? DeadlineMinutes);
 
@@ -21,7 +23,9 @@ public sealed record BroadcastRequest(string Kind, string? Title, string? Messag
 
 public sealed record ApproveRequest(IReadOnlyList<ApprovalItem> Items);
 
-public sealed record ServerInfo(string Version, string ServerUrl, string Fingerprint, int DeviceCount);
+public sealed record ServerInfo(string Version, string ServerUrl, string Fingerprint, int DeviceCount,
+    string? InternetUrl = null, int AgentPort = 0, string? ConsoleNetworks = null);
+public sealed record InternetAddressRequest(string? Url);
 
 public sealed record NewUserRequest(string? Username, string? Password, string? Role);
 public sealed record RoleRequest(string? Role);
@@ -151,15 +155,26 @@ public static class AdminEndpoints
 
         // ---------- Devices ----------
 
-        admin.MapGet("/server", (Store store, CertificateProvider certs, IOptions<ServerOptions> options) =>
+        admin.MapGet("/server", (Store store, CertificateProvider certs, IOptions<ServerOptions> options, ServerAddresses addresses, AccessGate gate) =>
             new ServerInfo(
                 typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0.0.0",
                 options.Value.ResolvePublicUrl(),
                 Fingerprint.Display(certs.Fingerprint),
-                store.ListDevices().Count(d => !d.Revoked)));
+                store.ListDevices().Count(d => !d.Revoked),
+                addresses.InternetUrl, options.Value.AgentPort, gate.ConsoleNetworksText));
+
+        // The address PCs away from home use (forwarded on your router to the agent port).
+        admin.MapPut("/server/internet-address", (InternetAddressRequest request, Store store) =>
+        {
+            var (url, error) = ServerAddresses.Validate(request.Url);
+            if (error is not null) return AgentEndpoints.Error(400, "invalid_url", error);
+            store.SetInternetUrl(url);
+            store.Audit(Actor, "server.internet_address", url ?? "(removed)");
+            return Results.Ok(new { internetUrl = url });
+        });
 
         admin.MapPost("/enrollment-codes", (CreateEnrollmentCodeRequest request, Store store,
-            CertificateProvider certs, IOptions<ServerOptions> options) =>
+            CertificateProvider certs, IOptions<ServerOptions> options, ServerAddresses addresses) =>
         {
             var hours = Math.Clamp(request.ValidHours ?? 24, 1, 168);
             var uses = Math.Clamp(request.MaxUses ?? 1, 1, 1000);
@@ -167,9 +182,11 @@ public static class AdminEndpoints
             var url = options.Value.ResolvePublicUrl();
             var fingerprint = certs.Fingerprint;
             store.Audit(Actor, "enrollment_code.created", null, $"Valid {hours}h for {uses} PC(s){(request.Note is null ? "" : $": {request.Note}")}");
+            string Command(string server) => $"msiexec /i DeviceHaven-Agent.msi /qn SERVERURL=\"{server}\" ENROLLCODE=\"{code}\" FINGERPRINT=\"{fingerprint}\"";
+            var internet = addresses.InternetUrl;
             return Results.Ok(new EnrollmentCodeResponse(
-                code, expires, uses, url, Fingerprint.Display(fingerprint),
-                $"msiexec /i DeviceHaven-Agent.msi /qn SERVERURL=\"{url}\" ENROLLCODE=\"{code}\" FINGERPRINT=\"{fingerprint}\""));
+                code, expires, uses, url, Fingerprint.Display(fingerprint), Command(url),
+                internet, internet is null ? null : Command(internet)));
         });
 
         admin.MapGet("/devices", (Store store, LiveHub live) =>

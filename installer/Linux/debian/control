@@ -1,0 +1,15 @@
+Package: devicehaven-server
+Version: @VERSION@
+Section: admin
+Priority: optional
+Architecture: @ARCH@
+Maintainer: TechTimCA <https://github.com/TechTimCA/DeviceHaven>
+Depends: libc6, ca-certificates
+Homepage: https://github.com/TechTimCA/DeviceHaven
+Description: DeviceHaven Server - free, self-hosted endpoint management
+ The DeviceHaven server and web console. Manage Windows PCs on your own
+ network and at other homes: inventory, updates, apps, scripts, remote
+ tools, alerts and reports. Everything stays on your own server.
+ .
+ Console: https://<this server>:8443 (your home network, Tailscale and VPN only)
+ Agents:  port 8444 answers PCs only; forward it on your router for PCs away from home.

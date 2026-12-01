@@ -19,6 +19,7 @@ namespace DeviceHaven.Server.Tests;
 public sealed class TestServerFactory : WebApplicationFactory<Program>
 {
     public const string RemoteIpHeader = "X-Test-Remote-IP";
+    public const string LocalPortHeader = "X-Test-Local-Port";
 
     public string DataDirectory { get; } = Path.Combine(Path.GetTempPath(), "devicehaven-tests", Guid.NewGuid().ToString("N"));
     public FakeTimeProvider Time { get; } = new(new DateTimeOffset(2026, 11, 25, 18, 0, 0, TimeSpan.Zero));
@@ -100,6 +101,7 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
             {
                 context.Connection.RemoteIpAddress =
                     context.Request.Headers.TryGetValue(RemoteIpHeader, out var ip) ? IPAddress.Parse(ip!) : IPAddress.Loopback;
+                context.Connection.LocalPort = context.Request.Headers.TryGetValue(LocalPortHeader, out var port) ? int.Parse(port!, System.Globalization.CultureInfo.InvariantCulture) : 8443;
                 await nextMiddleware();
             });
             next(app);

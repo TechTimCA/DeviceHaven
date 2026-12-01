@@ -12,7 +12,7 @@ namespace DeviceHaven.Server;
 /// </summary>
 public static class ServerCli
 {
-    public static bool IsCommand(string arg) => arg is "reset-admin" or "create-api-key" or "help" or "--help";
+    public static bool IsCommand(string arg) => arg is "reset-admin" or "create-api-key" or "setup-code" or "fingerprint" or "help" or "--help";
 
     public static int Run(string[] args, IServiceProvider services)
     {
@@ -43,6 +43,24 @@ public static class ServerCli
                 return 0;
             }
 
+            case "setup-code":
+            {
+                if (users.AnyUsers())
+                {
+                    Console.WriteLine("Setup is already done. To get back in, use: reset-admin --username <name>");
+                    return 0;
+                }
+                Console.WriteLine(services.GetRequiredService<SetupCode>().Get());
+                return 0;
+            }
+
+            case "fingerprint":
+            {
+                var certs = services.GetRequiredService<CertificateProvider>();
+                Console.WriteLine(Shared.Fingerprint.Display(certs.Fingerprint));
+                return 0;
+            }
+
             case "create-api-key":
             {
                 var name = options.GetValueOrDefault("name") ?? "API key";
@@ -57,6 +75,8 @@ public static class ServerCli
             default:
                 Console.WriteLine("""
                     DeviceHaven Server tools (run from an administrator prompt):
+                      setup-code                        The one-time code for creating the first admin from another PC
+                      fingerprint                       The server's certificate fingerprint (agents need it)
                       reset-admin --username <name>     New temporary password and two-step sign-in for that account
                       create-api-key --name <name> [--role admin|viewer]
                                                         A key for scripts: send it as 'Authorization: Bearer <key>'

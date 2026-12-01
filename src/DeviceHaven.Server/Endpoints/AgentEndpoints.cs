@@ -38,7 +38,7 @@ public static class AgentEndpoints
             return Results.Ok(result);
         }).RequireRateLimiting(EnrollRateLimit);
 
-        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store) =>
+        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses) =>
         {
             var device = store.Authenticate(BearerToken(http));
             if (device is null)
@@ -76,7 +76,7 @@ public static class AgentEndpoints
                 && !string.Equals(request.UpdatesHash, updatesHash, StringComparison.OrdinalIgnoreCase);
 
             var selfService = store.SelfServiceApps();
-            return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id), inventoryRequested,
+            return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id) with { ServerUrls = addresses.ForAgents() }, inventoryRequested,
                 store.TakePendingCommands(device.Id), updatesRequested, selfService));
         }).WithMetadata(new RequestSizeLimitAttribute(MaxCheckInBytes));
 

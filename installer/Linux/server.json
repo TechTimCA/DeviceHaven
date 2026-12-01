@@ -1,0 +1,8 @@
+{
+  "DeviceHaven": {
+    "Port": 8443,
+    "AgentPort": 8444,
+    "ConsoleNetworks": "local",
+    "PublicUrl": ""
+  }
+}

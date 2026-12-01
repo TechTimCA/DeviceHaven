@@ -1,0 +1,30 @@
+#!/bin/sh
+set -e
+case "$1" in
+  configure)
+    if ! getent group devicehaven >/dev/null; then addgroup --system devicehaven >/dev/null; fi
+    if ! getent passwd devicehaven >/dev/null; then
+      adduser --system --ingroup devicehaven --home /var/lib/devicehaven --no-create-home \
+        --shell /usr/sbin/nologin --gecos "DeviceHaven Server" devicehaven >/dev/null
+    fi
+    install -d -m 0700 -o devicehaven -g devicehaven /var/lib/devicehaven
+    chown root:devicehaven /etc/devicehaven/server.json
+    chmod 0640 /etc/devicehaven/server.json
+    chmod 0755 /opt/devicehaven/server/DeviceHaven.Server /usr/bin/devicehaven-server
+    if [ -d /run/systemd/system ]; then
+      systemctl daemon-reload
+      systemctl enable devicehaven-server.service >/dev/null 2>&1 || true
+      systemctl restart devicehaven-server.service
+    fi
+    if [ -z "$2" ]; then
+      IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+      echo ""
+      echo "DeviceHaven Server is running."
+      echo "  1. Open https://${IP:-<this server>}:8443 from a PC on your network."
+      echo "  2. Get the one-time setup code:  sudo devicehaven-server setup-code"
+      echo "  3. Create your admin account and set up two-step sign-in."
+      echo ""
+    fi
+    ;;
+esac
+exit 0
