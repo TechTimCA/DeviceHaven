@@ -1,0 +1,91 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace DeviceHaven.Shared;
+
+/// <summary>A registry value written into an image. Hive is SOFTWARE, SYSTEM or DEFAULTUSER (the template for every new user).</summary>
+public sealed record RegistryValue(string Hive, string Path, string Name, string Type, string Value);
+
+public sealed record ImageDriver(Guid Id, string Name, string Sha256, long SizeBytes);
+
+/// <summary>The agent installer to put inside the image, so new PCs enrol themselves.</summary>
+public sealed record ImageAgentMsi(string Version, string Sha256, long SizeBytes);
+
+/// <summary>
+/// Build (or just look inside) a Windows image on a PC with the agent. The PC downloads the
+/// install image from the server, edits it with Windows' own DISM, and uploads the result.
+/// </summary>
+public sealed record ImageBuildPayload(
+    Guid ImageId,
+    int Version,
+    string Token,
+    string SourceFile,              // install.wim or install.esd
+    string SourceSha256,
+    long SourceSize,
+    int EditionIndex,
+    bool InspectOnly,
+    IReadOnlyList<string> RemoveApps,
+    IReadOnlyList<string> DisableFeatures,
+    IReadOnlyList<RegistryValue> Registry,
+    IReadOnlyList<ImageDriver> Drivers,
+    ImageAgentMsi? Agent,
+    bool Split);
+
+public sealed record ImageProgress(string Step, int Percent, string? Log = null);
+
+public sealed record ImageOutputFile(string Name, long SizeBytes, string Sha256);
+
+public sealed record ProvisionedApp(string DisplayName, string PackageName, string? Version);
+
+public sealed record WindowsFeatureState(string Name, string State);
+
+public sealed record ImageInspection(IReadOnlyList<ProvisionedApp> Apps, IReadOnlyList<WindowsFeatureState> Features);
+
+public sealed record ImageBuildDone(bool Success, string Message, IReadOnlyList<ImageOutputFile> Files, ImageInspection? Inspection = null);
+
+public static partial class ImageRules
+{
+    public const long MaxSourceBytes = 12L * 1024 * 1024 * 1024;
+    public const long MaxOutputBytes = 16L * 1024 * 1024 * 1024;
+    public const long SplitBytes = 3800L * 1024 * 1024;   // FAT32 USB drives can't hold files of 4 GB or more
+
+    /// <summary>Never removed from an image: DeviceHaven needs winget (App Installer), and these keep other apps working.</summary>
+    public static readonly IReadOnlyList<string> ProtectedApps =
+    [
+        "Microsoft.WindowsStore", "Microsoft.StorePurchaseApp", "Microsoft.DesktopAppInstaller", "Microsoft.SecHealthUI",
+        "Microsoft.VCLibs", "Microsoft.UI.Xaml", "Microsoft.NET.Native", "Microsoft.WindowsAppRuntime", "Microsoft.ApplicationCompatibilityEnhancements",
+        "Microsoft.HEIFImageExtension", "Microsoft.HEVCVideoExtension", "Microsoft.VP9VideoExtensions", "Microsoft.WebMediaExtensions",
+        "Microsoft.WebpImageExtension", "Microsoft.RawImageExtension", "Microsoft.AV1VideoExtension", "Microsoft.AVCEncoderVideoExtension",
+        "Microsoft.MPEG2VideoExtension", "Microsoft.Winget.Source", "Microsoft.WidgetsPlatformRuntime",
+    ];
+
+    public static bool IsProtected(string displayName) =>
+        ProtectedApps.Any(p => displayName.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+
+    public static readonly IReadOnlySet<string> Hives = new HashSet<string>(StringComparer.Ordinal) { "SOFTWARE", "SYSTEM", "DEFAULTUSER" };
+
+    /// <summary>A registry value safe to write: a known hive, a plain relative path, DWORD or text.</summary>
+    public static bool IsValid(RegistryValue v) =>
+        Hives.Contains(v.Hive)
+        && v.Path.Length is > 0 and <= 400 && !v.Path.StartsWith('\\') && !v.Path.Contains("..", StringComparison.Ordinal) && !v.Path.Any(char.IsControl)
+        && v.Name.Length <= 200 && !v.Name.Any(char.IsControl)
+        && v.Value.Length <= 2000 && !v.Value.Any(char.IsControl)
+        && v.Type switch
+        {
+            "DWORD" => uint.TryParse(v.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) || int.TryParse(v.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out _),
+            "SZ" => true,
+            _ => false,
+        };
+
+    /// <summary>Names a build may upload: the image (whole or split for USB) and nothing else.</summary>
+    public static bool IsOutputName(string name) => OutputName().IsMatch(name);
+
+    /// <summary>A Windows feature name as DISM spells it.</summary>
+    public static bool IsFeatureName(string name) => FeatureName().IsMatch(name);
+
+    [GeneratedRegex(@"^install([2-9])?\.(wim|swm)$")]
+    private static partial Regex OutputName();
+
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")]
+    private static partial Regex FeatureName();
+}

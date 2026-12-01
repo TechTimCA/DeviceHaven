@@ -91,6 +91,8 @@ public static class AgentEndpoints
             return Results.File(package.FilePath, "application/x-msi", AgentPackage.FileName);
         });
 
+        ImagingEndpoints.MapImagingAgent(agent);
+
         // Your own packages: only PCs that were sent the package may download it.
         agent.MapGet("/packages/{id:guid}/file", (Guid id, HttpContext http, Store store, PackageFiles files) =>
         {

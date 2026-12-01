@@ -20,7 +20,7 @@ public sealed class ServerClient : IDisposable
 {
     private readonly HttpClient _http;
 
-    public ServerClient(string serverUrl, string fingerprint, HttpMessageHandler? handler = null)
+    public ServerClient(string serverUrl, string fingerprint, HttpMessageHandler? handler = null, TimeSpan? timeout = null)
     {
         if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var baseUri) || baseUri.Scheme != Uri.UriSchemeHttps)
             throw new ArgumentException("Server URL must be an https:// address.", nameof(serverUrl));
@@ -44,7 +44,7 @@ public sealed class ServerClient : IDisposable
         _http = new HttpClient(handler, disposeHandler: true)
         {
             BaseAddress = new Uri(baseUri.GetLeftPart(UriPartial.Authority) + "/"),
-            Timeout = TimeSpan.FromSeconds(60),
+            Timeout = timeout ?? TimeSpan.FromSeconds(60),
         };
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("DeviceHaven-Agent", AgentInfo.Version));
     }
@@ -53,10 +53,11 @@ public sealed class ServerClient : IDisposable
         PostAsync("api/agent/enroll", request, ProtocolJson.Default.EnrollRequest, ProtocolJson.Default.EnrollResponse, null, ct);
 
     /// <summary>Downloads a file from the server to <paramref name="destination"/>. Returns the bytes written.</summary>
-    public async Task<long> DownloadAsync(string path, string deviceToken, string destination, long maxBytes, CancellationToken ct)
+    public async Task<long> DownloadAsync(string path, string deviceToken, string destination, long maxBytes, CancellationToken ct, string? buildToken = null)
     {
         using var message = new HttpRequestMessage(HttpMethod.Get, path);
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", deviceToken);
+        if (buildToken is not null) message.Headers.Add("X-Build-Token", buildToken);
         using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new ServerRejectedException(response.StatusCode, null, "Download refused");
         await using var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -76,6 +77,50 @@ public sealed class ServerClient : IDisposable
             await target.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
         }
         return total;
+    }
+
+    /// <summary>Sends JSON for an image build (progress, results).</summary>
+    public async Task PostBuildAsync<T>(string path, T body, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type, string deviceToken, string buildToken, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body, type) };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", deviceToken);
+        message.Headers.Add("X-Build-Token", buildToken);
+        using var response = await _http.SendAsync(message, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) throw new ServerRejectedException(response.StatusCode, null, "The server refused the build update");
+    }
+
+    /// <summary>Uploads a built file. Returns what the server received.</summary>
+    public async Task<ImageOutputFile> UploadBuildFileAsync(string path, string file, string deviceToken, string buildToken, Action<long> progress, CancellationToken ct)
+    {
+        await using var stream = new ProgressStream(File.OpenRead(file), progress);
+        using var content = new StreamContent(stream, 1 << 20);
+        content.Headers.ContentLength = stream.Length;
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        using var message = new HttpRequestMessage(HttpMethod.Put, path) { Content = content };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", deviceToken);
+        message.Headers.Add("X-Build-Token", buildToken);
+        using var response = await _http.SendAsync(message, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new ServerRejectedException(response.StatusCode, null, await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        return (await response.Content.ReadFromJsonAsync(ProtocolJson.Default.ImageOutputFile, ct).ConfigureAwait(false))!;
+    }
+
+    private sealed class ProgressStream(Stream inner, Action<long> progress) : Stream
+    {
+        private long _read;
+        public override bool CanRead => true;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => Count(inner.Read(buffer, offset, count));
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => Count(await inner.ReadAsync(buffer, ct).ConfigureAwait(false));
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        private int Count(int n) { _read += n; progress(_read); return n; }
+        protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
     }
 
     /// <summary>Tells the server a remote session won't happen (said no, nobody there), so the console hears at once.</summary>

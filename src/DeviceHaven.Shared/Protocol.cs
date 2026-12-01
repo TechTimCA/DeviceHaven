@@ -103,12 +103,13 @@ public static class CommandKinds
     public const string InstallPackage = "package.install";
     public const string UninstallPackage = "package.uninstall";
     public const string SendWake = "wake.send";
+    public const string BuildImage = "image.build";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake,
+        InstallPackage, UninstallPackage, SendWake, BuildImage,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
@@ -374,6 +375,11 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(AppsPayload))]
 [JsonSerializable(typeof(PackagePayload))]
 [JsonSerializable(typeof(WakePayload))]
+[JsonSerializable(typeof(ImageBuildPayload))]
+[JsonSerializable(typeof(ImageProgress))]
+[JsonSerializable(typeof(ImageBuildDone))]
+[JsonSerializable(typeof(ImageInspection))]
+[JsonSerializable(typeof(ImageOutputFile))]
 [JsonSerializable(typeof(RemotePayload))]
 [JsonSerializable(typeof(ScriptPayload))]
 [JsonSerializable(typeof(ProcessPayload))]

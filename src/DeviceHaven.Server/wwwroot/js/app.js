@@ -105,6 +105,7 @@
     apps: ['Apps', 'Install apps on any PC, and choose what people can install themselves'],
     packages: ['Packages', 'Your own MSI and EXE installers, sent to any PC'],
     schedules: ['Schedules', 'Scripts, installs, restarts and wake-ups that run on their own'],
+    imaging: ['Imaging', 'Windows set up your way, installed with nobody at the PC'],
     scripts: ['Scripts', 'Run PowerShell on your PCs and see what it prints'],
     groups: ['Groups & rings', 'Who gets updates first, what installs on its own, and when'],
     messages: ['Messages & restarts', 'Tell users something, or ask PCs to restart'],
@@ -130,6 +131,7 @@
     if (view === 'apps') loadCatalog();
     if (view === 'packages') loadPackages();
     if (view === 'schedules') loadSchedules();
+    if (view === 'imaging') loadImaging();
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
   }
@@ -606,6 +608,249 @@
     $('appjob-sent').textContent = `${uninstall ? 'Removing' : 'Installing'} on ${r.devices} PC${r.devices === 1 ? '' : 's'}. Users get a notification when it's done.`;
     $('appjob-sent').hidden = false;
     setTimeout(() => { $('appjob-sent').hidden = true; }, 6000);
+  });
+
+  // ---------- Imaging ----------
+
+  let imaging = null;
+  let editingImage = null;
+  let imagingTimer = null;
+
+  const gb = (n) => `${(n / 1073741824).toFixed(1)} GB`;
+
+  function imageStatus(i) {
+    if (i.status === 'building' || i.status === 'inspecting') {
+      return el('div', {}, `${i.step ?? 'Working'}… ${i.percent}%`, el('progress', { class: 'bar', max: 100, value: i.percent }));
+    }
+    if (i.status === 'failed') return el('span', { class: 'warn', title: i.message ?? '' }, `Failed: ${i.message ?? ''}`);
+    if (i.status === 'ready') return el('span', {}, i.settingsChangedSinceBuild ? 'Ready (settings changed since; build again)' : 'Ready');
+    return el('span', { class: 'muted' }, 'Not built yet');
+  }
+
+  async function loadImaging() {
+    imaging = await api('imaging');
+    if (!state.groups.length) state.groups = await api('groups');
+    const admin = state.me?.role === 'admin';
+    $('iso-space').textContent = `${gb(imaging.freeBytes)} free on the server`;
+    $('isos').replaceChildren(...imaging.sources.map((s) => el('tr', {},
+      el('td', { class: 'name', title: `SHA-256 ${s.sha256}` }, s.name, el('div', { class: 'muted small' }, s.fileName)),
+      el('td', {}, s.editions.map((e) => e.name).join(', ')),
+      el('td', {}, gb(s.sizeBytes)),
+      el('td', {}, admin ? el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
+        if (!window.confirm(`Delete ${s.name}?`)) return;
+        await api(`imaging/sources/${s.id}`, { method: 'DELETE' });
+        loadImaging();
+      } }, 'Delete') : ''))));
+    $('driver-packs').replaceChildren(...imaging.drivers.map((d) => el('tr', {},
+      el('td', { class: 'name' }, d.name, el('div', { class: 'muted small' }, d.fileName)),
+      el('td', {}, bytes(d.sizeBytes)),
+      el('td', {}, admin ? el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
+        if (!window.confirm(`Delete ${d.name}?`)) return;
+        await api(`imaging/drivers/${d.id}`, { method: 'DELETE' });
+        loadImaging();
+      } }, 'Delete') : ''))));
+
+    const builders = imaging.builders.filter((b) => b.scriptsAllowed !== false);
+    $('images').replaceChildren(...imaging.images.map((i) => {
+      const source = imaging.sources.find((s) => s.id === i.sourceId);
+      const picker = el('select', { class: 'group-select', 'aria-label': 'Build on' },
+        ...builders.map((b) => el('option', { value: b.id }, `${b.hostname}${b.live ? '' : ' (offline)'}`)));
+      if (i.builderId && builders.some((b) => b.id === i.builderId)) picker.value = i.builderId;
+      const busy = i.status === 'building' || i.status === 'inspecting';
+      return el('tr', {},
+        el('td', { class: 'name' }, i.name),
+        el('td', {}, i.editionName, el('div', { class: 'muted small' }, source?.name ?? 'ISO deleted')),
+        el('td', {}, imageStatus(i)),
+        el('td', {}, i.builtAt ? `${ago(i.builtAt)} · ${gb(i.files.filter((f) => f.name === 'install.wim').reduce((a, f) => a + f.sizeBytes, 0))}` : '–'),
+        el('td', {}, el('div', { class: 'row-actions' },
+          admin && !busy && builders.length ? picker : null,
+          admin && !busy ? el('button', { type: 'button', class: 'btn small primary', onclick: async () => {
+            if (!picker.value) return;
+            await api(`imaging/images/${i.id}/build`, { method: 'POST', body: JSON.stringify({ deviceId: picker.value }) });
+            showNotice(`Building on ${picker.selectedOptions[0].textContent}. It takes 20–60 minutes and needs about 3 times the ISO's size free on that PC.`);
+            loadImaging();
+          } }, i.builtVersion ? 'Build again' : 'Build') : null,
+          admin && !busy && !i.inspection ? el('button', { type: 'button', class: 'btn small', title: 'Find out exactly which apps this edition installs, so you can choose', onclick: async () => {
+            if (!picker.value) return;
+            await api(`imaging/images/${i.id}/build`, { method: 'POST', body: JSON.stringify({ deviceId: picker.value, inspect: true }) });
+            showNotice(`${picker.selectedOptions[0].textContent} is reading the image's apps. Then open Edit to choose.`);
+            loadImaging();
+          } }, 'Read its apps') : null,
+          i.builtVersion ? el('a', { class: 'btn small', href: `/api/admin/imaging/images/${i.id}/usb`, title: 'A ZIP of the files to copy onto a FAT32 USB drive' }, 'USB files') : null,
+          el('button', { type: 'button', class: 'btn small', onclick: () => editImage(i) }, admin ? 'Edit' : 'View'),
+          el('button', { type: 'button', class: 'btn small', onclick: async () => {
+            const r = await fetch(`/api/admin/imaging/images/${i.id}/log`, { headers: { 'X-DeviceHaven': '1' } });
+            const text = await r.text();
+            showNotice(text ? text.trim().split('\n').slice(-6).join(' · ') : 'Nothing logged yet.', true);
+          } }, 'Log'))));
+    }));
+    if (!builders.length && admin && imaging.images.length) showNotice('Images are built on a Windows PC with the agent (not installed with ALLOWSCRIPTS=0). Enrol one first.');
+    $('no-images').hidden = imaging.images.length > 0;
+    clearTimeout(imagingTimer);
+    if (imaging.images.some((i) => i.status === 'building' || i.status === 'inspecting'))
+      imagingTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadImaging(); }, 5000);
+  }
+
+  // Uploads
+  async function imagingUpload(fileInput, bar, path, what) {
+    const file = $(fileInput).files[0];
+    if (!file) { showNotice(`Choose the ${what} first.`); return; }
+    $(bar).hidden = false;
+    $(bar).value = 0;
+    try {
+      await upload(`${path}?${new URLSearchParams({ fileName: file.name })}`, file, (f) => { $(bar).value = f; });
+      showNotice(`${file.name} uploaded.`);
+      $(fileInput).value = '';
+      loadImaging();
+    } catch { /* message shown */ } finally { $(bar).hidden = true; }
+  }
+  $('iso-upload').addEventListener('click', () => imagingUpload('iso-file', 'iso-progress', 'imaging/sources', 'Windows ISO'));
+  $('drv-upload').addEventListener('click', () => imagingUpload('drv-file', 'drv-progress', 'imaging/drivers', 'driver ZIP'));
+
+  // The image form
+  function fillEditions(selected) {
+    const source = imaging.sources.find((s) => s.id === $('if-source').value);
+    $('if-edition').replaceChildren(...(source?.editions ?? []).map((e) => el('option', { value: e.index }, [e.name, [e.arch, e.build && `build ${e.build}`].filter(Boolean).join(', ')].filter(Boolean).join(' · '))));
+    if (selected) $('if-edition').value = String(selected);
+    else {
+      const pro = source?.editions.find((e) => e.editionId === 'Professional');
+      if (pro) $('if-edition').value = String(pro.index);
+    }
+  }
+  $('if-source').addEventListener('change', () => fillEditions());
+
+  function fillApps(chosen, inspection) {
+    const isKept = (name) => imaging.protectedApps.some((p) => name.toLowerCase().startsWith(p.toLowerCase()));
+    const known = new Map(imaging.apps.map((a) => [a.name.toLowerCase(), a.title]));
+    const list = inspection?.apps?.length
+      ? inspection.apps.map((a) => ({ name: a.displayName, title: known.get(a.displayName.toLowerCase()) ?? a.displayName }))
+      : imaging.apps.map((a) => ({ name: a.name, title: a.title }));
+    $('if-apps-note').textContent = inspection?.apps?.length
+      ? `The ${inspection.apps.length} apps this edition actually installs for every user. Greyed-out ones are needed by Windows or DeviceHaven.`
+      : 'Apps Windows 11 usually installs for every user. After a first build, this shows exactly what your edition has.';
+    $('if-apps').replaceChildren(...list.map((a) => {
+      const box = el('input', { type: 'checkbox', value: a.name });
+      box.checked = chosen.some((c) => c.toLowerCase() === a.name.toLowerCase());
+      box.disabled = isKept(a.name);
+      return el('label', { class: isKept(a.name) ? 'kept' : '', title: a.name }, box, a.title);
+    }));
+  }
+
+  function fillTweaks(chosen) {
+    const groups = [...new Set(imaging.tweaks.map((t) => t.group))];
+    $('if-tweaks').replaceChildren(...groups.map((g) => el('div', { class: 'tweak-group' },
+      el('h4', {}, g),
+      el('div', { class: 'tweak-list' }, ...imaging.tweaks.filter((t) => t.group === g).map((t) => {
+        const box = el('input', { type: 'checkbox', value: t.id });
+        box.checked = chosen.includes(t.id);
+        return el('label', {}, box, el('span', {}, t.title, t.description ? el('small', {}, t.description) : null));
+      })))));
+  }
+
+  function editImage(i) {
+    if (!imaging.sources.length) { showNotice('Upload a Windows ISO first (below).'); return; }
+    editingImage = i;
+    const s = i?.settings ?? {
+      removeApps: imaging.apps.filter((a) => a.suggestRemoving).map((a) => a.name),
+      tweaks: ['no-suggested-apps', 'min-telemetry', 'no-ad-id', 'no-tailored', 'no-web-search', 'no-finish-setup', 'file-extensions'],
+      customRegistry: [], disableFeatures: [], driverIds: [],
+      setup: { eraseDisk: true, adminName: 'Admin', computerName: null, timeZone: 'Mountain Standard Time', locale: 'en-US', productKey: null, enroll: true, groupId: 1, enrollDays: 30 },
+    };
+    $('if-title').textContent = i ? `Edit "${i.name}"` : 'New image';
+    $('if-name').value = i?.name ?? '';
+    $('if-source').replaceChildren(...imaging.sources.map((src) => el('option', { value: src.id }, src.name)));
+    $('if-source').value = i?.sourceId ?? imaging.sources[0].id;
+    fillEditions(i?.editionIndex);
+    fillApps(s.removeApps, i?.inspection);
+    fillTweaks(s.tweaks);
+    $('if-drivers').replaceChildren(...imaging.drivers.map((d) => {
+      const box = el('input', { type: 'checkbox', value: d.id });
+      box.checked = s.driverIds.includes(d.id);
+      return el('label', {}, box, d.name);
+    }));
+    $('if-no-drivers').hidden = imaging.drivers.length > 0;
+    $('if-features').value = s.disableFeatures.join('\n');
+    $('if-registry').value = s.customRegistry.map((v) => `${v.hive}\\${v.path} | ${v.name} | ${v.type} | ${v.value}`).join('\n');
+    $('if-erase').checked = s.setup.eraseDisk;
+    $('if-admin').value = s.setup.adminName;
+    $('if-password').value = '';
+    $('if-password').placeholder = i?.hasAdminPassword ? 'Unchanged' : 'At least 8 characters';
+    $('if-password').required = !i?.hasAdminPassword;
+    $('if-pcname').value = s.setup.computerName ?? '';
+    $('if-tz').replaceChildren(...imaging.timeZones.map((z) => el('option', { value: z }, z)));
+    $('if-tz').value = s.setup.timeZone;
+    $('if-locale').value = s.setup.locale;
+    $('if-key').value = s.setup.productKey ?? '';
+    $('if-enroll').checked = s.setup.enroll;
+    $('if-group').replaceChildren(...state.groups.map((g) => el('option', { value: g.id }, g.name)));
+    $('if-group').value = String(s.setup.groupId);
+    $('if-days').value = s.setup.enrollDays;
+    $('if-enroll-wrap').hidden = !s.setup.enroll;
+    $('if-delete').hidden = !i;
+    $('if-preview').hidden = !i;
+    if (i) $('if-preview').href = `/api/admin/imaging/images/${i.id}/autounattend.xml`;
+    $('image-form').hidden = false;
+    $('image-form').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  $('img-new').addEventListener('click', () => editImage(null));
+  $('if-close').addEventListener('click', () => { $('image-form').hidden = true; editingImage = null; });
+  $('if-enroll').addEventListener('change', () => { $('if-enroll-wrap').hidden = !$('if-enroll').checked; });
+
+  function parseRegistry(text) {
+    const out = [];
+    for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
+      const [where, name, type, ...rest] = line.split('|').map((p) => p.trim());
+      const slash = (where ?? '').indexOf('\\');
+      if (slash < 0 || !type) throw new Error(`This line needs hive\\path | name | type | value: ${line}`);
+      out.push({ hive: where.slice(0, slash).toUpperCase(), path: where.slice(slash + 1), name: name ?? '', type: type.toUpperCase(), value: rest.join('|') });
+    }
+    return out;
+  }
+
+  $('image-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    let customRegistry;
+    try { customRegistry = parseRegistry($('if-registry').value); } catch (err) { showNotice(err.message); return; }
+    const body = {
+      name: $('if-name').value.trim(),
+      sourceId: $('if-source').value,
+      editionIndex: Number($('if-edition').value),
+      adminPassword: $('if-password').value || null,
+      settings: {
+        removeApps: [...$('if-apps').querySelectorAll('input:checked')].map((b) => b.value),
+        tweaks: [...$('if-tweaks').querySelectorAll('input:checked')].map((b) => b.value),
+        customRegistry,
+        disableFeatures: $('if-features').value.split('\n').map((l) => l.trim()).filter(Boolean),
+        driverIds: [...$('if-drivers').querySelectorAll('input:checked')].map((b) => b.value),
+        setup: {
+          eraseDisk: $('if-erase').checked,
+          adminName: $('if-admin').value.trim(),
+          computerName: $('if-pcname').value.trim() || null,
+          timeZone: $('if-tz').value,
+          locale: $('if-locale').value,
+          productKey: $('if-key').value.trim().toUpperCase() || null,
+          enroll: $('if-enroll').checked,
+          groupId: Number($('if-group').value),
+          enrollDays: Number($('if-days').value),
+        },
+      },
+    };
+    const saved = editingImage
+      ? await api(`imaging/images/${editingImage.id}`, { method: 'PUT', body: JSON.stringify(body) })
+      : await api('imaging/images', { method: 'POST', body: JSON.stringify(body) });
+    showNotice(`Saved ${saved.name}. Build it on a Windows PC to make the USB files.`);
+    $('image-form').hidden = true;
+    editingImage = null;
+    loadImaging();
+  });
+
+  $('if-delete').addEventListener('click', async () => {
+    if (!editingImage || !window.confirm(`Delete the image "${editingImage.name}"? USB drives already made still work until their enrolment code runs out.`)) return;
+    await api(`imaging/images/${editingImage.id}`, { method: 'DELETE' });
+    $('image-form').hidden = true;
+    editingImage = null;
+    loadImaging();
   });
 
   // ---------- Scheduled jobs ----------

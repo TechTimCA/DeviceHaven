@@ -10,7 +10,7 @@ namespace DeviceHaven.Agent;
 /// so a long Windows Update install never holds up check-ins. Results are
 /// saved until the server confirms it has them.
 /// </summary>
-public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null, PackageInstaller? packages = null)
+public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null, PackageInstaller? packages = null, ImageBuilder? images = null)
 {
     private readonly Channel<AgentCommand> _queue = Channel.CreateUnbounded<AgentCommand>();
     private readonly HashSet<Guid> _seen = [];
@@ -306,6 +306,12 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 var payload = Parse(command, ProtocolJson.Default.WakePayload);
                 var sent = await WakeOnLan.SendAsync(payload.Macs, payload.Broadcasts, ct).ConfigureAwait(false);
                 return new CommandResult(command.Id, sent > 0, sent > 0 ? $"Wake-up sent{(payload.For is { } who ? $" to {Clip(who, 64)}" : "")}" : "No valid network card address to wake", DateTimeOffset.UtcNow);
+            }
+
+            case CommandKinds.BuildImage:
+            {
+                if (images is null) return new CommandResult(command.Id, false, "Images can only be built on Windows.", now);
+                return await images.RunAsync(command, Parse(command, ProtocolJson.Default.ImageBuildPayload), ct).ConfigureAwait(false);
             }
 
             case CommandKinds.RemoteStart:

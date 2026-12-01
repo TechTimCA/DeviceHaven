@@ -46,6 +46,16 @@ if (OperatingSystem.IsWindows())
             return new ServerClient(store.ReadState().ActiveServerUrl ?? config.ServerUrl!, config.Fingerprint!);
         }, sp.GetRequiredService<ILogger<PackageInstaller>>());
     });
+    builder.Services.AddSingleton(sp =>
+    {
+        var store = sp.GetRequiredService<AgentStore>();
+        // Image transfers are big: no overall time limit (a stalled download still gives up after 2 minutes).
+        return new ImageBuilder(store, () =>
+        {
+            var config = store.LoadConfig();
+            return new ServerClient(store.ReadState().ActiveServerUrl ?? config.ServerUrl!, config.Fingerprint!, timeout: Timeout.InfiniteTimeSpan);
+        }, sp.GetRequiredService<ILogger<ImageBuilder>>());
+    });
     builder.Services.AddSingleton<IRemoteTools>(sp => new WindowsRemoteTools(
         sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<WindowsRemoteTools>>()));
 }

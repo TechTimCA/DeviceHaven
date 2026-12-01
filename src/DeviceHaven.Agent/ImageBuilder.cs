@@ -1,0 +1,341 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO.Compression;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text;
+using DeviceHaven.Shared;
+
+namespace DeviceHaven.Agent;
+
+/// <summary>
+/// Builds a Windows image for the server on this PC, using Windows' own tools (dism.exe and reg.exe):
+/// downloads the install image, keeps just the chosen edition, removes the chosen apps and features,
+/// adds drivers, writes the chosen settings into the image's registry, puts the DeviceHaven agent
+/// inside, recompresses it, splits it for FAT32 USB drives and uploads it. Everything happens in the
+/// agent's own locked folder, and is deleted afterwards.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, ILogger log)
+{
+    private static readonly string System32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
+    private static readonly string Dism = Path.Combine(System32, "dism.exe");
+    private static readonly string Reg = Path.Combine(System32, "reg.exe");
+
+    private ImageBuildPayload _p = null!;
+    private ServerClient _server = null!;
+    private string _token = "";
+
+    public async Task<CommandResult> RunAsync(AgentCommand command, ImageBuildPayload payload, CancellationToken ct)
+    {
+        _p = payload;
+        _token = store.LoadToken() ?? "";
+        if (!store.LoadConfig().ScriptsAllowed)
+            return await FailAsync(command, "This PC was installed with ALLOWSCRIPTS=0, so it doesn't build images.", ct).ConfigureAwait(false);
+
+        var work = Path.Combine(store.DataDirectory, "imaging", payload.ImageId.ToString("N"));
+        var mount = Path.Combine(work, "mount");
+        var mounted = false;
+        store.Update(s => s.ImageBuilding = true);
+        using var server = client();
+        _server = server;
+        try
+        {
+            CleanFolder(work);
+            Directory.CreateDirectory(mount);
+            var need = payload.SourceSize * 3 + (10L << 30);
+            var free = new DriveInfo(Path.GetPathRoot(work)!).AvailableFreeSpace;
+            if (free < need) throw new BuildException($"This PC needs {need >> 30} GB free on {Path.GetPathRoot(work)} to build the image, and has {free >> 30} GB.");
+
+            // 1. The install image from the server, checked against the ISO's own copy.
+            var source = Path.Combine(work, payload.SourceFile.EndsWith(".esd", StringComparison.OrdinalIgnoreCase) ? "source.esd" : "source.wim");
+            await ProgressAsync("Downloading Windows from the server", 2, null, ct).ConfigureAwait(false);
+            await DownloadAsync($"api/agent/imaging/{payload.ImageId}/source", source, payload.SourceSize, payload.SourceSha256, ct).ConfigureAwait(false);
+
+            // 2. Just the chosen edition, as a WIM DISM can edit.
+            var image = Path.Combine(work, "image.wim");
+            await ProgressAsync("Taking out the chosen edition", 20, null, ct).ConfigureAwait(false);
+            await DismAsync(ct, "/Export-Image", $"/SourceImageFile:{source}", $"/SourceIndex:{payload.EditionIndex}", $"/DestinationImageFile:{image}", "/Compress:max", "/CheckIntegrity").ConfigureAwait(false);
+            File.Delete(source);
+
+            await ProgressAsync("Opening the image", 30, null, ct).ConfigureAwait(false);
+            string[] mountArgs = ["/Mount-Image", $"/ImageFile:{image}", "/Index:1", $"/MountDir:{mount}", .. payload.InspectOnly ? new[] { "/ReadOnly" } : []];
+            await DismAsync(ct, mountArgs).ConfigureAwait(false);
+            mounted = true;
+
+            // The app and feature lists, when anything needs them (reading them takes a few minutes on a real image).
+            var inspection = payload.InspectOnly || payload.RemoveApps.Count > 0 || payload.DisableFeatures.Count > 0
+                ? await InspectAsync(mount, ct).ConfigureAwait(false)
+                : new ImageInspection([], []);
+            if (payload.InspectOnly)
+            {
+                await DismAsync(ct, "/Unmount-Image", $"/MountDir:{mount}", "/Discard").ConfigureAwait(false);
+                mounted = false;
+                await DoneAsync(new ImageBuildDone(true, $"Found {inspection.Apps.Count} apps and {inspection.Features.Count} features.", [], inspection), ct).ConfigureAwait(false);
+                return new CommandResult(command.Id, true, $"Looked inside the image: {inspection.Apps.Count} apps, {inspection.Features.Count} features", DateTimeOffset.UtcNow);
+            }
+
+            // 3. Apps nobody asked for.
+            await ProgressAsync("Removing apps", 35, null, ct).ConfigureAwait(false);
+            var wanted = payload.RemoveApps.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removed = new List<string>();
+            foreach (var app in inspection.Apps.Where(a => wanted.Contains(a.DisplayName) && !ImageRules.IsProtected(a.DisplayName)))
+            {
+                ct.ThrowIfCancellationRequested();
+                await DismAsync(ct, $"/Image:{mount}", "/Remove-ProvisionedAppxPackage", $"/PackageName:{app.PackageName}").ConfigureAwait(false);
+                removed.Add(app.DisplayName);
+            }
+            if (removed.Count > 0) await ProgressAsync("Removing apps", 44, $"Removed: {string.Join(", ", removed)}", ct).ConfigureAwait(false);
+
+            // 4. Windows features to switch off.
+            var present = inspection.Features.ToDictionary(f => f.Name, f => f.State, StringComparer.OrdinalIgnoreCase);
+            foreach (var feature in payload.DisableFeatures.Where(ImageRules.IsFeatureName))
+            {
+                if (!present.TryGetValue(feature, out var state)) { await ProgressAsync("Switching off features", 46, $"Feature {feature} isn't in this edition; skipped.", ct).ConfigureAwait(false); continue; }
+                if (state.StartsWith("Disabled", StringComparison.OrdinalIgnoreCase)) continue;
+                await ProgressAsync("Switching off features", 47, null, ct).ConfigureAwait(false);
+                await DismAsync(ct, $"/Image:{mount}", "/Disable-Feature", $"/FeatureName:{feature}").ConfigureAwait(false);
+            }
+
+            // 5. Drivers.
+            foreach (var driver in payload.Drivers)
+            {
+                await ProgressAsync($"Adding drivers: {driver.Name}", 50, null, ct).ConfigureAwait(false);
+                var zip = Path.Combine(work, "drivers", $"{driver.Id:N}.zip");
+                var folder = Path.Combine(work, "drivers", driver.Id.ToString("N"));
+                Directory.CreateDirectory(Path.GetDirectoryName(zip)!);
+                await DownloadAsync($"api/agent/imaging/{payload.ImageId}/drivers/{driver.Id}", zip, driver.SizeBytes, driver.Sha256, ct).ConfigureAwait(false);
+                ZipFile.ExtractToDirectory(zip, folder);   // refuses entries that would land outside the folder
+                File.Delete(zip);
+                await DismAsync(ct, $"/Image:{mount}", "/Add-Driver", $"/Driver:{folder}", "/Recurse").ConfigureAwait(false);
+            }
+
+            // 6. Settings: registry values written straight into the image's registry files.
+            await ProgressAsync("Writing settings", 60, null, ct).ConfigureAwait(false);
+            await WriteRegistryAsync(mount, payload.Registry.Where(ImageRules.IsValid).ToList(), ct).ConfigureAwait(false);
+
+            // 7. The DeviceHaven agent, installed by Windows Setup so new PCs enrol themselves.
+            if (payload.Agent is { } agent)
+            {
+                await ProgressAsync("Adding the DeviceHaven agent", 64, null, ct).ConfigureAwait(false);
+                var target = Path.Combine(mount, "Windows", "Setup", "DeviceHaven", "DeviceHaven-Agent.msi");
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                await DownloadAsync($"api/agent/imaging/{payload.ImageId}/agent", target, agent.SizeBytes, agent.Sha256, ct).ConfigureAwait(false);
+            }
+
+            // 8. Save, then recompress into a fresh file (removed apps leave space behind otherwise).
+            await ProgressAsync("Saving the changes", 67, null, ct).ConfigureAwait(false);
+            await DismAsync(ct, "/Unmount-Image", $"/MountDir:{mount}", "/Commit").ConfigureAwait(false);
+            mounted = false;
+            var output = Path.Combine(work, "out");
+            Directory.CreateDirectory(output);
+            var final = Path.Combine(output, "install.wim");
+            await ProgressAsync("Compressing the image", 75, null, ct).ConfigureAwait(false);
+            await DismAsync(ct, "/Export-Image", $"/SourceImageFile:{image}", "/SourceIndex:1", $"/DestinationImageFile:{final}", "/Compress:max", "/CheckIntegrity").ConfigureAwait(false);
+            File.Delete(image);
+
+            // 9. Pieces under 4 GB for FAT32 USB drives (network boot uses the whole file).
+            var files = new List<string> { final };
+            if (payload.Split && new FileInfo(final).Length > ImageRules.SplitBytes)
+            {
+                await ProgressAsync("Splitting for USB drives", 85, null, ct).ConfigureAwait(false);
+                await DismAsync(ct, "/Split-Image", $"/ImageFile:{final}", $"/SWMFile:{Path.Combine(output, "install.swm")}",
+                    $"/FileSize:{(ImageRules.SplitBytes >> 20).ToString(CultureInfo.InvariantCulture)}").ConfigureAwait(false);
+                files.AddRange(Directory.GetFiles(output, "install*.swm").Order(StringComparer.OrdinalIgnoreCase));
+            }
+
+            // 10. Upload, then tell the server what it should have received.
+            var total = files.Sum(f => new FileInfo(f).Length);
+            long before = 0;
+            var sent = new List<ImageOutputFile>();
+            foreach (var file in files)
+            {
+                var name = Path.GetFileName(file);
+                if (!ImageRules.IsOutputName(name)) throw new BuildException($"Unexpected file {name}.");
+                string sha;
+                await using (var s = File.OpenRead(file)) sha = Convert.ToHexStringLower(await SHA256.HashDataAsync(s, ct).ConfigureAwait(false));
+                var start = before;
+                var lastReport = Environment.TickCount64;
+                var received = await _server.UploadBuildFileAsync($"api/agent/imaging/{payload.ImageId}/output/{name}", file, _token, _p.Token, done =>
+                {
+                    if (Environment.TickCount64 - lastReport < 5000) return;
+                    lastReport = Environment.TickCount64;
+                    _ = ProgressAsync($"Uploading {name}", 87 + (int)(12 * (start + done) / Math.Max(1, total)), null, CancellationToken.None);
+                }, ct).ConfigureAwait(false);
+                if (received.Sha256 != sha) throw new BuildException($"{name} was damaged on the way to the server.");
+                sent.Add(received);
+                before += received.SizeBytes;
+            }
+            var size = new FileInfo(final).Length;
+            var message = $"Built {size / (1024.0 * 1024 * 1024):N1} GB image; removed {removed.Count} app(s), {payload.Registry.Count} setting(s), {payload.Drivers.Count} driver pack(s).";
+            await DoneAsync(new ImageBuildDone(true, message, sent, inspection.Apps.Count > 0 ? inspection : null), ct).ConfigureAwait(false);
+            return new CommandResult(command.Id, true, message, DateTimeOffset.UtcNow);
+        }
+        catch (Exception ex) when (ex is BuildException or IOException or UnauthorizedAccessException or HttpRequestException or ServerRejectedException or InvalidDataException
+                                   || ex is TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            log.LogError(ex, "Image build failed");
+            if (mounted) await RunAsync(Dism, ["/Unmount-Image", $"/MountDir:{mount}", "/Discard"], CancellationToken.None).ConfigureAwait(false);
+            mounted = false;
+            return await FailAsync(command, ex is BuildException ? ex.Message : $"{ex.GetType().Name}: {ex.Message}", ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (mounted) await RunAsync(Dism, ["/Unmount-Image", $"/MountDir:{mount}", "/Discard"], CancellationToken.None).ConfigureAwait(false);
+            CleanFolder(work);
+            store.Update(s => s.ImageBuilding = false);
+        }
+    }
+
+    private async Task<CommandResult> FailAsync(AgentCommand command, string message, CancellationToken ct)
+    {
+        try { await DoneAsync(new ImageBuildDone(false, message, []), ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is HttpRequestException or ServerRejectedException or TaskCanceledException) { }
+        return new CommandResult(command.Id, false, message, DateTimeOffset.UtcNow);
+    }
+
+    // ---------- Looking inside ----------
+
+    private async Task<ImageInspection> InspectAsync(string mount, CancellationToken ct)
+    {
+        var apps = new List<ProvisionedApp>();
+        var appsText = await DismAsync(ct, $"/Image:{mount}", "/Get-ProvisionedAppxPackages").ConfigureAwait(false);
+        foreach (var block in Blocks(appsText))
+            if (block.TryGetValue("DisplayName", out var name) && block.TryGetValue("PackageName", out var package))
+                apps.Add(new ProvisionedApp(name, package, block.GetValueOrDefault("Version")));
+
+        var features = new List<WindowsFeatureState>();
+        var featureText = await DismAsync(ct, $"/Image:{mount}", "/Get-Features", "/Format:Table").ConfigureAwait(false);
+        foreach (var line in featureText.Split('\n'))
+        {
+            var parts = line.Split('|', StringSplitOptions.TrimEntries);
+            if (parts.Length == 2 && ImageRules.IsFeatureName(parts[0]) && parts[0] != "Feature Name") features.Add(new WindowsFeatureState(parts[0], parts[1]));
+        }
+        return new ImageInspection(apps.OrderBy(a => a.DisplayName, StringComparer.OrdinalIgnoreCase).ToList(), features.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList());
+    }
+
+    /// <summary>DISM's "Name : value" blocks, separated by blank lines.</summary>
+    public static IEnumerable<Dictionary<string, string>> Blocks(string text)
+    {
+        var block = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.Trim();
+            var colon = line.IndexOf(" : ", StringComparison.Ordinal);
+            if (colon > 0)
+            {
+                block[line[..colon].Trim()] = line[(colon + 3)..].Trim();
+                continue;
+            }
+            if (line.Length == 0 && block.Count > 0)
+            {
+                yield return block;
+                block = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+        if (block.Count > 0) yield return block;
+    }
+
+    // ---------- Registry ----------
+
+    private async Task WriteRegistryAsync(string mount, IReadOnlyList<RegistryValue> values, CancellationToken ct)
+    {
+        var hives = new Dictionary<string, string>
+        {
+            ["SOFTWARE"] = Path.Combine(mount, "Windows", "System32", "config", "SOFTWARE"),
+            ["SYSTEM"] = Path.Combine(mount, "Windows", "System32", "config", "SYSTEM"),
+            ["DEFAULTUSER"] = Path.Combine(mount, "Users", "Default", "NTUSER.DAT"),
+        };
+        foreach (var group in values.GroupBy(v => v.Hive))
+        {
+            var file = hives[group.Key];
+            if (!File.Exists(file)) throw new BuildException($"The image has no {group.Key} registry file ({file}). Is this a Windows image?");
+            var key = $@"HKLM\DH_{group.Key}";
+            await RunCheckedAsync(Reg, ["load", key, file], "reg load", ct).ConfigureAwait(false);
+            try
+            {
+                foreach (var v in group)
+                {
+                    var args = new List<string> { "add", $@"{key}\{v.Path}" };
+                    args.AddRange(v.Name.Length == 0 ? ["/ve"] : ["/v", v.Name]);
+                    args.AddRange(["/t", v.Type == "DWORD" ? "REG_DWORD" : "REG_SZ", "/d", v.Value, "/f"]);
+                    await RunCheckedAsync(Reg, args, $"setting {v.Path}\\{v.Name}", ct).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                // Windows can hold the hive a moment longer; it must be unloaded before the image is saved.
+                for (var i = 0; i < 10; i++)
+                {
+                    if ((await RunAsync(Reg, ["unload", key], CancellationToken.None).ConfigureAwait(false)).Code == 0) break;
+                    GC.Collect();
+                    await Task.Delay(1000, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+        }
+        if (values.Count > 0) await ProgressAsync("Writing settings", 63, $"Wrote {values.Count} registry value(s).", ct).ConfigureAwait(false);
+    }
+
+    // ---------- Running tools ----------
+
+    private async Task<string> DismAsync(CancellationToken ct, params string[] args) =>
+        await RunCheckedAsync(Dism, ["/English", .. args], $"DISM {args.FirstOrDefault(a => a.StartsWith("/", StringComparison.Ordinal) && !a.StartsWith("/Image:", StringComparison.Ordinal))}", ct).ConfigureAwait(false);
+
+    private async Task<string> RunCheckedAsync(string file, IReadOnlyList<string> args, string what, CancellationToken ct)
+    {
+        var (code, output) = await RunAsync(file, args, ct).ConfigureAwait(false);
+        if (code is 0 or 3010) return output;
+        var tail = string.Join('\n', output.Split('\n', StringSplitOptions.RemoveEmptyEntries).TakeLast(6));
+        throw new BuildException($"{what} failed (exit code {code}): {tail}".Trim());
+    }
+
+    private static async Task<(int Code, string Output)> RunAsync(string file, IReadOnlyList<string> args, CancellationToken ct)
+    {
+        var start = new ProcessStartInfo(file)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var a in args) start.ArgumentList.Add(a);
+        using var process = Process.Start(start) ?? throw new BuildException($"{Path.GetFileName(file)} didn't start.");
+        var stdout = process.StandardOutput.ReadToEndAsync(ct);
+        var stderr = process.StandardError.ReadToEndAsync(ct);
+        try { await process.WaitForExitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { try { process.Kill(true); } catch (InvalidOperationException) { } throw; }
+        return (process.ExitCode, (await stdout.ConfigureAwait(false)) + (await stderr.ConfigureAwait(false)));
+    }
+
+    // ---------- Talking to the server ----------
+
+    private async Task DownloadAsync(string path, string file, long size, string sha256, CancellationToken ct)
+    {
+        var got = await _server.DownloadAsync(path, _token, file, size, ct, _p.Token).ConfigureAwait(false);
+        string hash;
+        await using (var s = File.OpenRead(file)) hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(s, ct).ConfigureAwait(false));
+        if (got != size || !string.Equals(hash, sha256, StringComparison.OrdinalIgnoreCase))
+            throw new BuildException($"{Path.GetFileName(file)} from the server didn't match its fingerprint, so it wasn't used.");
+    }
+
+    private async Task ProgressAsync(string step, int percent, string? logLine, CancellationToken ct)
+    {
+        log.LogInformation("Image build: {Step} ({Percent}%) {Log}", step, percent, logLine);
+        try
+        {
+            await _server.PostBuildAsync($"api/agent/imaging/{_p.ImageId}/progress", new ImageProgress(step, percent, logLine ?? step),
+                ProtocolJson.Default.ImageProgress, _token, _p.Token, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or ServerRejectedException or TaskCanceledException && !ct.IsCancellationRequested) { }
+    }
+
+    private Task DoneAsync(ImageBuildDone done, CancellationToken ct) =>
+        _server.PostBuildAsync($"api/agent/imaging/{_p.ImageId}/done", done, ProtocolJson.Default.ImageBuildDone, _token, _p.Token, ct);
+
+    private static void CleanFolder(string path)
+    {
+        if (!Directory.Exists(path)) return;
+        try { Directory.Delete(path, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private sealed class BuildException(string message) : Exception(message);
+}

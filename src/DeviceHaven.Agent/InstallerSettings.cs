@@ -55,12 +55,17 @@ public static class InstallerSettings
     /// </summary>
     public static string? Apply(PendingConfig pending, AgentStore store)
     {
-        if (string.IsNullOrWhiteSpace(pending.ServerUrl)
-            || !Uri.TryCreate(pending.ServerUrl.Trim(), UriKind.Absolute, out var uri)
-            || uri.Scheme != Uri.UriSchemeHttps)
+        // SERVERURL may list more than one address for the same server (home and internet), separated by spaces or semicolons.
+        var urls = (pending.ServerUrl ?? "").Split([' ', ';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(4).ToList();
+        var parsed = new List<Uri>();
+        foreach (var text in urls)
         {
-            return "SERVERURL must be an https:// address, for example https://devicehaven:8443";
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var u) || u.Scheme != Uri.UriSchemeHttps)
+                return "SERVERURL must be an https:// address, for example https://devicehaven:8443";
+            parsed.Add(u);
         }
+        if (parsed.Count == 0) return "SERVERURL must be an https:// address, for example https://devicehaven:8443";
+        var uri = parsed[0];
 
         var fingerprint = Fingerprint.Normalize(pending.Fingerprint ?? "");
         if (fingerprint.Length != 64)
@@ -68,6 +73,7 @@ public static class InstallerSettings
 
         var config = store.LoadConfig();
         config.ServerUrl = uri.GetLeftPart(UriPartial.Authority);
+        config.OtherServerUrls = parsed.Count > 1 ? parsed.Skip(1).Select(u => u.GetLeftPart(UriPartial.Authority)).Distinct().ToList() : null;
         config.Fingerprint = fingerprint;
         if (!string.IsNullOrWhiteSpace(pending.EnrollmentCode))
             config.EnrollmentCode = pending.EnrollmentCode.Trim();

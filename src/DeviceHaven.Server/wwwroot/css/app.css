@@ -257,3 +257,25 @@ dialog.remote label.check { color: #C9D4E3; }
 #pkg-detail .inline-form input[type=file], #pkg-form input[type=file] { height: auto; padding: 8px 0; border: 0; background: none; }
 #pkg-form progress, #pkg-detail progress { width: 100%; height: 8px; margin-top: 12px; accent-color: var(--accent, #2563eb); }
 .fingerprint { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; }
+
+/* Imaging */
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 16px; }
+@media (max-width: 1000px) { .grid3 { grid-template-columns: 1fr; } }
+#image-form h3 { margin: 22px 0 8px; font-size: 15px; }
+#image-form h4 { margin: 14px 0 6px; font-size: 14px; }
+.app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 14px; }
+.app-grid label, .tweak-list label { flex-direction: row; align-items: flex-start; gap: 8px; font-weight: 500; }
+.app-grid label.kept { opacity: .55; }
+.tweak-group { margin-bottom: 10px; }
+.tweak-group h4 { margin: 8px 0 4px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.tweak-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 6px 14px; }
+.tweak-list small { display: block; color: var(--muted); font-weight: 400; }
+details.advanced { margin-top: 18px; border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+details.advanced summary { cursor: pointer; font-weight: 600; }
+.warn-check { color: var(--warn, #b45309); font-weight: 600; }
+progress.bar { display: block; width: 160px; height: 6px; margin-top: 4px; accent-color: #14B8A6; }
+#view-imaging progress { width: 100%; height: 8px; margin-top: 8px; }
+.card-foot { padding: 14px 20px 18px; }
+.card-foot .inline-form { padding: 0; }
+.app-grid label, .tweak-list label { display: flex; flex-direction: row; justify-content: flex-start; align-items: flex-start; text-align: left; gap: 8px; }
+.app-grid input[type=checkbox], .tweak-list input[type=checkbox] { width: 16px; height: 16px; min-height: 0; flex: none; margin: 2px 0 0; padding: 0; }

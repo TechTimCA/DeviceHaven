@@ -17,6 +17,9 @@ public sealed class AgentConfig
     public string? Fingerprint { get; set; }
     public string? EnrollmentCode { get; set; }
 
+    /// <summary>More addresses for the same server (for example home and internet), tried when the first can't be reached.</summary>
+    public List<string>? OtherServerUrls { get; set; }
+
     /// <summary>
     /// Set by the installer (ALLOWSCRIPTS=0). When false, this PC refuses
     /// scripts and remote tools whatever the server asks.
@@ -60,6 +63,9 @@ public sealed class AgentStateData
     public int AgentUpdateAttempts { get; set; }
     public DateTimeOffset? AgentUpdateAt { get; set; }
     public bool AgentUpdating { get; set; }
+
+    /// <summary>An image is being built: don't update the agent underneath it.</summary>
+    public bool ImageBuilding { get; set; }
 
     /// <summary>The agent version that ran last; a change means it was just updated.</summary>
     public string? LastRunVersion { get; set; }

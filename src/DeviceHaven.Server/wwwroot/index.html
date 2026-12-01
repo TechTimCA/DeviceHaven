@@ -77,6 +77,7 @@
       <a href="#apps" data-view="apps">Apps</a>
       <a href="#packages" data-view="packages">Packages</a>
       <a href="#schedules" data-view="schedules">Schedules</a>
+      <a href="#imaging" data-view="imaging">Imaging</a>
       <a href="#scripts" data-view="scripts">Scripts</a>
       <a href="#messages" data-view="messages">Messages &amp; restarts</a>
       <a href="#add" data-view="add">Add devices</a>
@@ -84,8 +85,8 @@
       <a href="#audit" data-view="audit">Security &amp; audit</a>
       <a href="#people" data-view="people" id="nav-people" hidden>People &amp; access</a>
       <div class="nav-soon" aria-label="Coming soon">
-        <span>Policies</span><span>Imaging</span>
-        <small>Coming in later stages</small>
+        <span>Policies</span>
+        <small>Coming in a later stage</small>
       </div>
     </div>
     <div class="side-foot">
@@ -445,6 +446,106 @@
           <span id="appjob-sent" class="ok" hidden></span>
         </div>
       </form>
+    </section>
+
+    <!-- Imaging -->
+    <section id="view-imaging" class="view" hidden>
+      <div class="card">
+        <div class="card-head"><h2>Images</h2><span class="muted small">Windows set up your way, installed from a USB drive with nobody at the PC.</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Image</th><th>Windows</th><th>Status</th><th>Built</th><th></th></tr></thead>
+          <tbody id="images"></tbody>
+        </table></div>
+        <p id="no-images" class="empty" hidden>No images yet. Upload a Windows ISO below, then make an image from it.</p>
+        <div class="card-foot admin-only"><button type="button" class="btn primary" id="img-new">New image</button></div>
+      </div>
+
+      <form class="card pad admin-only" id="image-form" hidden>
+        <div class="card-head flush"><h2 id="if-title">New image</h2><button type="button" class="btn small" id="if-close">Close</button></div>
+        <div class="grid3">
+          <label>Name <input id="if-name" required maxlength="100" placeholder="e.g. Family PCs"></label>
+          <label>Windows ISO <select id="if-source" required></select></label>
+          <label>Edition <select id="if-edition" required></select></label>
+        </div>
+
+        <h3>Apps to leave out</h3>
+        <p class="muted small" id="if-apps-note"></p>
+        <div class="app-grid" id="if-apps"></div>
+
+        <h3>Settings</h3>
+        <div id="if-tweaks"></div>
+
+        <details class="advanced">
+          <summary>More: drivers, Windows features, your own registry values</summary>
+          <h4>Drivers</h4>
+          <div class="targets" id="if-drivers"></div>
+          <p class="muted small" id="if-no-drivers">No driver packs yet. Add them under Driver packs below.</p>
+          <label>Windows features to turn off (one per line, as DISM names them)
+            <textarea id="if-features" rows="3" spellcheck="false" placeholder="Recall&#10;MicrosoftWindowsPowerShellV2Root"></textarea></label>
+          <label>Your own registry values (one per line: hive\path | name | DWORD or SZ | value)
+            <textarea id="if-registry" rows="3" spellcheck="false" placeholder="SOFTWARE\Policies\Contoso | Setting | DWORD | 1&#10;DEFAULTUSER\Software\Contoso | Name | SZ | Value"></textarea>
+            <small>Hives: SOFTWARE and SYSTEM (use ControlSet001, not CurrentControlSet) for the PC, DEFAULTUSER for every new user.</small></label>
+        </details>
+
+        <h3>Setup</h3>
+        <label class="check warn-check"><input type="checkbox" id="if-erase" checked> Erase the PC's first drive and install with no questions</label>
+        <small class="muted" id="if-erase-note">Everything on that drive is deleted as soon as the PC starts from the USB drive. Untick to choose the drive by hand in setup.</small>
+        <div class="grid3">
+          <label>Local admin account <input id="if-admin" required maxlength="20" value="Admin"></label>
+          <label>Its password <input id="if-password" type="password" autocomplete="new-password" minlength="8" maxlength="127"></label>
+          <label>Computer name <input id="if-pcname" maxlength="15" placeholder="Leave empty: Windows picks one"></label>
+          <label>Time zone <select id="if-tz"></select></label>
+          <label>Language <select id="if-locale">
+            <option value="en-US">English (United States)</option><option value="en-CA">English (Canada)</option><option value="en-GB">English (United Kingdom)</option>
+            <option value="fr-CA">Français (Canada)</option><option value="fr-FR">Français (France)</option><option value="es-ES">Español</option><option value="de-DE">Deutsch</option>
+          </select></label>
+          <label>Product key <input id="if-key" maxlength="29" placeholder="Leave empty: uses the PC's own licence" spellcheck="false"></label>
+        </div>
+        <label class="check"><input type="checkbox" id="if-enroll" checked> Install the DeviceHaven agent and enrol each PC</label>
+        <div class="grid3" id="if-enroll-wrap">
+          <label>Put new PCs in this group <select id="if-group"></select>
+            <small>Packages assigned to the group install on their own after setup.</small></label>
+          <label>Enrolment code on the USB drive lasts (days) <input type="number" id="if-days" min="1" max="365" value="30"></label>
+        </div>
+
+        <div class="row-actions">
+          <button type="submit" class="btn primary">Save image</button>
+          <a class="btn" id="if-preview" target="_blank" hidden>See the answer file</a>
+          <button type="button" class="btn danger" id="if-delete" hidden>Delete image</button>
+        </div>
+      </form>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="card-head"><h2>Windows ISOs</h2><span class="muted small" id="iso-space"></span></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>ISO</th><th>Editions</th><th>Size</th><th></th></tr></thead>
+            <tbody id="isos"></tbody>
+          </table></div>
+          <div class="card-foot admin-only">
+            <div class="inline-form">
+              <label>Windows ISO from Microsoft <input type="file" id="iso-file" accept=".iso"></label>
+              <button type="button" class="btn" id="iso-upload">Upload ISO</button>
+            </div>
+            <progress id="iso-progress" max="1" value="0" hidden></progress>
+            <p class="muted small">Get it from microsoft.com/software-download/windows11 ("Download Windows 11 Disk Image").</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Driver packs</h2><span class="muted small">ZIPs of driver folders (.inf files), like PC makers publish</span></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Drivers</th><th>Size</th><th></th></tr></thead>
+            <tbody id="driver-packs"></tbody>
+          </table></div>
+          <div class="card-foot admin-only">
+            <div class="inline-form">
+              <label>Driver ZIP <input type="file" id="drv-file" accept=".zip"></label>
+              <button type="button" class="btn" id="drv-upload">Upload drivers</button>
+            </div>
+            <progress id="drv-progress" max="1" value="0" hidden></progress>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- Scheduled jobs -->

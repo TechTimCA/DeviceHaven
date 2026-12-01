@@ -263,6 +263,65 @@ public sealed class Database
         AddColumnIfMissing(connection, "devices", "reboot_pending", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(connection, "devices", "updates_error", "TEXT");
 
+        // Version 0.9: enrolment codes made for an image put PCs straight into a group.
+        AddColumnIfMissing(connection, "enrollment_codes", "group_id", "INTEGER");
+        using (var imaging = connection.CreateCommand())
+        {
+            // Version 0.9: imaging.
+            imaging.CommandText = """
+                CREATE TABLE IF NOT EXISTS imaging_sources (
+                    id             TEXT PRIMARY KEY,
+                    name           TEXT NOT NULL,
+                    file_name      TEXT NOT NULL,
+                    size           INTEGER NOT NULL,
+                    sha256         TEXT NOT NULL,
+                    install_path   TEXT NOT NULL,
+                    install_size   INTEGER NOT NULL,
+                    install_sha256 TEXT NOT NULL,
+                    editions       TEXT NOT NULL,
+                    added_at       TEXT NOT NULL,
+                    added_by       TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS imaging_drivers (
+                    id        TEXT PRIMARY KEY,
+                    name      TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    size      INTEGER NOT NULL,
+                    sha256    TEXT NOT NULL,
+                    added_at  TEXT NOT NULL,
+                    added_by  TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS os_images (
+                    id                  TEXT PRIMARY KEY,
+                    name                TEXT NOT NULL,
+                    source_id           TEXT NOT NULL,
+                    edition_index       INTEGER NOT NULL,
+                    edition_name        TEXT NOT NULL,
+                    settings            TEXT NOT NULL,
+                    settings_hash       TEXT NOT NULL,
+                    built_settings_hash TEXT,
+                    admin_password      BLOB,
+                    status              TEXT NOT NULL,
+                    step                TEXT,
+                    percent             INTEGER NOT NULL DEFAULT 0,
+                    message             TEXT,
+                    log                 TEXT,
+                    builder_id          TEXT,
+                    command_id          TEXT,
+                    token_hash          TEXT,
+                    build_started_at    TEXT,
+                    built_version       INTEGER NOT NULL DEFAULT 0,
+                    built_at            TEXT,
+                    files               TEXT,
+                    inspection          TEXT,
+                    created_at          TEXT NOT NULL,
+                    created_by          TEXT NOT NULL,
+                    updated_at          TEXT NOT NULL
+                );
+                """;
+            imaging.ExecuteNonQuery();
+        }
+
         // Version 0.8: scheduled jobs (commands that expire if a PC stays offline).
         AddColumnIfMissing(connection, "commands", "expires_at", "TEXT");
         using (var schedules = connection.CreateCommand())

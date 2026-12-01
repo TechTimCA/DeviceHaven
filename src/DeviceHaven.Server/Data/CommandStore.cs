@@ -63,14 +63,18 @@ public sealed partial class Store
         try { CommandQueued?.Invoke(deviceId); } catch (InvalidOperationException) { }
     }
 
-    public Guid CreateCommand(Guid deviceId, string kind, string? payload, string createdBy, SqliteConnection? c = null, SqliteTransaction? tx = null, DateTimeOffset? expiresAt = null)
+    /// <summary>A command whose id the caller chose (so it can be recorded before the PC sees it).</summary>
+    public Guid CreateCommandWithId(Guid id, Guid deviceId, string kind, string? payload, string createdBy) =>
+        CreateCommand(deviceId, kind, payload, createdBy, id: id);
+
+    public Guid CreateCommand(Guid deviceId, string kind, string? payload, string createdBy, SqliteConnection? c = null, SqliteTransaction? tx = null, DateTimeOffset? expiresAt = null, Guid? id = null)
     {
         if (!CommandKinds.All.Contains(kind)) throw new ArgumentException($"Unknown command kind {kind}", nameof(kind));
         var own = c is null;
         c ??= Db.Open();
         try
         {
-            var id = Guid.NewGuid();
+            var commandId = id ?? Guid.NewGuid();
             using var cmd = c.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -78,7 +82,7 @@ public sealed partial class Store
                 VALUES ($id, $d, $k, $p, 'pending', $now, $by, $exp)
                 """;
             cmd.Parameters.AddWithValue("$exp", expiresAt is { } e ? e.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) : DBNull.Value);
-            cmd.Parameters.AddWithValue("$id", id.ToString());
+            cmd.Parameters.AddWithValue("$id", commandId.ToString());
             cmd.Parameters.AddWithValue("$d", deviceId.ToString());
             cmd.Parameters.AddWithValue("$k", kind);
             cmd.Parameters.AddWithValue("$p", (object?)payload ?? DBNull.Value);
@@ -86,7 +90,7 @@ public sealed partial class Store
             cmd.Parameters.AddWithValue("$by", Clip(createdBy, 128));
             cmd.ExecuteNonQuery();
             if (tx is null) RaiseQueued(deviceId);
-            return id;
+            return commandId;
         }
         finally
         {

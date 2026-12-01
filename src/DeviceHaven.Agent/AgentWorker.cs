@@ -125,6 +125,7 @@ public sealed class AgentWorker : BackgroundService
     public async Task<TimeSpan> RunOnceAsync(CancellationToken ct)
     {
         ApplyInstallerSettings();
+        if (OperatingSystem.IsWindows()) ImageCleanup.TryRun(_log);
         var config = _store.LoadConfig();
         if (string.IsNullOrWhiteSpace(config.ServerUrl) || string.IsNullOrWhiteSpace(config.Fingerprint))
             throw new AgentNotConfiguredException("server address or fingerprint missing from agent.json");
@@ -139,8 +140,25 @@ public sealed class AgentWorker : BackgroundService
                 throw new AgentNotConfiguredException("not enrolled and no enrolment code was provided");
 
             var snapshot = _collector.Collect();
-            var enrolled = await client.EnrollAsync(new EnrollRequest(
-                config.EnrollmentCode, snapshot.Hostname, snapshot.OsName, snapshot.OsVersion, AgentInfo.Version), ct).ConfigureAwait(false);
+            var enrolRequest = new EnrollRequest(config.EnrollmentCode, snapshot.Hostname, snapshot.OsName, snapshot.OsVersion, AgentInfo.Version);
+            EnrollResponse? enrolled = null;
+            Exception? unreachable = null;
+            // Try each address the installer was given (a PC imaged at home may be first switched on somewhere else).
+            foreach (var url in CandidateUrls(config, state))
+            {
+                try
+                {
+                    using var enrolClient = url == config.ServerUrl ? null : _clientFactory(new AgentConfig { ServerUrl = url, Fingerprint = config.Fingerprint });
+                    enrolled = await (enrolClient ?? client).EnrollAsync(enrolRequest, ct).ConfigureAwait(false);
+                    if (url != config.ServerUrl) _store.Update(s => s.ActiveServerUrl = url);
+                    break;
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException or IOException)
+                {
+                    unreachable ??= ex;
+                }
+            }
+            if (enrolled is null) throw unreachable ?? new HttpRequestException("No server address could be reached.");
 
             _store.SaveToken(enrolled.DeviceToken);
             state = _store.Update(s =>
@@ -252,6 +270,7 @@ public sealed class AgentWorker : BackgroundService
     /// </summary>
     public static IReadOnlyList<string> CandidateUrls(AgentConfig config, AgentStateData state) =>
         new[] { state.ActiveServerUrl, config.ServerUrl }
+            .Concat(config.OtherServerUrls ?? [])
             .Concat(state.Settings?.ServerUrls ?? [])
             .OfType<string>()
             .Where(u => Uri.TryCreate(u, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)

@@ -418,6 +418,8 @@ public static class AdminEndpoints
             return Results.Ok(new { devices = count });
         });
 
+        ImagingEndpoints.MapImagingAdmin(admin);
+
         // ---------- Wake-on-LAN ----------
 
         admin.MapPost("/devices/{id:guid}/wake", async (Guid id, WakeService wake, HttpContext http) =>

@@ -10,17 +10,17 @@ permissions:
   contents: write   # needed to publish the installers on the Releases page
 
 env:
-  VERSION: 0.8.${{ github.run_number }}
+  VERSION: 0.9.${{ github.run_number }}
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       # The release the upgrade test starts from: what people have installed today.
-      UPGRADE_FROM: v0.7.43
+      UPGRADE_FROM: v0.8.45
 
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +78,7 @@ jobs:
       - name: Build a newer agent (for the self-update test)
         shell: pwsh
         run: |
-          $next = "0.8.$([int]$env:GITHUB_RUN_NUMBER + 10000)"
+          $next = "0.9.$([int]$env:GITHUB_RUN_NUMBER + 10000)"
           "VERSION_NEXT=$next" >> $env:GITHUB_ENV
           dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime win-x64 -p:Version=$next --output out/agent-next
           Remove-Item out/agent-next/*.pdb -ErrorAction SilentlyContinue
@@ -105,7 +105,7 @@ jobs:
           }
 
       - name: Install test (upgrade from the last release, then a fresh install)
-        timeout-minutes: 20
+        timeout-minutes: 40
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -261,6 +261,82 @@ jobs:
           $c = Job $run.jobs[0].commandId 120 'script'
           if ($c.output -notmatch 'Hello from' -or $c.output -notmatch 'nt authority\\system' -or $c.output -notmatch 'ERROR: .*a test error') { throw "Unexpected script output: $($c.output)" }
           "Script ran as SYSTEM: $($c.result)"
+
+          # 3e. Imaging: build a small Windows image on this PC with DISM, through the console, then check it
+          $img = Join-Path $env:RUNNER_TEMP 'dhimg'
+          New-Item -ItemType Directory -Force "$img\tree\Windows\System32\config", "$img\tree\Users\Default", "$img\iso\sources", "$img\iso\efi\boot" | Out-Null
+          # Any saved key makes a real registry hive file, which is all the build needs to write settings into.
+          reg save "HKLM\SYSTEM\Setup" "$img\tree\Windows\System32\config\SYSTEM" /y | Out-Null
+          reg save "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" "$img\tree\Windows\System32\config\SOFTWARE" /y | Out-Null
+          reg save "HKCU\Control Panel\Mouse" "$img\tree\Users\Default\NTUSER.DAT" /y | Out-Null
+          'test' | Set-Content "$img\tree\Windows\System32\test.txt"
+          dism /English /Capture-Image /ImageFile:"$img\iso\sources\install.wim" /CaptureDir:"$img\tree" /Name:"Windows 11 Pro" /Compress:fast | Out-Null
+          if ($LASTEXITCODE) { throw "Couldn't make the test image ($LASTEXITCODE)" }
+          'efi' | Set-Content "$img\iso\efi\boot\bootx64.efi"
+          'setup' | Set-Content "$img\iso\setup.exe"
+          # A UDF ISO, like Microsoft's, made with Windows' own IMAPI2.
+          Add-Type -TypeDefinition @'
+          public static class IsoSaver {
+            public static void Save(object stream, string path) {
+              var s = (System.Runtime.InteropServices.ComTypes.IStream)stream;
+              using var f = System.IO.File.Create(path);
+              var buf = new byte[1 << 20];
+              var count = System.Runtime.InteropServices.Marshal.AllocHGlobal(4);
+              try {
+                while (true) {
+                  s.Read(buf, buf.Length, count);
+                  var n = System.Runtime.InteropServices.Marshal.ReadInt32(count);
+                  if (n == 0) break;
+                  f.Write(buf, 0, n);
+                }
+              } finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(count); }
+            }
+          }
+          '@
+          $fsi = New-Object -ComObject IMAPI2FS.MsftFileSystemImage
+          $fsi.FileSystemsToCreate = 4
+          $fsi.VolumeName = 'CI_WINDOWS'
+          $fsi.Root.AddTree("$img\iso", $false)
+          $iso = "$img\CiWindows.iso"
+          [IsoSaver]::Save($fsi.CreateResultImage().ImageStream, $iso)
+          $src = Invoke-RestMethod -Method Post "https://localhost:8443/api/admin/imaging/sources?fileName=CiWindows.iso" -Headers $script:auth -ContentType 'application/octet-stream' -InFile $iso
+          if ($src.editions[0].name -ne 'Windows 11 Pro') { throw "Editions weren't read from the ISO: $($src | ConvertTo-Json -Depth 4 -Compress)" }
+          $settings = @{
+            removeApps = @(); tweaks = @('taskbar-left', 'no-fast-startup'); disableFeatures = @(); driverIds = @()
+            customRegistry = @(@{ hive = 'SOFTWARE'; path = 'DeviceHaven\CI'; name = 'Built'; type = 'SZ'; value = 'yes' })
+            setup = @{ eraseDisk = $true; adminName = 'Admin'; timeZone = 'Mountain Standard Time'; locale = 'en-US'; enroll = $true; groupId = 1; enrollDays = 7 }
+          }
+          $image = Post 'imaging/images' (@{ name = 'CI image'; sourceId = $src.id; editionIndex = 1; adminPassword = 'CI password 123'; settings = $settings } | ConvertTo-Json -Depth 6)
+          Post "imaging/images/$($image.id)/build" (@{ deviceId = $id } | ConvertTo-Json) | Out-Null
+          $built = WaitFor { $i = (Api 'imaging').images | Where-Object { $_.id -eq $image.id }; if ($i.status -in 'ready', 'failed') { $i } } 900 'image build'
+          if ($built.status -ne 'ready') {
+            $log = Invoke-RestMethod "https://localhost:8443/api/admin/imaging/images/$($image.id)/log" -Headers $script:auth
+            throw "Image build failed: $($built.message)`n$log"
+          }
+          "Image built: $($built.message)"
+          Invoke-WebRequest "https://localhost:8443/api/admin/imaging/images/$($image.id)/usb" -Headers $script:auth -OutFile "$img\usb.zip"
+          Expand-Archive "$img\usb.zip" "$img\usb"
+          foreach ($f in 'setup.exe', 'efi\boot\bootx64.efi', 'sources\install.wim', 'autounattend.xml') { if (-not (Test-Path "$img\usb\$f")) { throw "The USB files are missing $f" } }
+          if ((Get-Content "$img\usb\autounattend.xml" -Raw) -notmatch 'ENROLLCODE="') { throw 'The answer file has no enrolment code' }
+          New-Item -ItemType Directory "$img\check" | Out-Null
+          dism /English /Mount-Image /ImageFile:"$img\usb\sources\install.wim" /Index:1 /MountDir:"$img\check" /ReadOnly | Out-Null
+          try {
+            if (-not (Test-Path "$img\check\Windows\Setup\DeviceHaven\DeviceHaven-Agent.msi")) { throw 'The agent installer is not inside the image' }
+            reg load HKLM\DHCI_SOFT "$img\check\Windows\System32\config\SOFTWARE" | Out-Null
+            $soft = reg query "HKLM\DHCI_SOFT\DeviceHaven\CI" /v Built | Out-String
+            reg unload HKLM\DHCI_SOFT | Out-Null
+            reg load HKLM\DHCI_USER "$img\check\Users\Default\NTUSER.DAT" | Out-Null
+            $user = reg query "HKLM\DHCI_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v TaskbarAl | Out-String
+            reg unload HKLM\DHCI_USER | Out-Null
+            reg load HKLM\DHCI_SYS "$img\check\Windows\System32\config\SYSTEM" | Out-Null
+            $sys = reg query "HKLM\DHCI_SYS\ControlSet001\Control\Session Manager\Power" /v HiberbootEnabled | Out-String
+            reg unload HKLM\DHCI_SYS | Out-Null
+            if ($soft -notmatch 'Built\s+REG_SZ\s+yes') { throw "Custom registry value missing from the image: $soft" }
+            if ($user -notmatch 'TaskbarAl\s+REG_DWORD\s+0x0') { throw "Taskbar setting missing from the image: $user" }
+            if ($sys -notmatch 'HiberbootEnabled\s+REG_DWORD\s+0x0') { throw "Fast Startup setting missing from the image: $sys" }
+          } finally { dism /English /Unmount-Image /MountDir:"$img\check" /Discard | Out-Null }
+          "Image checked: agent inside; settings in the machine, system and new-user registry"
+          Remove-Item $img -Recurse -Force -ErrorAction SilentlyContinue
 
           Start-Sleep -Seconds 20   # let the agent go idle after the jobs above
           # 3d. Your own package: upload an MSI, install it on this PC, then remove it

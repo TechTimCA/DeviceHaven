@@ -55,6 +55,7 @@ builder.Services.AddSingleton<AlertMonitor>();
 builder.Services.AddSingleton<LiveHub>();
 builder.Services.AddSingleton<AccessGate>();
 builder.Services.AddSingleton<WakeService>();
+builder.Services.AddSingleton(new DeviceHaven.Server.Imaging.ImagingFiles(Path.Combine(dataDirectory, "imaging")));
 builder.Services.AddSingleton<Scheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Scheduler>());
 builder.Services.AddSingleton(new PackageFiles(Path.Combine(dataDirectory, "packages"), Math.Clamp(options.PackageMaxMB, 1, 8192) * 1024L * 1024L));

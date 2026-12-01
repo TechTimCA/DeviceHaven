@@ -50,13 +50,14 @@ public sealed partial class Store
     /// Creates a code. <paramref name="maxUses"/> above 1 makes a deployment
     /// code, for installing on many PCs with one silent install command.
     /// </summary>
-    public (string Code, DateTimeOffset ExpiresAt) CreateEnrollmentCode(TimeSpan validFor, string? note, int maxUses = 1)
+    public (string Code, DateTimeOffset ExpiresAt) CreateEnrollmentCode(TimeSpan validFor, string? note, int maxUses = 1, long? groupId = null)
     {
         var code = Secrets.NewEnrollmentCode();
         var expires = _time.GetUtcNow().Add(validFor);
         using var c = _db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "INSERT INTO enrollment_codes (code_hash, created_at, expires_at, note, max_uses) VALUES ($h, $c, $e, $n, $m)";
+        cmd.CommandText = "INSERT INTO enrollment_codes (code_hash, created_at, expires_at, note, max_uses, group_id) VALUES ($h, $c, $e, $n, $m, $g)";
+        cmd.Parameters.AddWithValue("$g", (object?)groupId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$m", Math.Clamp(maxUses, 1, 1000));
         cmd.Parameters.AddWithValue("$h", Secrets.Hash(Secrets.NormalizeEnrollmentCode(code)));
         cmd.Parameters.AddWithValue("$c", Now);
@@ -70,18 +71,27 @@ public sealed partial class Store
     /// Uses one go of a code in a single statement, so PCs racing with the same
     /// code can't exceed its limit. Returns false for unknown, used-up or expired codes.
     /// </summary>
-    public bool TryConsumeEnrollmentCode(string code, string usedBy, SqliteConnection c, SqliteTransaction tx)
+    public bool TryConsumeEnrollmentCode(string code, string usedBy, SqliteConnection c, SqliteTransaction tx) =>
+        TryConsumeEnrollmentCode(code, usedBy, c, tx, out _);
+
+    /// <summary>As above, also giving the group PCs enrolled with this code join (codes made for an image carry one).</summary>
+    public bool TryConsumeEnrollmentCode(string code, string usedBy, SqliteConnection c, SqliteTransaction tx, out long? groupId)
     {
+        groupId = null;
         using var cmd = c.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
             UPDATE enrollment_codes SET uses = uses + 1, used_at = $now, used_by = $by
             WHERE code_hash = $h AND uses < max_uses AND expires_at > $now
+            RETURNING group_id
             """;
         cmd.Parameters.AddWithValue("$h", Secrets.Hash(Secrets.NormalizeEnrollmentCode(code)));
         cmd.Parameters.AddWithValue("$now", Now);
         cmd.Parameters.AddWithValue("$by", usedBy);
-        return cmd.ExecuteNonQuery() == 1;
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return false;
+        groupId = r.IsDBNull(0) ? null : r.GetInt64(0);
+        return true;
     }
 
     // ---------- Devices ----------
@@ -91,16 +101,18 @@ public sealed partial class Store
         using var c = _db.Open();
         using var tx = c.BeginTransaction();
         var id = Guid.NewGuid();
-        if (!TryConsumeEnrollmentCode(request.EnrollmentCode, id.ToString(), c, tx))
+        if (!TryConsumeEnrollmentCode(request.EnrollmentCode, id.ToString(), c, tx, out var groupId))
             return null;
 
         var (token, hash) = Secrets.NewDeviceToken(id);
         using var cmd = c.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO devices (id, hostname, os_name, os_version, agent_version, token_hash, enrolled_at, last_seen, last_ip)
-            VALUES ($id, $host, $os, $ver, $agent, $hash, $now, $now, $ip)
+            INSERT INTO devices (id, hostname, os_name, os_version, agent_version, token_hash, enrolled_at, last_seen, last_ip, group_id)
+            VALUES ($id, $host, $os, $ver, $agent, $hash, $now, $now, $ip,
+                    (SELECT id FROM device_groups WHERE id = $group))
             """;
+        cmd.Parameters.AddWithValue("$group", (object?)groupId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$id", id.ToString());
         cmd.Parameters.AddWithValue("$host", Clip(request.Hostname, 64));
         cmd.Parameters.AddWithValue("$os", Clip(request.OsName, 128));

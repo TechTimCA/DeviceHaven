@@ -51,6 +51,7 @@ public sealed class SelfUpdater(AgentStore store, IAgentInstaller? installer, IL
                 return false;
             if (state.AgentUpdating && state.AgentUpdateAt is { } started && DateTimeOffset.UtcNow - started < TimeSpan.FromMinutes(30))
                 return false;   // an install is already running
+            if (state.ImageBuilding) return false;   // wait for the image build to finish
 
             var folder = Path.Combine(store.DataDirectory, "updates");
             Directory.CreateDirectory(folder);
