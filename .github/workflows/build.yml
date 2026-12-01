@@ -226,7 +226,16 @@ jobs:
           WaitFor { Invoke-RestMethod https://localhost:8443/api/health } 90 'server after adding the newer agent' | Out-Null
           $u = Api 'agent-updates'
           if ($u.available.version -ne $env:VERSION_NEXT -or $u.outdated -lt 1) { throw "Server isn't offering the newer agent: $($u | ConvertTo-Json -Compress)" }
-          $selfUpdated = WaitFor { $d = @(Api 'devices') | Where-Object { $_.id -eq $id }; if ($d.agentVersion -eq $env:VERSION_NEXT) { $d } } 300 'agent updating itself'
+          try { $selfUpdated = WaitFor { $d = @(Api 'devices') | Where-Object { $_.id -eq $id }; if ($d.agentVersion -eq $env:VERSION_NEXT) { $d } } 300 'agent updating itself' }
+          catch {
+            "--- Diagnostics ---"
+            Get-ChildItem "$env:ProgramData\DeviceHaven\Agent\updates" -ErrorAction SilentlyContinue | Format-Table Name, Length, LastWriteTime | Out-String
+            Get-ChildItem "$env:ProgramData\DeviceHaven\Agent\updates\*.log" -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Encoding Unicode | Select-String 'Return value 3|error|Error 1' | Select-Object -First 20 }
+            Get-Content "$env:ProgramData\DeviceHaven\Agent\state.json" -ErrorAction SilentlyContinue | Select-String 'agentUpdate|lastRunVersion|activeServerUrl'
+            Get-WinEvent -LogName Application -MaxEvents 300 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -like '*DeviceHaven*' -or $_.ProviderName -eq 'MsiInstaller' } | Select-Object -First 25 | Format-List TimeCreated, ProviderName, Message | Out-String -Width 300
+            (Api 'devices' | Where-Object { $_.id -eq $id }) | ConvertTo-Json -Compress
+            throw
+          }
           if ((Get-Service DeviceHavenAgent).Status -ne 'Running') { throw 'Agent service not running after self-update' }
           "Agent updated itself from {0} to {1}" -f $env:VERSION, $selfUpdated.agentVersion
 

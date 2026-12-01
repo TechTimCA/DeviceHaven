@@ -106,7 +106,10 @@ if (!builder.Environment.IsEnvironment("Testing"))
     });
 }
 
+builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(15));
 var app = builder.Build();
+// Close live connections first, so stopping the service doesn't wait on them.
+app.Lifetime.ApplicationStopping.Register(() => app.Services.GetRequiredService<LiveHub>().DisconnectAll());
 
 app.Services.GetRequiredService<Database>().Migrate();
 

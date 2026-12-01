@@ -227,8 +227,17 @@ public sealed class AgentWorker : BackgroundService
             var fingerprint = config.Fingerprint;
             LastSelfUpdate = Task.Run(async () =>
             {
-                using var updateClient = _clientFactory(new AgentConfig { ServerUrl = url, Fingerprint = fingerprint });
-                return await _selfUpdater.TryUpdateAsync(offer, updateClient, token, ct).ConfigureAwait(false);
+                try
+                {
+                    using var updateClient = _clientFactory(new AgentConfig { ServerUrl = url, Fingerprint = fingerprint });
+                    return await _selfUpdater.TryUpdateAsync(offer, updateClient, token, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _log.LogError(ex, "Agent self-update to {Version} failed", offer.Version);
+                    _store.Update(s => s.AgentUpdating = false);
+                    return false;
+                }
             }, ct);
         }
 
