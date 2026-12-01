@@ -121,7 +121,7 @@ jobs:
           "Old release: enrolled {0} with agent {1}" -f $first.hostname, $first.agentVersion
           # Save the settings once, as anyone who used the Settings page has (this stores liveConnection = false).
           $oldSettings = Api 'settings/agent'
-          Invoke-RestMethod -Method Put https://localhost:8443/api/admin/settings/agent -ContentType 'application/json' -Body ($oldSettings | ConvertTo-Json) | Out-Null
+          Invoke-RestMethod -Method Put https://localhost:8443/api/admin/settings/agent -Headers $script:auth -ContentType 'application/json' -Body ($oldSettings | ConvertTo-Json) | Out-Null
 
           # 2. Upgrade both silently, with no properties
           Install "/i `"$msi\DeviceHaven-Server.msi`" /qn /l*v `"$logs\server-upgrade.log`""
@@ -297,7 +297,8 @@ jobs:
           BODY='{"username":"tim","password":"Correct-Horse-Battery-9","setupCode":"WRONG-CODE-0000-0000"}'
           [ "$(code -X POST "https://$IP:8443/api/auth/setup" -H 'X-DeviceHaven: 1' -H 'Content-Type: application/json' -d "$BODY")" = 403 ] || { echo "Wrong setup code accepted"; exit 1; }
           BODY=$(printf '{"username":"tim","password":"Correct-Horse-Battery-9","setupCode":"%s"}' "$SETUP")
-          [ "$(code -X POST "https://$IP:8443/api/auth/setup" -H 'X-DeviceHaven: 1' -H 'Content-Type: application/json' -d "$BODY")" = 200 ] || { echo "Setup with the right code failed"; exit 1; }
+          RESULT=$(curl -sk --noproxy '*' -w ' %{http_code}' -X POST "https://$IP:8443/api/auth/setup" -H 'X-DeviceHaven: 1' -H 'Content-Type: application/json' -d "$BODY")
+          echo "$RESULT" | grep -q ' 200$' || { echo "Setup with the right code failed: $RESULT"; exit 1; }
           echo "First admin created from $IP with the setup code"
           FP=$(sudo devicehaven-server fingerprint)
           echo "$FP" | grep -Eq '^([0-9A-F]{2}:){31}[0-9A-F]{2}$' || { echo "Bad fingerprint: $FP"; exit 1; }
