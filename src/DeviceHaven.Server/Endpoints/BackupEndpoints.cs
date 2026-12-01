@@ -89,19 +89,30 @@ public static partial class BackupEndpoints
 
             store.Audit(AdminEndpoints.Actor, "backup.restore_started", manifest.Machine,
                 $"Backup from {manifest.CreatedAt:u} (version {manifest.ServerVersion}, {manifest.Devices} PCs); the server restarts to finish");
-            if (!env.IsEnvironment("Testing"))
-            {
-                // Exit as a failure so Windows (service recovery) and systemd (Restart=always) start it again; the restore is applied first thing.
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(2));
-                    lifetime.StopApplication();
-                    await Task.Delay(TimeSpan.FromSeconds(10));
-                    Environment.Exit(3);
-                });
-                lifetime.ApplicationStopped.Register(() => Environment.Exit(3));
-            }
+            if (!env.IsEnvironment("Testing")) Restart(lifetime);
             return Results.Ok(manifest);
+        });
+    }
+
+    /// <summary>
+    /// Restarts the server so the restore is applied before anything opens the files. Windows: a
+    /// separate cmd stops and starts the service (a service that stops itself isn't restarted).
+    /// Linux: systemd starts it again (Restart=always).
+    /// </summary>
+    private static void Restart(IHostApplicationLifetime lifetime)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(cmd,
+                "/c ping -n 4 127.0.0.1 >nul & net stop DeviceHavenServer & net start DeviceHavenServer")
+            { UseShellExecute = false, CreateNoWindow = true })?.Dispose();
+            return;
+        }
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            lifetime.StopApplication();
         });
     }
 

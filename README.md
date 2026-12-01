@@ -8,7 +8,7 @@ DeviceHaven is free, self-hosted endpoint management for Windows. Install it lik
 any other program, and manage your PCs from a clean web dashboard. Everything stays
 on your own network: there is no cloud service, no account and no tracking.
 
-> **Status: preview (v0.9).** Working and tested on real Windows installs every build, but still young: try it on a few PCs first.
+> **Status: preview (v0.10).** Working and tested on real Windows installs every build, but still young: try it on a few PCs first.
 
 ## What works today
 
@@ -26,7 +26,12 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Your own packages**: upload any MSI or EXE with its silent switches, send it to chosen PCs, or have it install on every PC in a group (new versions too).
 - **Scripts and remote tools**: run PowerShell on one PC or many and see the output; view and stop processes, start and stop services, and read the event log.
 - **Live connection**: jobs reach a PC within seconds instead of at its next check-in.
-- **Remote screen**: see and control a PC from the console, or just watch. Pick which screen to see, chat both ways, copy text between your clipboard and the PC's, and send files to the PC's Downloads folder. The person there is asked to allow it unless the PC's group is set for unattended access.
+- **Remote screen**: see and control a PC from the console, or just watch. It also works at the sign-in and lock screen and on admin (UAC) prompts, with a Ctrl+Alt+Del button. Pick which screen to see, chat both ways, copy text between your clipboard and the PC's, and send files to the PC's Downloads folder. The person there is asked to allow it unless the PC's group is set for unattended access.
+- **Group policies**: keep settings on every PC in a group (Defender, firewall, UAC, SMBv1, AutoRun, screen lock, LSA protection, Remote Desktop, privacy and taskbar settings, or your own registry values). The agent writes them straight into the registry, puts them back if someone changes them, and puts the PC's own values back if you take one out. No scripts.
+- **Security score**: every PC scored out of 100 (BitLocker, virus protection, firewall, waiting security updates, Secure Boot, TPM, UAC, SMBv1, local admins and more), with what to fix first.
+- **BitLocker recovery keys**: saved on your server (encrypted) automatically, and found by the key ID a locked PC shows.
+- **Local admin passwords**: a unique random password on one admin account per PC, changed on a schedule and again after someone views it (like Microsoft LAPS).
+- **Backup and restore**: an encrypted backup of the whole server (download it, or daily to a folder), restored from the console or the command line on any machine, with the same certificate so agents keep trusting it.
 - **Scheduled jobs**: run scripts, install or remove packages, restart PCs, check for updates or wake PCs up, once, daily, on chosen days or monthly, in the server's time zone. PCs that were off catch up within the time you set, or skip it.
 - **Wake-on-LAN**: wake a PC from the console. The server sends the wake-up on its own network; at other places, another PC that's on there passes it on.
 - **Agent self-update**: PCs update their agent from your server, automatically or when you click **Update agent**.
@@ -93,8 +98,8 @@ DeviceHaven 1.0 is planned for **December 2027**, with one stage per quarter. Se
 
 | When | Release | What you get |
 |---|---|---|
-| Now | 0.9 previews | ✅ Everything above, including imaging with USB and network installs |
-| Next | 0.10 | Remote screen at the sign-in screen and admin prompts (Ctrl+Alt+Del, UAC), server backup and restore, BitLocker keys, admin passwords |
+| Now | 0.10 previews | ✅ Everything above, including group policies, the security score, BitLocker keys, admin passwords, backups and remote screen at the sign-in screen |
+| Next | 0.11 | macOS and Linux agent previews, signed installers |
 | Q1 2027 | Public beta | Signed MSIs |
 | Q2 2027 | 0.8 | Server backup and restore, BitLocker keys and admin passwords |
 | Q3 2027 | 0.9 | Policies and a security score, security hardening |

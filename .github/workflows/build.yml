@@ -10,7 +10,7 @@ permissions:
   contents: write   # needed to publish the installers on the Releases page
 
 env:
-  VERSION: 0.9.${{ github.run_number }}
+  VERSION: 0.10.${{ github.run_number }}
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 60
     env:
       # The release the upgrade test starts from: what people have installed today.
-      UPGRADE_FROM: v0.8.45
+      UPGRADE_FROM: v0.9.49
 
     steps:
       - uses: actions/checkout@v4
@@ -86,7 +86,7 @@ jobs:
       - name: Build a newer agent (for the self-update test)
         shell: pwsh
         run: |
-          $next = "0.9.$([int]$env:GITHUB_RUN_NUMBER + 10000)"
+          $next = "0.10.$([int]$env:GITHUB_RUN_NUMBER + 10000)"
           "VERSION_NEXT=$next" >> $env:GITHUB_ENV
           dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime win-x64 -p:Version=$next --output out/agent-next
           Remove-Item out/agent-next/*.pdb -ErrorAction SilentlyContinue
@@ -390,6 +390,72 @@ jobs:
           if ([Text.Encoding]::ASCII.GetString($packet, 4, $packet.Length - 4).Trim() -ne 'efi') { throw 'TFTP sent the wrong boot manager' }
           Invoke-RestMethod -Method Put https://localhost:8443/api/admin/imaging/network -Headers $script:auth -ContentType 'application/json' -Body '{"enabled":false}' | Out-Null
           "Network boot checked: Windows PE starts the installer; TFTP on port 69 serves the boot manager"
+
+          # 3f. Security: group settings kept on the PC, a managed admin password, the score
+          $everyone = @(Api 'groups') | Where-Object isDefault
+          $autorunBefore = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' -ErrorAction SilentlyContinue).NoDriveTypeAutoRun
+          function SetPolicy($settings, $registry) {
+            $p = $everyone.policy
+            $p | Add-Member -Force adminPassword @{ enabled = $true; account = 'DHCIAdmin'; length = 20; rotateDays = 30; afterRevealHours = 8 }
+            $p | Add-Member -Force settings @($settings)
+            $p | Add-Member -Force registry @($registry)
+            Invoke-RestMethod -Method Put "https://localhost:8443/api/admin/groups/$($everyone.id)" -Headers $script:auth -ContentType 'application/json' -Body (@{ name = $everyone.name; policy = $p } | ConvertTo-Json -Depth 6) | Out-Null
+          }
+          SetPolicy @('autorun-off', 'smb1-off') @(@{ hive = 'SOFTWARE'; path = 'DeviceHavenCI'; name = 'Policy'; type = 'DWORD'; value = '7' }, @{ hive = 'DEFAULTUSER'; path = 'Software\DeviceHavenCI'; name = 'User'; type = 'SZ'; value = 'hello' })
+          WaitFor { (Get-ItemProperty 'HKLM:\SOFTWARE\DeviceHavenCI' -ErrorAction Stop).Policy -eq 7 } 240 'group settings on the PC' | Out-Null
+          if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer').NoDriveTypeAutoRun -ne 255) { throw 'AutoRun setting not applied' }
+          if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters').SMB1 -ne 0) { throw 'SMBv1 setting not applied' }
+          reg load HKU\DHCI_DEFAULT C:\Users\Default\NTUSER.DAT | Out-Null
+          $newUser = (Get-ItemProperty 'Registry::HKEY_USERS\DHCI_DEFAULT\Software\DeviceHavenCI' -ErrorAction SilentlyContinue).User
+          [gc]::Collect(); reg unload HKU\DHCI_DEFAULT | Out-Null
+          if ($newUser -ne 'hello') { throw "New-user setting not in the default profile: '$newUser'" }
+          $sec = WaitFor { $s = Api "devices/$id/security"; if ($s.policy.state -eq 'applied') { $s } } 180 'settings reported back'
+          "Group settings applied (machine, system and new-user); reported: $($sec.policy.result.applied) applied"
+
+          Add-Type -AssemblyName System.DirectoryServices.AccountManagement
+          $machine = New-Object System.DirectoryServices.AccountManagement.PrincipalContext('Machine')
+          WaitFor { (Api "devices/$id/security").adminPassword.history | Where-Object state -eq 'current' } 240 'managed admin password' | Out-Null
+          $pw1 = Post "devices/$id/admin-password/reveal" ''
+          if (-not $machine.ValidateCredentials('DHCIAdmin', $pw1.password)) { throw 'The saved admin password does not work on the PC' }
+          if (-not (Get-LocalGroupMember -SID S-1-5-32-544 | Where-Object Name -like '*\DHCIAdmin')) { throw 'The managed account is not an administrator' }
+          Post "devices/$id/admin-password/rotate" '' | Out-Null
+          WaitFor { $c = @((Api "devices/$id/security").adminPassword.history | Where-Object state -eq 'current'); if ($c.Count -and $c[0].appliedAt -ne $null -and (Post "devices/$id/admin-password/reveal" '').password -ne $pw1.password) { $true } } 240 'a new admin password' | Out-Null
+          $pw2 = Post "devices/$id/admin-password/reveal" ''
+          if (-not $machine.ValidateCredentials('DHCIAdmin', $pw2.password) -or $machine.ValidateCredentials('DHCIAdmin', $pw1.password)) { throw 'Password change did not take effect' }
+          "Managed admin password: account made, password works, and changing it works"
+
+          $sec = Api "devices/$id/security"
+          if ($null -eq $sec.score) { throw 'No security score' }
+          foreach ($check in 'firewall', 'uac', 'smb1', 'guest', 'admin-password') {
+            if ($null -eq ($sec.checks | Where-Object id -eq $check).passed) { throw "The PC didn't report the '$check' check" }
+          }
+          "Security score {0}: {1}" -f $sec.score, (($sec.checks | Where-Object { $_.passed -ne $null } | ForEach-Object { "$($_.id)=$($_.passed)" }) -join ', ')
+
+          # Taking settings out puts the PC's own values back
+          SetPolicy @() @()
+          WaitFor { -not (Get-ItemProperty 'HKLM:\SOFTWARE\DeviceHavenCI' -Name Policy -ErrorAction SilentlyContinue) } 240 'setting taken back off the PC' | Out-Null
+          if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' -ErrorAction SilentlyContinue).NoDriveTypeAutoRun -ne $autorunBefore) { throw 'AutoRun setting not put back' }
+          "Removed settings put back as they were"
+
+          # 3g. Backup and restore: the server comes back on its own with the same certificate and readable secrets
+          $env:DEVICEHAVEN_BACKUP_PASSWORD = 'ci backup password 1'
+          & "$env:ProgramFiles\DeviceHaven\Server\DeviceHaven.Server.exe" backup --file "$env:RUNNER_TEMP\cli.dhbackup"
+          if ($LASTEXITCODE -or -not (Test-Path "$env:RUNNER_TEMP\cli.dhbackup")) { throw 'Command-line backup failed' }
+          $bk = Join-Path $env:RUNNER_TEMP 'console.dhbackup'
+          Invoke-WebRequest -Method Post https://localhost:8443/api/admin/backup -Headers $script:auth -ContentType 'application/json' -Body '{"password":"ci backup password 1","includePackages":true}' -OutFile $bk
+          $fp = (Api 'server').fingerprint
+          $restore = Invoke-RestMethod -Method Post https://localhost:8443/api/admin/backup/restore -Headers ($script:auth + @{ 'X-Backup-Password' = 'ci backup password 1' }) -ContentType 'application/octet-stream' -InFile $bk
+          "Restoring a backup of {0} PC(s); the server restarts itself" -f $restore.devices
+          Start-Sleep 20
+          WaitFor { if ((Invoke-RestMethod https://localhost:8443/api/health).status -eq 'ok' -and (Get-ChildItem "$env:ProgramData\DeviceHaven\Server" -Directory -Filter 'before-restore-*')) { $true } } 240 'server back after the restore' | Out-Null
+          if ((Api 'server').fingerprint -ne $fp) { throw 'The certificate changed in the restore' }
+          $pw3 = Post "devices/$id/admin-password/reveal" ''
+          if (-not $pw3.password) { throw 'The restored server could not read its saved admin password' }
+          if (-not ((Api 'audit?take=50') | Where-Object action -eq 'backup.restored')) { throw 'Restore not in the audit log' }
+          # A restored server gives every managed PC a new password, in case the backup's was out of date.
+          WaitFor { $p = Post "devices/$id/admin-password/reveal" ''; if ($p.password -ne $pw2.password -and $machine.ValidateCredentials('DHCIAdmin', $p.password)) { $true } } 300 'a new admin password after the restore' | Out-Null
+          "Backup restored: same certificate, secrets still readable (DPAPI keys moved through the backup), admin passwords renewed"
+          Invoke-RestMethod -Method Put "https://localhost:8443/api/admin/groups/$($everyone.id)" -Headers $script:auth -ContentType 'application/json' -Body (@{ name = $everyone.name; policy = $everyone.policy } | ConvertTo-Json -Depth 6) | Out-Null
           Remove-Item $img -Recurse -Force -ErrorAction SilentlyContinue
 
           Start-Sleep -Seconds 20   # let the agent go idle after the jobs above
@@ -571,6 +637,18 @@ jobs:
           curl -sk --noproxy '*' https://localhost:8443/api/auth/status | grep -q '"setupRequired":false' || { echo "Admin lost on reinstall"; exit 1; }
           [ "$(sudo devicehaven-server fingerprint)" = "$FP" ] || { echo "Certificate changed on reinstall"; exit 1; }
           echo "Reinstall kept the admin and the certificate"
+
+          # Backup and restore from the command line
+          echo 'ci backup password 1' | sudo devicehaven-server backup --file /tmp/ci.dhbackup
+          sudo test -s /tmp/ci.dhbackup || { echo "No backup file"; exit 1; }
+          if echo 'not the password at all' | sudo devicehaven-server restore --file /tmp/ci.dhbackup; then echo "Wrong password accepted"; exit 1; fi
+          echo 'ci backup password 1' | sudo devicehaven-server restore --file /tmp/ci.dhbackup
+          sudo systemctl restart devicehaven-server
+          wait_up
+          [ "$(sudo devicehaven-server fingerprint)" = "$FP" ] || { echo "Certificate changed in the restore"; exit 1; }
+          sudo sh -c 'ls -d /var/lib/devicehaven/before-restore-*' >/dev/null || { echo "Restore not applied"; exit 1; }
+          curl -sk --noproxy '*' https://localhost:8443/api/auth/status | grep -q '"setupRequired":false' || { echo "Admin lost in the restore"; exit 1; }
+          echo "Backup and restore from the command line: same certificate, admin kept"
 
           # Remove keeps data; purge removes it
           sudo apt-get remove -y devicehaven-server

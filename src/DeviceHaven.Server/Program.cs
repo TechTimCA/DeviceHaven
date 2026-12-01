@@ -132,7 +132,11 @@ app.Lifetime.ApplicationStopping.Register(() => app.Services.GetRequiredService<
 
 app.Services.GetRequiredService<Database>().Migrate();
 if (restoredFrom is not null)
-    app.Services.GetRequiredService<Store>().Audit("server", "backup.restored", null, $"The files that were replaced are kept in {restoredFrom}");
+{
+    var restoredStore = app.Services.GetRequiredService<Store>();
+    restoredStore.Audit("server", "backup.restored", null, $"The files that were replaced are kept in {restoredFrom}");
+    restoredStore.RotateAllAdminPasswordsSoon();
+}
 
 if (args.Length > 0 && ServerCli.IsCommand(args[0]))
     return ServerCli.Run(args, app.Services);

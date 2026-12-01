@@ -217,6 +217,13 @@ public sealed partial class Store
         Execute("UPDATE devices SET admin_rotate_due = $t WHERE id = $d AND (admin_rotate_due IS NULL OR admin_rotate_due > $t)",
             ("$t", at.ToString("O", CultureInfo.InvariantCulture)), ("$d", deviceId.ToString()));
 
+    /// <summary>
+    /// After a restore the saved passwords may be older than the ones on the PCs, so every managed PC gets a new one.
+    /// (BitLocker keys fix themselves: the PCs see the server's copy differs and send theirs again.)
+    /// </summary>
+    public int RotateAllAdminPasswordsSoon() =>
+        Execute("UPDATE devices SET admin_rotate_due = $now WHERE revoked = 0", ("$now", Now));
+
     /// <summary>PCs whose group manages admin passwords and that need a new one now.</summary>
     public IReadOnlyList<(Guid DeviceId, AdminPasswordPolicy Policy)> AdminRotationsDue()
     {
