@@ -117,9 +117,22 @@ jobs:
           gh release download $env:UPGRADE_FROM --repo $env:GITHUB_REPOSITORY --pattern '*.msi' --dir out/old
           $old = (Resolve-Path out/old).Path
 
+          # The agent may be updating itself (server upgrades carry a newer agent), so wait for
+          # Windows Installer to be free, and try again if another install got in first (1618).
           function Install([string]$msiArgs) {
-            $p = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
-            if ($p.ExitCode -notin 0, 3010) { throw "msiexec $msiArgs failed with exit code $($p.ExitCode)" }
+            for ($try = 1; $try -le 4; $try++) {
+              $deadline = (Get-Date).AddMinutes(5)
+              while ((Get-Date) -lt $deadline) {
+                try { $m = [System.Threading.Mutex]::OpenExisting('Global\_MSIExecute'); $m.Dispose(); Start-Sleep -Seconds 3 } catch { break }
+              }
+              $p = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru
+              if ($p.ExitCode -in 0, 3010) { return }
+              if ($p.ExitCode -ne 1618) { break }
+              "Windows Installer was busy (1618); trying again"
+              Start-Sleep -Seconds 10
+            }
+            Write-Host "msiexec $msiArgs failed with exit code $($p.ExitCode)"
+            throw "msiexec failed with exit code $($p.ExitCode)"
           }
           $script:auth = @{}
           function Api([string]$path) { Invoke-RestMethod "https://localhost:8443/api/admin/$path" -Headers $script:auth }
