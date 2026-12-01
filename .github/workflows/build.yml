@@ -122,10 +122,18 @@ jobs:
           function Api([string]$path) { Invoke-RestMethod "https://localhost:8443/api/admin/$path" -Headers $script:auth }
           function Post([string]$path, [string]$body) { Invoke-RestMethod -Method Post "https://localhost:8443/api/admin/$path" -Headers $script:auth -ContentType 'application/json' -Body $body }
           # Uninstall whichever agent is installed (it may have updated itself since).
+          # A self-update may still be finishing: the new agent checks in before msiexec has registered it.
           function UninstallAgent([string]$log) {
-            $p = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
-              ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
-              Where-Object { $_.DisplayName -eq 'DeviceHaven Agent' } | Select-Object -First 1
+            $deadline = (Get-Date).AddMinutes(3)
+            do {
+              $busy = $false
+              try { $m = [System.Threading.Mutex]::OpenExisting('Global\_MSIExecute'); $m.Dispose(); $busy = $true } catch { }
+              $p = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
+                ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue } |
+                Where-Object { $_.DisplayName -eq 'DeviceHaven Agent' } | Select-Object -First 1
+              if ($p -and -not $busy) { break }
+              Start-Sleep -Seconds 3
+            } while ((Get-Date) -lt $deadline)
             if (-not $p) {
               Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue | ForEach-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DisplayName } | Where-Object { $_ -like '*Device*' }
               throw 'DeviceHaven Agent is not installed'
