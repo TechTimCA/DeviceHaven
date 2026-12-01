@@ -121,7 +121,8 @@ public static class AdminPasswords
 /// <summary>One line of a PC's security score.</summary>
 public sealed record SecurityCheck(string Id, string Title, bool? Passed, int Weight, string Fix);
 
-public sealed record SecurityScore(int Score, IReadOnlyList<SecurityCheck> Checks);
+/// <summary>Score is null when the PC hasn't reported enough to judge (an older agent, or no inventory yet).</summary>
+public sealed record SecurityScore(int? Score, IReadOnlyList<SecurityCheck> Checks);
 
 /// <summary>
 /// Scores a PC out of 100 from what it reported. Checks the PC couldn't answer
@@ -174,7 +175,7 @@ public static class SecurityRules
         };
         var counted = checks.Where(c => c.Passed is not null).ToList();
         var possible = counted.Sum(c => c.Weight);
-        var score = possible == 0 ? 0 : (int)Math.Round(100.0 * counted.Where(c => c.Passed == true).Sum(c => c.Weight) / possible);
+        int? score = inv is null || possible < 40 ? null : (int)Math.Round(100.0 * counted.Where(c => c.Passed == true).Sum(c => c.Weight) / possible);
         return new SecurityScore(score, checks);
     }
 }

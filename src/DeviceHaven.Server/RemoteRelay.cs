@@ -176,6 +176,9 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
             case "clipget":
                 store.Audit(session.Admin, "remote.clipboard_read", session.Hostname);
                 break;
+            case "cad":
+                store.Audit(session.Admin, "remote.ctrl_alt_del", session.Hostname);
+                break;
         }
     }
 

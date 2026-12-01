@@ -233,8 +233,8 @@ public sealed class SecurityTests : IDisposable
         var (_, _, _, id) = await CreateAgentAsync();
         var fleet = await GetAsync("/api/admin/security");
         var device = Assert.Single(fleet.GetProperty("devices").EnumerateArray());
-        var score = device.GetProperty("score").GetInt32();
-        Assert.InRange(score, 0, 100);
+        var score = device.GetProperty("score");
+        Assert.True(score.ValueKind == JsonValueKind.Null || score.GetInt32() is >= 0 and <= 100);
         Assert.Contains(fleet.GetProperty("checks").EnumerateArray(), c => c.GetProperty("id").GetString() == "bitlocker");
         _ = id;
     }
@@ -260,6 +260,7 @@ public sealed class SecurityTests : IDisposable
                 Security = new SecurityInfo(FirewallPublic: false),
             }, RecoveryKeySaved: false, AdminPasswordManaged: false, PendingSecurityUpdateDays: 30));
         Assert.True(weak.Score < 20, $"score {weak.Score}");
+        Assert.Null(SecurityRules.Score(new SecurityRules.Facts(null, false, false, null)).Score);   // nothing reported yet
         Assert.Null(weak.Checks.Single(c => c.Id == "recovery-key").Passed);   // no BitLocker, so no key to save
     }
 

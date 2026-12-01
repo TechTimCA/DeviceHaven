@@ -10,6 +10,13 @@ using static DeviceHaven.Tray.Native;
 namespace DeviceHaven.Tray;
 
 /// <summary>
+/// Full: the tray does everything (no screen helper). Screen: the SYSTEM helper's part, picture and
+/// mouse/keyboard on whichever desktop is showing. Companion: the tray's part beside the helper,
+/// chat, clipboard and files for the signed-in person.
+/// </summary>
+internal enum RemoteSessionRole { Full, Screen, Companion }
+
+/// <summary>
 /// The person at the PC said yes: capture this screen, send only the parts
 /// that changed, and (unless it's view-only) apply the admin's mouse and
 /// keyboard. Runs on its own threads; ends when either side closes or the
@@ -41,12 +48,20 @@ internal sealed unsafe class RemoteSession
     /// <summary>A chat message from the admin, for the tray's chat window.</summary>
     public Action<string>? ChatReceived { get; init; }
 
-    public RemoteSession(Guid sessionId, Action<string, string> notify, Action ended)
+    private RemoteSessionRole _role;
+    private readonly DesktopFollower _captureDesktop = new();
+    private readonly DesktopFollower _inputDesktop = new();
+
+    public RemoteSession(Guid sessionId, Action<string, string> notify, Action ended, RemoteSessionRole role = RemoteSessionRole.Full)
     {
         _sessionId = sessionId;
         _notify = notify;
         _ended = ended;
+        _role = role;
     }
+
+    private bool Captures => _role != RemoteSessionRole.Companion;
+    private bool HandlesExtras => _role != RemoteSessionRole.Screen;
 
     public void Start() => new Thread(Run) { IsBackground = true, Name = "DeviceHaven remote" }.Start();
 
@@ -63,7 +78,8 @@ internal sealed unsafe class RemoteSession
     {
         try
         {
-            _pipe = new NamedPipeClientStream(".", RemoteProtocol.PipeName(_sessionId), PipeDirection.InOut, PipeOptions.Asynchronous);
+            var pipeName = RemoteProtocol.PipeName(_sessionId) + (_role == RemoteSessionRole.Screen ? RemoteProtocol.ScreenPipeSuffix : "");
+            _pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
             _pipe.Connect(15_000);
 
             // The agent tells us who it is and what we may do.
@@ -73,7 +89,16 @@ internal sealed unsafe class RemoteSession
             {
                 Admin = doc.RootElement.TryGetProperty("admin", out var a) ? a.GetString() ?? Admin : Admin;
                 _viewOnly = !doc.RootElement.TryGetProperty("viewOnly", out var v) || v.GetBoolean();
+                if (_role != RemoteSessionRole.Screen && doc.RootElement.TryGetProperty("role", out var r) && r.GetString() == "companion")
+                    _role = RemoteSessionRole.Companion;
             }
+
+            if (!Captures)
+            {
+                ReadInput();   // chat, clipboard and files only; the helper sends the picture
+                return;
+            }
+            if (_role == RemoteSessionRole.Screen) _captureDesktop.Sync();
 
             _monitors = Monitors();
             _primary = Math.Max(0, _monitors.FindIndex(m => m.Left == 0 && m.Top == 0));
@@ -171,6 +196,7 @@ internal sealed unsafe class RemoteSession
     {
         while (!_stop)
         {
+            if (_role == RemoteSessionRole.Screen) _captureDesktop.Sync();
             if (_wantMonitor != _monitor)
             {
                 SetView(_wantMonitor);
@@ -202,6 +228,8 @@ internal sealed unsafe class RemoteSession
         {
             while (!_stop && _wantMonitor == showing)
             {
+                // The sign-in screen or an admin prompt took over the screen: start again on that desktop.
+                if (_role == RemoteSessionRole.Screen && _captureDesktop.Changed()) break;
                 var started = Environment.TickCount64;
                 BitBlt(mem, 0, 0, width, height, screen, originX, originY, SRCCOPY | CAPTUREBLT);
                 DrawCursor(mem, originX, originY);
@@ -306,12 +334,16 @@ internal sealed unsafe class RemoteSession
                 var t = m.TryGetProperty("t", out var tp) ? tp.GetString() : null;
                 switch (t)
                 {
+                    case "chat" when !HandlesExtras:
+                        continue;
                     case "chat":
                         var text = m.TryGetProperty("s", out var s) ? s.GetString() ?? "" : "";
                         if (text.Length == 0) continue;
                         text = text.Length > 1000 ? text[..1000] : text;
                         if (ChatReceived is { } chat) chat(text);
                         else _notify($"Message from {Admin}", text.Length > 240 ? text[..240] : text);
+                        continue;
+                    case "monitor" when !Captures:
                         continue;
                     case "monitor":
                         var i = m.GetProperty("i").GetInt32();
@@ -321,6 +353,12 @@ internal sealed unsafe class RemoteSession
                         return;
                 }
                 if (_viewOnly) continue;
+                if (t is "m" or "b" or "w" or "k")
+                {
+                    if (!Captures) continue;
+                    if (_role == RemoteSessionRole.Screen) _inputDesktop.Sync();
+                }
+                else if (!HandlesExtras) continue;
                 switch (t)
                 {
                     case "m": Move(m); break;
@@ -576,5 +614,47 @@ internal sealed unsafe class RemoteSession
         };
         foreach (var (name, vk) in named) map[name] = vk;
         return map;
+    }
+
+    /// <summary>
+    /// Keeps one thread on the desktop that's showing now (the normal desktop, the sign-in screen
+    /// or a UAC prompt). Only works for SYSTEM, and only on threads with no windows of their own.
+    /// </summary>
+    private sealed class DesktopFollower
+    {
+        private const uint GENERIC_ALL = 0x10000000;
+        private nint _handle;
+        private string? _name;
+
+        /// <summary>Switches this thread to the showing desktop if it changed. True when it switched.</summary>
+        public bool Sync()
+        {
+            var desktop = OpenInputDesktop(0, false, GENERIC_ALL);
+            if (desktop == 0) return false;
+            var name = NameOf(desktop);
+            if (name == _name || !SetThreadDesktop(desktop))
+            {
+                CloseDesktop(desktop);
+                return false;
+            }
+            if (_handle != 0) CloseDesktop(_handle);
+            (_handle, _name) = (desktop, name);
+            return true;
+        }
+
+        /// <summary>True when a different desktop is showing than the one this thread is on.</summary>
+        public bool Changed()
+        {
+            var desktop = OpenInputDesktop(0, false, GENERIC_ALL);
+            if (desktop == 0) return false;
+            try { return NameOf(desktop) != _name; }
+            finally { CloseDesktop(desktop); }
+        }
+
+        private static string? NameOf(nint desktop)
+        {
+            var buffer = stackalloc char[128];
+            return GetUserObjectInformationW(desktop, 2 /* UOI_NAME */, buffer, 256, out _) ? new string(buffer) : null;
+        }
     }
 }

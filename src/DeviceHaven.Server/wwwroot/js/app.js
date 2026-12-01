@@ -107,7 +107,9 @@
     schedules: ['Schedules', 'Scripts, installs, restarts and wake-ups that run on their own'],
     imaging: ['Imaging', 'Windows set up your way, installed with nobody at the PC'],
     scripts: ['Scripts', 'Run PowerShell on your PCs and see what it prints'],
-    groups: ['Groups & rings', 'Who gets updates first, what installs on its own, and when'],
+    groups: ['Groups & policies', 'Updates, settings, admin passwords and remote screen rules for each group of PCs'],
+    security: ['Security score', 'How well protected each PC is, and what to fix first'],
+    backup: ['Backup & restore', 'An encrypted copy of this server, ready to bring back anywhere'],
     messages: ['Messages & restarts', 'Tell users something, or ask PCs to restart'],
     add: ['Add devices', 'Create a code, then install the agent with the MSI'],
     settings: ['Agent settings', 'How often agents check in and report'],
@@ -134,6 +136,8 @@
     if (view === 'imaging') loadImaging();
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
+    if (view === 'security') loadSecurity();
+    if (view === 'backup') loadBackup();
   }
 
   window.addEventListener('hashchange', () => show(location.hash.slice(1)));
@@ -312,8 +316,23 @@
     $('gf-win-days').disabled = $('gf-win').value === 'off';
     $('gf-drivers').disabled = $('gf-win').value === 'off';
     $('gf-app-days').disabled = $('gf-apps').value === 'off';
+    $('gf-laps-wrap').hidden = !$('gf-laps').checked;
   }
-  for (const id of ['gf-window-on', 'gf-apps', 'gf-win']) $(id).addEventListener('change', syncGroupForm);
+  for (const id of ['gf-window-on', 'gf-apps', 'gf-win', 'gf-laps']) $(id).addEventListener('change', syncGroupForm);
+
+  let policyCatalog = null;
+  async function fillPolicySettings(chosen) {
+    policyCatalog ??= await api('policy-catalog');
+    const groups = [...new Set(policyCatalog.map((t) => t.group))];
+    $('gf-settings').replaceChildren(...groups.map((g) => el('div', { class: 'tweak-group' },
+      el('h4', {}, g),
+      el('div', { class: 'tweak-list' }, ...policyCatalog.filter((t) => t.group === g).map((t) => {
+        const box = el('input', { type: 'checkbox', value: t.id });
+        box.checked = chosen.includes(t.id);
+        if (state.me?.role !== 'admin') box.disabled = true;
+        return el('label', {}, box, el('span', {}, t.title, t.description ? el('small', {}, t.description) : null));
+      })))));
+  }
 
   function editGroup(g) {
     editing = g;
@@ -330,6 +349,15 @@
     $('gf-app-days').value = p.appDelayDays;
     $('gf-window-on').checked = !!p.window;
     $('gf-unattended').checked = !!p.remoteUnattended;
+    $('gf-signin').checked = !!p.remoteAtSignIn;
+    const laps = p.adminPassword ?? { account: 'DHAdmin', length: 20, rotateDays: 30, afterRevealHours: 8 };
+    $('gf-laps').checked = !!p.adminPassword?.enabled;
+    $('gf-laps-account').value = laps.account;
+    $('gf-laps-length').value = laps.length;
+    $('gf-laps-days').value = laps.rotateDays;
+    $('gf-laps-after').value = laps.afterRevealHours;
+    fillPolicySettings(p.settings ?? []);
+    $('gf-registry').value = (p.registry ?? []).map((v) => `${v.hive}\\${v.path} | ${v.name} | ${v.type} | ${v.value}`).join('\n');
     const w = p.window ?? { days: [1, 2, 3, 4, 5], startHour: 22, endHour: 5 };
     $('gf-days').querySelectorAll('input').forEach((b) => { b.checked = w.days.includes(Number(b.value)); });
     $('gf-start').value = w.startHour;
@@ -359,7 +387,15 @@
       appDelayDays: Number($('gf-app-days').value),
       window: $('gf-window-on').checked ? { days, startHour: Number($('gf-start').value), endHour: Number($('gf-end').value) } : null,
       remoteUnattended: $('gf-unattended').checked,
+      remoteAtSignIn: $('gf-signin').checked,
+      adminPassword: $('gf-laps').checked ? {
+        enabled: true, account: $('gf-laps-account').value.trim() || 'DHAdmin', length: Number($('gf-laps-length').value),
+        rotateDays: Number($('gf-laps-days').value), afterRevealHours: Number($('gf-laps-after').value),
+      } : null,
+      settings: [...$('gf-settings').querySelectorAll('input:checked')].map((b) => b.value),
+      registry: [],
     };
+    try { policy.registry = parseRegistry($('gf-registry').value); } catch (err) { showNotice(err.message); return; }
     await api(`groups/${editing.id}`, { method: 'PUT', body: JSON.stringify({ name: $('gf-name').value.trim(), policy }) });
     $('group-saved').hidden = false;
     setTimeout(() => { $('group-saved').hidden = true; }, 3000);
@@ -1464,6 +1500,9 @@
     canvas.classList.toggle('view-only', viewOnly);
     $('rv-stage').classList.toggle('fit', $('rv-fit').checked);
     document.querySelector('.rv-control').hidden = viewOnly;
+    $('rv-cad').hidden = true;
+    for (const id of ['rv-paste', 'rv-copy', 'rv-send-file']) $(id).hidden = false;
+    $('rv-chat').hidden = false;
     $('rv-monitor').hidden = true;
     $('rv-log').replaceChildren();
     $('remote-dialog').showModal();
@@ -1491,6 +1530,12 @@
       if (typeof e.data === 'string') {
         const m = JSON.parse(e.data);
         if (m.t === 'status') status(m.s);
+        if (m.t === 'info') {
+          $('rv-cad').hidden = viewOnly || !m.cad;
+          for (const id of ['rv-paste', 'rv-copy', 'rv-send-file']) $(id).hidden = !m.extras;
+          $('rv-chat').hidden = !m.extras;
+          if (m.signin) chatNote('Nobody is signed in (or the PC is locked), so chat, clipboard and files are off. Use Ctrl+Alt+Del to sign in.');
+        }
         if (m.t === 'hello') {
           screen = m;
           canvas.width = m.w;
@@ -1577,6 +1622,7 @@
   });
 
   $('rv-copy').addEventListener('click', () => { remote?.send({ t: 'clipget' }); });
+  $('rv-cad').addEventListener('click', () => { remote?.send({ t: 'cad' }); $('rv-canvas').focus(); });
 
   async function gotClipboard(text) {
     if (!text) { chatNote('The PC\'s clipboard has no text.'); return; }
@@ -1819,6 +1865,9 @@
       el('button', { type: 'button', class: 'btn small', onclick: () =>
         sendCommand(id, { kind: 'restart.request', deadlineMinutes: Number(restartSelect.value) }, `Restart requested on ${d.hostname}.`) }, 'Request restart')));
 
+    // Security: score, BitLocker keys, admin password
+    parts.push(await deviceSecurity(d));
+
     // Remote tools
     if (state.me?.role === 'admin') parts.push(...remoteTools(d));
 
@@ -2039,6 +2088,182 @@
   }
 
   // ---------- Theme ----------
+
+  // ---------- Security score ----------
+
+  const scoreClass = (n) => (n == null ? 'muted' : n >= 80 ? 'ok' : n >= 60 ? 'warn' : 'bad');
+  const policyText = { none: '–', waiting: 'Waiting for the PC', errors: 'Some failed', applied: 'Applied' };
+
+  async function loadSecurity() {
+    const r = await api('security');
+    const failing = r.devices.filter((d) => d.score != null && d.score < 60).length;
+    $('sec-stats').replaceChildren(
+      el('div', { class: 'card stat' }, el('div', { class: 'label' }, 'Average score'), el('div', { class: `value ${scoreClass(r.average)}` }, r.average != null ? `${r.average}` : '–'), el('div', { class: 'note' }, 'out of 100')),
+      el('div', { class: 'card stat' }, el('div', { class: 'label' }, 'PCs'), el('div', { class: 'value' }, String(r.devices.length))),
+      el('div', { class: 'card stat' }, el('div', { class: 'label' }, 'Below 60'), el('div', { class: `value ${failing ? 'bad' : ''}` }, String(failing)), el('div', { class: 'note' }, failing ? 'Fix these first' : '')));
+    $('sec-checks').replaceChildren(...r.checks.map((c) => el('tr', {},
+      el('td', {}, c.title),
+      el('td', { class: c.passed && !c.failed ? 'ok' : '' }, `${c.passed}`),
+      el('td', { class: c.failed ? 'bad-cell' : '' }, `${c.failed}${c.unknown ? ` (${c.unknown} unknown)` : ''}`),
+      el('td', { class: 'muted small' }, c.fix))));
+    $('sec-devices').replaceChildren(...[...r.devices].sort((a, b) => (a.score ?? 101) - (b.score ?? 101)).map((d) => el('tr', {},
+      el('td', {}, el('a', { href: '#', onclick: (e) => { e.preventDefault(); openDevice(d.id); } }, d.hostname)),
+      el('td', {}, d.group),
+      el('td', { class: `${scoreClass(d.score)}` }, d.score == null ? el('span', { title: 'This PC hasn\'t reported enough yet (it may need the newer agent).' }, 'Not reported') : el('strong', {}, String(d.score))),
+      el('td', {}, policyText[d.policy] ?? d.policy),
+      el('td', { class: 'muted small' }, d.failing.join(', ') || 'Nothing'))));
+  }
+
+  $('key-find').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const found = await api(`recovery-keys?id=${encodeURIComponent($('key-id').value.trim())}`);
+    $('key-results').replaceChildren(found.length === 0 ? el('p', { class: 'muted' }, 'No saved key starts with that.')
+      : el('div', { class: 'table-wrap' }, el('table', {}, el('tbody', {}, ...found.map((k) => {
+        const out = el('code', {}, '');
+        return el('tr', {},
+          el('td', {}, k.hostname, el('div', { class: 'muted small' }, `${k.volume} · ${k.protectorId}${k.removedAt ? ' · replaced' : ''}`)),
+          el('td', {}, out),
+          el('td', {}, state.me?.role === 'admin' ? el('button', { class: 'btn small', type: 'button', onclick: async () => { out.textContent = (await revealKey(k.deviceId, k.protectorId)) ?? ''; } }, 'Show key') : null));
+      })))));
+  });
+
+  async function revealKey(deviceId, protectorId) {
+    const r = await api(`devices/${deviceId}/recovery-keys/${encodeURIComponent(protectorId)}/reveal`, { method: 'POST' });
+    return r.password;
+  }
+
+  /** The Security part of a PC's page. */
+  async function deviceSecurity(d) {
+    const box = el('div', { class: 'd-section' }, el('h3', {}, 'Security'), el('p', { class: 'muted small' }, 'Loading…'));
+    (async () => {
+      const r = await api(`devices/${d.id}/security`);
+      const admin = state.me?.role === 'admin';
+      const parts = [el('h3', {}, `Security score: `, el('span', { class: scoreClass(r.score) }, r.score == null ? 'not reported yet' : `${r.score}/100`))];
+      parts.push(el('ul', { class: 'checklist' }, ...r.checks.filter((c) => c.passed !== null).map((c) =>
+        el('li', { class: c.passed ? 'ok' : 'bad', title: c.passed ? '' : c.fix }, `${c.passed ? '✓' : '✗'} ${c.title}`, c.passed ? null : el('small', { class: 'muted' }, ` · ${c.fix}`)))));
+      if (r.policy.settings + r.policy.registry > 0) {
+        const res = r.policy.result;
+        parts.push(el('p', { class: 'small' }, `Group settings: ${policyText[r.policy.state] ?? r.policy.state}`,
+          res ? ` (${res.applied} applied${res.failed ? `, ${res.failed} failed` : ''}, checked ${ago(res.at)})` : '',
+          res?.errors?.length ? el('small', { class: 'bad', title: res.errors.join('\n') }, ' · see errors') : null));
+      }
+      // BitLocker recovery keys
+      const keys = r.recoveryKeys;
+      parts.push(el('h4', {}, 'BitLocker recovery keys'), keys.length === 0
+        ? el('p', { class: 'muted small' }, 'None saved. The PC sends its keys with its inventory if BitLocker is on.')
+        : el('table', { class: 'compact' }, el('tbody', {}, ...keys.map((k) => {
+          const out = el('code', {}, '');
+          return el('tr', {},
+            el('td', {}, k.volume),
+            el('td', { class: 'small' }, k.protectorId, k.removedAt ? el('span', { class: 'pill' }, 'Replaced') : null),
+            el('td', {}, out),
+            el('td', {}, admin ? el('button', { class: 'btn small', type: 'button', onclick: async () => { out.textContent = await revealKey(d.id, k.protectorId); } }, 'Show') : null));
+        }))));
+      // Managed admin password
+      const ap = r.adminPassword;
+      parts.push(el('h4', {}, 'Local admin password'));
+      if (!ap.enabled && ap.history.length === 0) parts.push(el('p', { class: 'muted small' }, 'Not managed. Turn it on in this PC\'s group.'));
+      else {
+        const current = ap.history.find((h) => h.state === 'current');
+        const last = ap.history[0];
+        const out = el('code', {}, '');
+        parts.push(el('p', { class: 'small' },
+          current ? `${current.account}, set ${ago(current.appliedAt)}` : 'No password set yet.',
+          last && last.state === 'requested' ? ' · a new one is on its way' : '',
+          last && last.state === 'failed' ? el('span', { class: 'bad' }, ` · last change failed: ${last.message ?? ''}`) : null));
+        if (admin) parts.push(el('div', { class: 'row-actions' },
+          current ? el('button', { class: 'btn small', type: 'button', onclick: async () => {
+            const p = await api(`devices/${d.id}/admin-password/reveal`, { method: 'POST' });
+            out.textContent = p.password;
+            showNotice(`Shown. It changes again in ${p.changesInHours} hours.`);
+          } }, 'Show password') : null,
+          ap.enabled ? el('button', { class: 'btn small', type: 'button', onclick: async () => {
+            await api(`devices/${d.id}/admin-password/rotate`, { method: 'POST' });
+            showNotice('A new password is on its way to the PC.');
+          } }, 'Change now') : null, out));
+      }
+      box.replaceChildren(...parts);
+    })().catch((err) => box.replaceChildren(el('h3', {}, 'Security'), el('p', { class: 'muted small' }, err.message)));
+    return box;
+  }
+
+  // ---------- Backup & restore ----------
+
+  async function loadBackup() {
+    const r = await api('backup/schedule');
+    const s = r.schedule;
+    $('bs-hour').replaceChildren(...Array.from({ length: 24 }, (_, h) => el('option', { value: h }, `${String(h).padStart(2, '0')}:00`)));
+    $('bs-on').checked = s.enabled;
+    $('bs-hour').value = String(s.hour);
+    $('bs-keep').value = s.keep;
+    $('bs-folder').value = s.folder ?? '';
+    $('bs-folder').placeholder = r.folder;
+    $('bs-packages').checked = s.includePackages;
+    $('bs-password').value = '';
+    $('bs-password').placeholder = r.hasPassword ? 'Unchanged' : 'At least 12 characters';
+    $('bs-password-hint').textContent = r.hasPassword ? 'Saved (encrypted). Type a new one to change it.' : 'Needed for scheduled backups. Keep a copy: you need it to restore.';
+    $('bs-files').replaceChildren(...(r.files.length ? r.files.map((f) => el('tr', {},
+      el('td', {}, f.name), el('td', {}, bytes(f.sizeBytes)), el('td', {}, ago(f.createdAt)),
+      el('td', {}, el('a', { class: 'btn small', href: `/api/admin/backup/files/${encodeURIComponent(f.name)}`, download: f.name }, 'Download'))))
+      : [el('tr', {}, el('td', { colspan: 4, class: 'muted' }, 'None yet.'))]));
+  }
+
+  $('backup-now').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const res = await fetch('/api/admin/backup', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-DeviceHaven': '1' },
+      body: JSON.stringify({ password: $('bk-password').value, includePackages: $('bk-packages').checked }),
+    });
+    if (!res.ok) { showNotice((await res.json().catch(() => ({}))).message ?? 'The backup failed.'); return; }
+    const name = /filename="?([^";]+)/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? 'DeviceHaven.dhbackup';
+    const url = URL.createObjectURL(await res.blob());
+    el('a', { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    $('bk-password').value = '';
+    showNotice('Backup downloaded. Keep the password safe: it can\'t be recovered.');
+  });
+
+  $('backup-schedule').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await api('backup/schedule', { method: 'PUT', body: JSON.stringify({
+      enabled: $('bs-on').checked, folder: $('bs-folder').value.trim() || null, hour: Number($('bs-hour').value),
+      keep: Number($('bs-keep').value), includePackages: $('bs-packages').checked, password: $('bs-password').value || null,
+    }) });
+    $('bs-saved').hidden = false;
+    setTimeout(() => { $('bs-saved').hidden = true; }, 3000);
+    await loadBackup();
+  });
+
+  $('bs-run').addEventListener('click', async () => {
+    $('bs-run').disabled = true;
+    try { await api('backup/run', { method: 'POST' }); showNotice('Backup saved.'); await loadBackup(); }
+    finally { $('bs-run').disabled = false; }
+  });
+
+  $('backup-restore').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const file = $('rs-file').files[0];
+    if (!file) return;
+    if (!confirm(`Replace everything on this server with ${file.name}? The server restarts to finish.`)) return;
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/admin/backup/restore');
+    xhr.setRequestHeader('X-DeviceHaven', '1');
+    xhr.setRequestHeader('X-Backup-Password', $('rs-password').value);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    $('rs-progress').hidden = false;
+    xhr.upload.onprogress = (p) => { if (p.lengthComputable) $('rs-progress').value = Math.round(100 * p.loaded / p.total); };
+    xhr.onload = () => {
+      $('rs-progress').hidden = true;
+      let body = {};
+      try { body = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+      if (xhr.status !== 200) { showNotice(body.message ?? 'The restore failed.'); return; }
+      showNotice(`Restoring the backup from ${body.machine} (${new Date(body.createdAt).toLocaleString()}). The server is restarting; this page reloads in a minute.`, true);
+      setTimeout(() => location.reload(), 60000);
+    };
+    xhr.onerror = () => { $('rs-progress').hidden = true; showNotice('The upload failed.'); };
+    xhr.send(file);
+  });
 
   function applyTheme(dark) {
     document.documentElement.classList.toggle('dark', dark);

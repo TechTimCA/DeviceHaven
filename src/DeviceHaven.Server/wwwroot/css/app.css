@@ -279,3 +279,13 @@ progress.bar { display: block; width: 160px; height: 6px; margin-top: 4px; accen
 .card-foot .inline-form { padding: 0; }
 .app-grid label, .tweak-list label { display: flex; flex-direction: row; justify-content: flex-start; align-items: flex-start; text-align: left; gap: 8px; }
 .app-grid input[type=checkbox], .tweak-list input[type=checkbox] { width: 16px; height: 16px; min-height: 0; flex: none; margin: 2px 0 0; padding: 0; }
+
+/* Security score */
+ul.checklist { list-style: none; padding: 0; margin: 6px 0 10px; display: grid; gap: 4px; font-size: 14px; }
+ul.checklist li.ok { color: var(--ok); }
+ul.checklist li.bad { color: var(--bad); }
+ul.checklist li small { font-weight: 400; }
+table.compact td { padding: 6px 8px; vertical-align: middle; }
+.stat .value.ok { color: var(--ok); } .stat .value.warn { color: var(--warn); } .stat .value.bad { color: var(--bad); }
+#view-security td.ok, #view-security td.warn, #view-security td.bad { font-weight: 600; }
+#rv-cad { font-weight: 700; }

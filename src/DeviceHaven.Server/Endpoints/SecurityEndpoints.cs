@@ -25,7 +25,7 @@ public static class SecurityEndpoints
             }).ToList();
             return Results.Ok(new
             {
-                average = pcs.Count == 0 ? 0 : (int)Math.Round(pcs.Average(p => p.Score.Score)),
+                average = pcs.Any(p => p.Score.Score is not null) ? (int?)Math.Round(pcs.Where(p => p.Score.Score is not null).Average(p => p.Score.Score!.Value)) : null,
                 checks,
                 devices = pcs.Select(p => new
                 {

@@ -71,7 +71,8 @@
     <div class="nav">
       <a href="#console" data-view="console" class="active">Console</a>
       <a href="#updates" data-view="updates">Updates <span id="nav-updates" class="badge" hidden></span></a>
-      <a href="#groups" data-view="groups">Groups &amp; rings</a>
+      <a href="#groups" data-view="groups">Groups &amp; policies</a>
+      <a href="#security" data-view="security">Security score</a>
       <a href="#alerts" data-view="alerts">Alerts <span id="nav-alerts" class="badge warn" hidden></span></a>
       <a href="#reports" data-view="reports">Reports</a>
       <a href="#apps" data-view="apps">Apps</a>
@@ -82,12 +83,9 @@
       <a href="#messages" data-view="messages">Messages &amp; restarts</a>
       <a href="#add" data-view="add">Add devices</a>
       <a href="#settings" data-view="settings">Agent settings</a>
+      <a href="#backup" data-view="backup">Backup &amp; restore</a>
       <a href="#audit" data-view="audit">Security &amp; audit</a>
       <a href="#people" data-view="people" id="nav-people" hidden>People &amp; access</a>
-      <div class="nav-soon" aria-label="Coming soon">
-        <span>Policies</span>
-        <small>Coming in a later stage</small>
-      </div>
     </div>
     <div class="side-foot">
       <div class="local">
@@ -307,6 +305,28 @@
           <legend>Remote screen</legend>
           <label class="check"><input type="checkbox" id="gf-unattended"> Connect without asking the person at the PC</label>
           <small>For your own PCs that nobody sits at. A bar still shows on the screen while you're connected, every session is in the audit log, and PCs installed with ALLOWSCRIPTS=0 always ask.</small>
+          <label class="check"><input type="checkbox" id="gf-signin"> Connect at the sign-in or lock screen when nobody is signed in</label>
+          <small>Lets you sign in for someone, or help with a locked PC. There's nobody to ask, so only turn this on for PCs you look after. Admin (UAC) prompts are always visible during a session.</small>
+        </fieldset>
+        <fieldset class="toggles">
+          <legend>Local admin password</legend>
+          <label class="check"><input type="checkbox" id="gf-laps"> Give each PC its own admin password, kept here and changed regularly</label>
+          <div id="gf-laps-wrap" class="grid2">
+            <label>Account <input id="gf-laps-account" maxlength="20" pattern="[^&quot;/\\\[\]:;|=,+*?&lt;&gt;@]{1,20}" placeholder="DHAdmin">
+              <small>Made if it doesn't exist, and added to Administrators.</small></label>
+            <label>Length <input type="number" id="gf-laps-length" min="14" max="64"></label>
+            <label>Change every (days) <input type="number" id="gf-laps-days" min="1" max="365"></label>
+            <label>Change again after someone looks at it (hours) <input type="number" id="gf-laps-after" min="1" max="720"></label>
+          </div>
+          <small>The password goes to this server before the PC uses it, so it's never lost. See it on the PC's page; viewing it is logged.</small>
+        </fieldset>
+        <fieldset class="toggles">
+          <legend>Settings kept on these PCs</legend>
+          <small>Plain registry settings the agent puts on the PCs and puts back if someone changes them. Taking one out puts the PC's own setting back (per-user settings stay as they are).</small>
+          <div id="gf-settings" class="tweak-groups"></div>
+          <label>Your own registry values (one per line: hive\path | name | DWORD or SZ | value)
+            <textarea id="gf-registry" rows="3" spellcheck="false" placeholder="SOFTWARE\Policies\Google\Chrome | BrowserSignin | DWORD | 0"></textarea>
+            <small>Hives: SOFTWARE and SYSTEM (the machine), DEFAULTUSER (every user).</small></label>
         </fieldset>
         <div class="row-actions">
           <button type="submit" class="btn primary">Save group</button>
@@ -711,6 +731,72 @@
     </section>
 
     <!-- Scripts -->
+    <section id="view-security" class="view" hidden>
+      <div class="stats" id="sec-stats"></div>
+      <div class="card">
+        <div class="card-head"><h2>Checks</h2><span class="muted small">How many PCs pass each one. PCs aren't marked down for checks they can't report.</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Check</th><th>Pass</th><th>Fail</th><th>How to fix</th></tr></thead>
+          <tbody id="sec-checks"></tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>PCs</h2><span class="muted small">Lowest score first. Open a PC for its full list.</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>PC</th><th>Group</th><th>Score</th><th>Settings</th><th>Failing</th></tr></thead>
+          <tbody id="sec-devices"></tbody>
+        </table></div>
+      </div>
+      <form class="card pad narrow" id="key-find">
+        <h2>Find a BitLocker recovery key</h2>
+        <p class="muted small">A PC asking for its recovery key shows a key ID. Type its first 8 characters.</p>
+        <div class="inline-form"><label>Key ID <input id="key-id" required minlength="4" maxlength="40" placeholder="6A1B2C3D" autocomplete="off" spellcheck="false"></label>
+          <button class="btn" type="submit">Find</button></div>
+        <div id="key-results"></div>
+      </form>
+    </section>
+
+    <section id="view-backup" class="view" hidden>
+      <form class="card pad narrow" id="backup-now">
+        <h2>Download a backup</h2>
+        <p class="muted small">Everything needed to bring this server back on any PC or container: devices, settings, history, BitLocker keys, admin passwords and the certificate agents trust. Windows images and ISOs aren't included.</p>
+        <label>Password for the backup <input type="password" id="bk-password" minlength="12" maxlength="256" required autocomplete="new-password">
+          <small>At least 12 characters. It can't be recovered, so keep it somewhere safe (a password manager).</small></label>
+        <label class="check"><input type="checkbox" id="bk-packages"> Include your uploaded packages (bigger file)</label>
+        <div class="row-actions"><button class="btn primary" type="submit">Download backup</button></div>
+      </form>
+      <form class="card pad narrow" id="backup-schedule">
+        <h2>Scheduled backups</h2>
+        <label class="check"><input type="checkbox" id="bs-on"> Make a backup every day</label>
+        <div class="grid2">
+          <label>At <select id="bs-hour"></select></label>
+          <label>Keep the newest <input type="number" id="bs-keep" min="1" max="365"></label>
+        </div>
+        <label>Folder on the server <input id="bs-folder" maxlength="260" placeholder="">
+          <small>Leave empty for the server's own backups folder. A folder on another disk or a network share is safer.</small></label>
+        <label class="check"><input type="checkbox" id="bs-packages"> Include uploaded packages</label>
+        <label>Password <input type="password" id="bs-password" minlength="12" maxlength="256" autocomplete="new-password">
+          <small id="bs-password-hint"></small></label>
+        <div class="row-actions">
+          <button class="btn primary" type="submit">Save</button>
+          <button class="btn" type="button" id="bs-run">Back up now</button>
+          <span id="bs-saved" class="ok" hidden>Saved</span>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Saved backups</th><th>Size</th><th>Made</th><th></th></tr></thead>
+          <tbody id="bs-files"></tbody>
+        </table></div>
+      </form>
+      <form class="card pad narrow" id="backup-restore">
+        <h2>Restore a backup</h2>
+        <p class="muted small">Replaces everything on this server with the backup. The server restarts to finish (about a minute); the files it replaces are kept in a before-restore folder. On a new server you can also run <code>devicehaven-server restore --file &lt;backup&gt;</code>.</p>
+        <label>Backup file <input type="file" id="rs-file" accept=".dhbackup" required></label>
+        <label>Its password <input type="password" id="rs-password" required autocomplete="off"></label>
+        <progress id="rs-progress" max="100" value="0" hidden></progress>
+        <div class="row-actions"><button class="btn danger" type="submit">Restore and restart</button></div>
+      </form>
+    </section>
+
     <section id="view-scripts" class="view" hidden>
       <div class="card">
         <div class="card-head"><h2>Script library</h2><span class="muted small">PowerShell, run as SYSTEM. Every run is logged with a fingerprint of the exact script.</span></div>
@@ -877,6 +963,7 @@
       <button type="button" class="btn small" id="rv-copy" title="Copy the PC's clipboard text to yours">Copy from PC</button>
       <button type="button" class="btn small" id="rv-send-file">Send a file</button>
       <input type="file" id="rv-file" hidden>
+      <button type="button" class="btn small" id="rv-cad" title="Press Ctrl+Alt+Del on the PC (to sign in or unlock it)" hidden>Ctrl+Alt+Del</button>
     </span>
     <label class="check small"><input type="checkbox" id="rv-fit" checked> Fit to window</label>
     <button type="button" class="btn small danger" id="rv-end">End session</button>

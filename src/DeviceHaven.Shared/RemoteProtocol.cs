@@ -14,6 +14,9 @@ public static class RemoteProtocol
 
     public static string PipeName(Guid sessionId) => $"DeviceHaven.Agent.Remote.{sessionId:N}";
 
+    /// <summary>Added to the pipe name for the screen helper (SYSTEM, sees the sign-in screen and admin prompts).</summary>
+    public const string ScreenPipeSuffix = ".screen";
+
     /// <summary>Binary message: one changed tile. [1][x:u16][y:u16][w:u16][h:u16] + raw-deflate BGRA pixels.</summary>
     public const byte TileMessage = 1;
     public const int TileHeaderBytes = 9;

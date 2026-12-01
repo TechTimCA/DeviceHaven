@@ -28,36 +28,64 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
         var started = DateTimeOffset.UtcNow;
         if (!OperatingSystem.IsWindows()) return Fail("Remote screen needs Windows.");
         if (Interlocked.Exchange(ref _running, 1) == 1) return await RefuseAsync("Another remote session is already running on this PC.").ConfigureAwait(false);
+        System.Diagnostics.Process? helper = null;
         try
         {
-            if (payload.Unattended && !store.LoadConfig().ScriptsAllowed)
-                payload = payload with { Unattended = false };   // a locked PC always asks first
-            if (System.Diagnostics.Process.GetProcessesByName("DeviceHaven.Tray") is not { Length: > 0 } trays)
-                return await RefuseAsync("Nobody is signed in to the PC (or the tray app isn't running).").ConfigureAwait(false);
-            foreach (var t in trays) t.Dispose();
+            var scriptsAllowed = store.LoadConfig().ScriptsAllowed;
+            if (payload.Unattended && !scriptsAllowed)
+                payload = payload with { Unattended = false };   // a locked-down PC always asks first
 
-            store.Update(s => { s.RemoteRequest = new TrayRemoteRequest(payload.SessionId, payload.Admin, payload.ViewOnly, payload.Unattended); s.RemoteAnswer = null; });
-            WakeTray();
+            var console = ScreenHelper.ConsoleSession();
+            var user = console is { } s ? ScreenHelper.SignedInUser(s) : null;
+            var trayRunning = System.Diagnostics.Process.GetProcessesByName("DeviceHaven.Tray").Any(p => { using (p) return p.SessionId == console; });
+            var locked = user is not null && console is { } ls && ScreenHelper.IsLocked(ls);
+            // At the sign-in or lock screen there's nobody to ask: only groups set up for it connect.
+            var nobodyThere = user is null || locked || !trayRunning;
+            if (nobodyThere && !(payload.AtSignIn || payload.Unattended))
+                return await RefuseAsync(user is null
+                    ? "Nobody is signed in to the PC. To connect at the sign-in screen, allow it in the PC's group."
+                    : locked ? "The PC is locked. To connect anyway, allow remote screen at the sign-in screen in the PC's group."
+                    : "Nobody is signed in to the PC (or the tray app isn't running).").ConfigureAwait(false);
+            if (nobodyThere && !scriptsAllowed)
+                return await RefuseAsync("This PC only allows remote screen when someone at it says yes.").ConfigureAwait(false);
 
-            // Wait for the person at the PC (or the tray, when unattended) to answer.
-            bool? allowed = null;
-            var deadline = DateTimeOffset.UtcNow + AnswerTimeout;
-            while (allowed is null && DateTimeOffset.UtcNow < deadline)
+            var companion = user is not null && trayRunning;
+            if (companion)
             {
-                await Task.Delay(300, ct).ConfigureAwait(false);
-                var s = store.ReadState();
-                if (s.RemoteAnswer is { } answer && answer.SessionId == payload.SessionId) allowed = answer.Allow;
-            }
-            if (allowed != true)
-                return await RefuseAsync(allowed == false ? "The person at the PC said no." : "Nobody answered the request at the PC.").ConfigureAwait(false);
+                var ask = payload with { Unattended = payload.Unattended || locked };
+                store.Update(st => { st.RemoteRequest = new TrayRemoteRequest(ask.SessionId, ask.Admin, ask.ViewOnly, ask.Unattended); st.RemoteAnswer = null; });
+                WakeTray();
 
-            await BridgeAsync(payload, ct).ConfigureAwait(false);
+                // Wait for the person at the PC (or the tray, when unattended) to answer.
+                bool? allowed = null;
+                var deadline = DateTimeOffset.UtcNow + AnswerTimeout;
+                while (allowed is null && DateTimeOffset.UtcNow < deadline)
+                {
+                    await Task.Delay(300, ct).ConfigureAwait(false);
+                    var st = store.ReadState();
+                    if (st.RemoteAnswer is { } answer && answer.SessionId == payload.SessionId) allowed = answer.Allow;
+                }
+                if (allowed != true)
+                    return await RefuseAsync(allowed == false ? "The person at the PC said no." : "Nobody answered the request at the PC.").ConfigureAwait(false);
+            }
+
+            // The screen itself comes from a helper running as SYSTEM, so the sign-in screen and admin prompts can be seen too.
+            if (console is { } session) helper = ScreenHelper.Start(session, $"--screen {payload.SessionId:N}", log);
+            if (helper is null && !companion)
+                return await RefuseAsync("The remote screen helper couldn't start on the PC.").ConfigureAwait(false);
+
+            await BridgeAsync(payload, helper is not null, companion, ct).ConfigureAwait(false);
             var minutes = Math.Max(1, (int)Math.Round((DateTimeOffset.UtcNow - started).TotalMinutes));
-            return new CommandResult(command.Id, true, $"Remote session ended after {minutes} min", DateTimeOffset.UtcNow);
+            return new CommandResult(command.Id, true, $"Remote session ended after {minutes} min{(user is null ? " (at the sign-in screen)" : "")}", DateTimeOffset.UtcNow);
         }
         finally
         {
-            store.Update(s => { if (s.RemoteRequest?.SessionId == payload.SessionId) s.RemoteRequest = null; });
+            if (helper is not null)
+            {
+                try { if (!helper.WaitForExit(3000)) helper.Kill(); } catch (InvalidOperationException) { }
+                helper.Dispose();
+            }
+            store.Update(st => { if (st.RemoteRequest?.SessionId == payload.SessionId) st.RemoteRequest = null; });
             Interlocked.Exchange(ref _running, 0);
         }
 
@@ -76,6 +104,9 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
         }
     }
 
+    /// <summary>Messages from the console for the screen helper; the rest (chat, clipboard, files) go to the tray.</summary>
+    private static readonly HashSet<string> ScreenKinds = ["m", "b", "w", "k", "monitor"];
+
     private ServerClient Client()
     {
         var config = store.LoadConfig();
@@ -83,9 +114,12 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
         return new ServerClient(url, config.Fingerprint!);
     }
 
-    /// <summary>Joins the tray's pipe to the server, both ways, until either end closes.</summary>
+    /// <summary>
+    /// Joins the screen helper's pipe and the tray's pipe to the server, both ways, until any of them closes.
+    /// With no helper, the tray does everything (as in earlier versions).
+    /// </summary>
     [SupportedOSPlatform("windows")]
-    private async Task BridgeAsync(RemotePayload payload, CancellationToken ct)
+    private async Task BridgeAsync(RemotePayload payload, bool screenHelper, bool companion, CancellationToken ct)
     {
         var config = store.LoadConfig();
         var url = store.ReadState().ActiveServerUrl ?? config.ServerUrl!;
@@ -97,39 +131,51 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
         socket.Options.RemoteCertificateValidationCallback = (_, cert, _, _) => Fingerprint.Matches(cert, fingerprint);
         var uri = new UriBuilder(url) { Scheme = "wss", Path = $"/api/agent/remote/{payload.SessionId}" }.Uri;
 
-        // Only the signed-in users (and SYSTEM) may open this session's pipe.
-        var security = new PipeSecurity();
-        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
-        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.InteractiveSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
-        await using var pipe = NamedPipeServerStreamAcl.Create(RemoteProtocol.PipeName(payload.SessionId), PipeDirection.InOut, 1,
-            PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 1 << 20, 1 << 16, security);
+        await using var screen = screenHelper ? CreatePipe(RemoteProtocol.PipeName(payload.SessionId) + RemoteProtocol.ScreenPipeSuffix, systemOnly: true) : null;
+        await using var tray = companion ? CreatePipe(RemoteProtocol.PipeName(payload.SessionId), systemOnly: false) : null;
 
         using (var connect = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             connect.CancelAfter(TimeSpan.FromSeconds(30));
-            await pipe.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);   // the tray connects after its "Allow"
+            if (screen is not null) await screen.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);
+            if (tray is not null) await tray.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);   // the tray connects after its "Allow"
             await socket.ConnectAsync(uri, connect.Token).ConfigureAwait(false);
         }
-        log.LogInformation("Remote session {Session} with {Admin} started", payload.SessionId, payload.Admin);
+        log.LogInformation("Remote session {Session} with {Admin} started{Where}", payload.SessionId, payload.Admin, companion ? "" : " at the sign-in screen");
 
-        // Tell the tray what it may do.
-        var hello = $$"""{"t":"start","admin":"{{System.Text.Json.JsonEncodedText.Encode(payload.Admin)}}","viewOnly":{{(payload.ViewOnly ? "true" : "false")}}}""";
-        await RemoteProtocol.WriteFrameAsync(pipe, RemoteProtocol.FrameText, Encoding.UTF8.GetBytes(hello), ct).ConfigureAwait(false);
+        // Tell each side what it does and may do.
+        string Start(string role) =>
+            $$"""{"t":"start","role":"{{role}}","admin":"{{System.Text.Json.JsonEncodedText.Encode(payload.Admin)}}","viewOnly":{{(payload.ViewOnly ? "true" : "false")}}}""";
+        if (screen is not null) await RemoteProtocol.WriteFrameAsync(screen, RemoteProtocol.FrameText, Encoding.UTF8.GetBytes(Start("screen")), ct).ConfigureAwait(false);
+        if (tray is not null) await RemoteProtocol.WriteFrameAsync(tray, RemoteProtocol.FrameText, Encoding.UTF8.GetBytes(Start(screen is null ? "full" : "companion")), ct).ConfigureAwait(false);
+
+        var send = new SemaphoreSlim(1, 1);
+        async Task SendUpAsync(byte[] data, bool text, CancellationToken token)
+        {
+            await send.WaitAsync(token).ConfigureAwait(false);
+            try { await socket.SendAsync(data, text ? WebSocketMessageType.Text : WebSocketMessageType.Binary, true, token).ConfigureAwait(false); }
+            finally { send.Release(); }
+        }
 
         using var end = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var up = Task.Run(async () =>
+        // Let the console know what this session can do.
+        var info = $$"""{"t":"info","signin":{{(companion ? "false" : "true")}},"extras":{{(companion ? "true" : "false")}},"cad":{{(screen is not null ? "true" : "false")}}}""";
+        await SendUpAsync(Encoding.UTF8.GetBytes(info), true, end.Token).ConfigureAwait(false);
+
+        Task Up(Stream pipe) => Task.Run(async () =>
         {
             try
             {
                 while (!end.IsCancellationRequested && await RemoteProtocol.ReadFrameAsync(pipe, end.Token).ConfigureAwait(false) is { } frame)
-                {
-                    await socket.SendAsync(frame.Data, frame.Kind == RemoteProtocol.FrameText ? WebSocketMessageType.Text : WebSocketMessageType.Binary,
-                        true, end.Token).ConfigureAwait(false);
-                }
+                    await SendUpAsync(frame.Data, frame.Kind == RemoteProtocol.FrameText, end.Token).ConfigureAwait(false);
             }
             finally { await end.CancelAsync().ConfigureAwait(false); }
         }, CancellationToken.None);
-        var down = Task.Run(async () =>
+
+        var tasks = new List<Task>();
+        if (screen is not null) tasks.Add(Up(screen));
+        if (tray is not null) tasks.Add(Up(tray));
+        tasks.Add(Task.Run(async () =>
         {
             var buffer = new byte[64 * 1024];
             using var message = new MemoryStream();
@@ -146,15 +192,29 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
                         message.Write(buffer, 0, r.Count);
                     }
                     while (!r.EndOfMessage && message.Length < 65536);
-                    // Only small text messages (clicks, keys, chat) go down to the tray.
+                    // Only small text messages (clicks, keys, chat) go down to the PC's side.
                     if (r.MessageType != WebSocketMessageType.Text || message.Length > 8192) continue;
-                    await RemoteProtocol.WriteFrameAsync(pipe, RemoteProtocol.FrameText, message.ToArray(), end.Token).ConfigureAwait(false);
+                    var data = message.ToArray();
+                    var kind = KindOf(data);
+                    if (kind == "cad")
+                    {
+                        if (!payload.ViewOnly) ScreenHelper.SendCtrlAltDel(log);
+                        continue;
+                    }
+                    if (kind == "end")
+                    {
+                        if (screen is not null) await RemoteProtocol.WriteFrameAsync(screen, RemoteProtocol.FrameText, data, end.Token).ConfigureAwait(false);
+                        if (tray is not null) await RemoteProtocol.WriteFrameAsync(tray, RemoteProtocol.FrameText, data, end.Token).ConfigureAwait(false);
+                        continue;
+                    }
+                    var target = screen is not null && kind is not null && ScreenKinds.Contains(kind) ? screen : tray;
+                    if (target is not null) await RemoteProtocol.WriteFrameAsync(target, RemoteProtocol.FrameText, data, end.Token).ConfigureAwait(false);
                 }
             }
             finally { await end.CancelAsync().ConfigureAwait(false); }
-        }, CancellationToken.None);
+        }, CancellationToken.None));
 
-        try { await Task.WhenAll(up, down).ConfigureAwait(false); }
+        try { await Task.WhenAll(tasks).ConfigureAwait(false); }
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or InvalidDataException) { }
         if (socket.State == WebSocketState.Open)
         {
@@ -162,5 +222,29 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
             catch (WebSocketException) { }
         }
         log.LogInformation("Remote session {Session} ended", payload.SessionId);
+    }
+
+    private static string? KindOf(byte[] json)
+    {
+        try
+        {
+            var reader = new System.Text.Json.Utf8JsonReader(json);
+            while (reader.Read())
+                if (reader.TokenType == System.Text.Json.JsonTokenType.PropertyName && reader.CurrentDepth == 1 && reader.ValueTextEquals("t"))
+                    return reader.Read() && reader.TokenType == System.Text.Json.JsonTokenType.String ? reader.GetString() : null;
+        }
+        catch (System.Text.Json.JsonException) { }
+        return null;
+    }
+
+    /// <summary>The screen helper's pipe is for SYSTEM only; the tray's is for signed-in users too.</summary>
+    [SupportedOSPlatform("windows")]
+    private static NamedPipeServerStream CreatePipe(string name, bool systemOnly)
+    {
+        var security = new PipeSecurity();
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+        if (!systemOnly)
+            security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.InteractiveSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 1 << 20, 1 << 16, security);
     }
 }
