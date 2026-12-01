@@ -111,7 +111,11 @@ jobs:
           # 1. Last release: server and agent, as people have them today
           Install "/i `"$old\DeviceHaven-Server.msi`" /qn /l*v `"$logs\old-server-install.log`""
           WaitFor { Invoke-RestMethod https://localhost:8443/api/health } 90 'old server' | Out-Null
-          $code = Invoke-RestMethod -Method Post https://localhost:8443/api/admin/enrollment-codes -ContentType 'application/json' -Body '{"validHours":1,"maxUses":5}'
+          # 0.3 needs sign-in: make an API key with the old server's own tool.
+          $key = (& "$env:ProgramFiles\DeviceHaven\Server\DeviceHaven.Server.exe" create-api-key --name build-test --role admin | Select-Object -Last 1).Trim()
+          if ($key -notlike 'dhk_*') { throw "Old server's create-api-key didn't return a key: '$key'" }
+          $script:auth = @{ Authorization = "Bearer $key" }
+          $code = Post 'enrollment-codes' '{"validHours":1,"maxUses":5}'
           Install "/i `"$old\DeviceHaven-Agent.msi`" /qn SERVERURL=`"https://localhost:8443`" FINGERPRINT=`"$($code.fingerprint)`" ENROLLCODE=`"$($code.code)`" /l*v `"$logs\old-agent-install.log`""
           $first = WaitFor { @(Api 'devices') | Where-Object { $_.hostname } | Select-Object -First 1 } 120 'device from the old agent'
           "Old release: enrolled {0} with agent {1}" -f $first.hostname, $first.agentVersion
@@ -123,14 +127,15 @@ jobs:
           Install "/i `"$msi\DeviceHaven-Server.msi`" /qn /l*v `"$logs\server-upgrade.log`""
           WaitFor { Invoke-RestMethod https://localhost:8443/api/health } 90 'upgraded server' | Out-Null
 
-          # From 0.3 the admin API needs sign-in. Unsigned requests must be refused...
+          # The admin API still needs sign-in, and the old API key still works after the upgrade.
           try { Invoke-RestMethod https://localhost:8443/api/admin/devices | Out-Null; throw 'Admin API answered without sign-in' }
           catch { if ($_.Exception.Response.StatusCode.value__ -ne 401) { throw } }
-          "Admin API refuses requests without sign-in"
-          # ...and the server's break-glass tool makes an API key for scripts like this one.
-          $key = (& "$env:ProgramFiles\DeviceHaven\Server\DeviceHaven.Server.exe" create-api-key --name build-test --role admin | Select-Object -Last 1).Trim()
-          if ($key -notlike 'dhk_*') { throw "create-api-key didn't return a key: '$key'" }
-          $script:auth = @{ Authorization = "Bearer $key" }
+          "Admin API refuses requests without sign-in; the API key from 0.3 still works"
+          # The agent-only port: no console there.
+          try { Invoke-RestMethod https://localhost:8444/ | Out-Null; throw 'The agent port showed the console' }
+          catch { if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw } }
+          if ((Invoke-RestMethod https://localhost:8444/api/health).status -ne 'ok') { throw 'Agent port not answering' }
+          "Agent-only port 8444: health OK, console not there"
           $status = Invoke-RestMethod https://localhost:8443/api/auth/status
           if (-not $status.setupRequired) { throw 'First-run setup should still be offered' }
           "API key created with the server tool; first-run setup is waiting"

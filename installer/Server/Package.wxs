@@ -92,6 +92,11 @@
                               Program="[#ServerExeFile]" Port="[PORT]" Protocol="tcp" Scope="any" Profile="domain" />
         <fw:FirewallException Id="ServerFirewallPrivate" Name="DeviceHaven Server (private)"
                               Program="[#ServerExeFile]" Port="[PORT]" Protocol="tcp" Scope="any" Profile="private" />
+        <!-- Agents-only port: forward it on your router for PCs at other homes. It never serves the console. -->
+        <fw:FirewallException Id="AgentPortDomain" Name="DeviceHaven Server agents (domain)"
+                              Program="[#ServerExeFile]" Port="8444" Protocol="tcp" Scope="any" Profile="domain" />
+        <fw:FirewallException Id="AgentPortPrivate" Name="DeviceHaven Server agents (private)"
+                              Program="[#ServerExeFile]" Port="8444" Protocol="tcp" Scope="any" Profile="private" />
       </Component>
 
       <Component Id="ServerAppSettings" Directory="INSTALLFOLDER" Bitness="always64">

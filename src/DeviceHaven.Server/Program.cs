@@ -17,7 +17,10 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 
 builder.Host.UseWindowsService(o => o.ServiceName = "DeviceHavenServer");
 // Command-line tools (setup-code, fingerprint...) print only their answer.
-if (args.Length > 0 && ServerCli.IsCommand(args[0])) builder.Logging.SetMinimumLevel(LogLevel.Warning);
+if (args.Length > 0 && ServerCli.IsCommand(args[0])) builder.Logging.SetMinimumLevel(LogLevel.Error);
+// Linux has no DPAPI: the keys are protected by the locked data folder instead, so this warning is expected.
+if (!OperatingSystem.IsWindows())
+    builder.Logging.AddFilter("Microsoft.AspNetCore.DataProtection.KeyManagement.XmlKeyManager", LogLevel.Error);
 builder.Host.UseSystemd();   // Linux (the .deb): proper start-up and shutdown under systemd
 if (OperatingSystem.IsWindows() && !builder.Environment.IsEnvironment("Testing"))
     builder.Configuration.AddInMemoryCollection(ServerInstallerSettings.ReadFromRegistry());
