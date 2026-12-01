@@ -420,6 +420,7 @@ public static class AdminEndpoints
 
         ImagingEndpoints.MapImagingAdmin(admin);
         SecurityEndpoints.MapSecurityAdmin(admin);
+        BackupEndpoints.MapBackupAdmin(admin);
         ImagingEndpoints.MapNetworkBootAdmin(admin);
 
         // ---------- Wake-on-LAN ----------

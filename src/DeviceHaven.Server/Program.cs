@@ -33,6 +33,9 @@ builder.Services.Configure<ServerOptions>(builder.Configuration.GetSection(Serve
 var options = builder.Configuration.GetSection(ServerOptions.Section).Get<ServerOptions>() ?? new ServerOptions();
 var dataDirectory = options.ResolveDataDirectory();
 
+// A restore chosen in the console (or with the restore command) is put in place before anything opens the files.
+var restoredFrom = args.Length > 0 && ServerCli.IsCommand(args[0]) ? null : BackupService.ApplyPendingRestore(dataDirectory);
+
 // Keys that protect the certificate password. On Windows they are themselves
 // encrypted with the machine's DPAPI key, so copying the folder isn't enough.
 var dataProtection = builder.Services.AddDataProtection()
@@ -60,6 +63,8 @@ builder.Services.AddSingleton<DeviceHaven.Server.Imaging.NetworkBoot>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Imaging.NetworkBoot>());
 builder.Services.AddSingleton(new DeviceHaven.Server.Imaging.ImagingFiles(Path.Combine(dataDirectory, "imaging")));
 builder.Services.AddSingleton<DeviceHaven.Server.Security.EscrowService>();
+builder.Services.AddSingleton(sp => new BackupService(dataDirectory, sp.GetRequiredService<Store>(), sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<BackupService>>()));
+builder.Services.AddHostedService<BackupScheduler>();
 builder.Services.AddSingleton<Scheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Scheduler>());
 builder.Services.AddSingleton(new PackageFiles(Path.Combine(dataDirectory, "packages"), Math.Clamp(options.PackageMaxMB, 1, 8192) * 1024L * 1024L));
@@ -126,6 +131,8 @@ var app = builder.Build();
 app.Lifetime.ApplicationStopping.Register(() => app.Services.GetRequiredService<LiveHub>().DisconnectAll());
 
 app.Services.GetRequiredService<Database>().Migrate();
+if (restoredFrom is not null)
+    app.Services.GetRequiredService<Store>().Audit("server", "backup.restored", null, $"The files that were replaced are kept in {restoredFrom}");
 
 if (args.Length > 0 && ServerCli.IsCommand(args[0]))
     return ServerCli.Run(args, app.Services);

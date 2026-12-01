@@ -21,7 +21,15 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
     public const string RemoteIpHeader = "X-Test-Remote-IP";
     public const string LocalPortHeader = "X-Test-Local-Port";
 
-    public string DataDirectory { get; } = Path.Combine(Path.GetTempPath(), "devicehaven-tests", Guid.NewGuid().ToString("N"));
+    public string DataDirectory { get; }
+    private readonly bool _keepData;
+
+    /// <summary>A fresh server, or (for restart tests) one on an existing data folder that is left in place afterwards.</summary>
+    public TestServerFactory(string? dataDirectory = null, bool keepData = false)
+    {
+        DataDirectory = dataDirectory ?? Path.Combine(Path.GetTempPath(), "devicehaven-tests", Guid.NewGuid().ToString("N"));
+        _keepData = keepData;
+    }
     public FakeTimeProvider Time { get; } = new(new DateTimeOffset(2026, 11, 25, 18, 0, 0, TimeSpan.Zero));
     public FakeAlertSender Alerts { get; } = new();
 
@@ -67,6 +75,7 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
+        if (_keepData) return;
         try { Directory.Delete(DataDirectory, recursive: true); } catch (IOException) { }
     }
 
