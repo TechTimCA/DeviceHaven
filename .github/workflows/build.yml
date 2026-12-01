@@ -267,7 +267,7 @@ jobs:
 
           $proc = Get-Process -Name DeviceHaven.Agent
           "Agent memory: {0:N0} MB working set, {1:N0} MB private" -f ($proc.WorkingSet64 / 1MB), ($proc.PrivateMemorySize64 / 1MB)
-          if ($proc.WorkingSet64 -gt 40MB) { throw 'The agent is using more than 40 MB of memory' }
+          if ($proc.WorkingSet64 -gt 30MB) { throw 'The agent is using more than 30 MB of memory' }
 
           # 3c. Self-update: give the server a newer agent; the PC must update itself with no help
           $pkg = "$env:ProgramFiles\DeviceHaven\Server\agent"

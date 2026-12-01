@@ -103,6 +103,7 @@
     alerts: ['Alerts', 'Problems on your PCs, and where you hear about them'],
     reports: ['Reports', 'Patch status, health, hardware and software, ready to export'],
     apps: ['Apps', 'Install apps on any PC, and choose what people can install themselves'],
+    packages: ['Packages', 'Your own MSI and EXE installers, sent to any PC'],
     scripts: ['Scripts', 'Run PowerShell on your PCs and see what it prints'],
     groups: ['Groups & rings', 'Who gets updates first, what installs on its own, and when'],
     messages: ['Messages & restarts', 'Tell users something, or ask PCs to restart'],
@@ -126,6 +127,7 @@
     if (view === 'groups') loadGroups();
     if (view === 'alerts') loadAlerts();
     if (view === 'apps') loadCatalog();
+    if (view === 'packages') loadPackages();
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
   }
@@ -602,6 +604,223 @@
     $('appjob-sent').textContent = `${uninstall ? 'Removing' : 'Installing'} on ${r.devices} PC${r.devices === 1 ? '' : 's'}. Users get a notification when it's done.`;
     $('appjob-sent').hidden = false;
     setTimeout(() => { $('appjob-sent').hidden = true; }, 6000);
+  });
+
+  // ---------- Your own packages ----------
+
+  let editingPackage = null;
+  let openPackage = null;
+
+  /** Uploads a file as the request body, reporting progress (fetch can't). */
+  function upload(path, file, onProgress) {
+    return new Promise((resolve, reject) => {
+      const x = new XMLHttpRequest();
+      x.open('POST', `/api/admin/${path}`);
+      x.setRequestHeader('X-DeviceHaven', '1');
+      x.setRequestHeader('Content-Type', 'application/octet-stream');
+      x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+      x.onload = () => {
+        let body = null;
+        try { body = JSON.parse(x.responseText); } catch { /* not JSON */ }
+        if (x.status === 200) { resolve(body); return; }
+        if (x.status === 401) startAuth();
+        const message = body?.message || `Upload failed (${x.status})`;
+        showNotice(message);
+        reject(new Error(message));
+      };
+      x.onerror = () => { showNotice('The upload stopped: the connection to the server was lost.'); reject(new Error('network')); };
+      x.send(file);
+    });
+  }
+
+  function groupNames(ids) {
+    if (!ids.length) return 'Only when you send it';
+    return ids.map((id) => state.groups.find((g) => g.id === id)?.name ?? `Group ${id}`).join(', ');
+  }
+
+  function packageCounts(p) {
+    const parts = [];
+    if (p.installed) parts.push(`${p.installed} installed`);
+    if (p.waiting) parts.push(`${p.waiting} waiting`);
+    if (p.failed) parts.push(`${p.failed} failed`);
+    return parts.join(' · ') || '–';
+  }
+
+  async function loadPackages() {
+    if (!state.groups.length) { try { state.groups = await api('groups'); } catch { /* shown when signed in */ } }
+    const data = await api('packages');
+    state.packages = data.packages;
+    state.packageMaxMB = data.maxMB;
+    $('packages').replaceChildren(...data.packages.map((p) => el('tr', {},
+      el('td', { class: 'name' }, p.name),
+      el('td', {}, p.version),
+      el('td', {}, p.kind.toUpperCase()),
+      el('td', {}, bytes(p.sizeBytes)),
+      el('td', {}, groupNames(p.groupIds)),
+      el('td', { class: p.failed ? 'warn' : '' }, packageCounts(p)),
+      el('td', {}, el('button', { type: 'button', class: 'btn small', onclick: () => showPackage(p.id) }, 'Open')))));
+    $('no-packages').hidden = data.packages.length > 0;
+    if (!editingPackage) resetPackageForm();
+    if (openPackage) showPackage(openPackage, false);
+  }
+
+  function groupBoxes(selected) {
+    $('pkg-groups').replaceChildren(...state.groups.map((g) => {
+      const box = el('input', { type: 'checkbox', value: g.id });
+      box.checked = selected.includes(g.id);
+      return el('label', {}, box, `${g.name} (${g.deviceCount ?? g.devices ?? 0} PCs)`);
+    }));
+  }
+
+  function resetPackageForm() {
+    editingPackage = null;
+    $('pkg-title').textContent = 'Upload a package';
+    $('pkg-file-wrap').hidden = false;
+    $('pkg-file').value = '';
+    for (const id of ['pkg-name', 'pkg-version', 'pkg-install', 'pkg-uninstall', 'pkg-detect']) $(id).value = '';
+    $('pkg-timeout').value = 60;
+    $('pkg-save').textContent = 'Upload';
+    $('pkg-cancel').hidden = true;
+    groupBoxes([]);
+  }
+
+  function editPackage(p) {
+    editingPackage = p;
+    $('pkg-title').textContent = `Settings for ${p.name}`;
+    $('pkg-file-wrap').hidden = true;
+    $('pkg-name').value = p.name;
+    $('pkg-version').value = p.version;
+    $('pkg-install').value = p.installArgs ?? '';
+    $('pkg-uninstall').value = p.uninstallArgs ?? '';
+    $('pkg-detect').value = p.detectName ?? '';
+    $('pkg-timeout').value = p.timeoutMinutes;
+    $('pkg-save').textContent = 'Save settings';
+    $('pkg-cancel').hidden = false;
+    groupBoxes(p.groupIds);
+    $('pkg-form').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  $('pkg-file').addEventListener('change', () => {
+    const f = $('pkg-file').files[0];
+    if (!f) return;
+    if (!$('pkg-name').value) $('pkg-name').value = f.name.replace(/\.(msi|exe)$/i, '');
+    const exe = /\.exe$/i.test(f.name);
+    $('pkg-install').placeholder = exe ? 'Required for an EXE, e.g. /S' : '/qn /norestart';
+    $('pkg-uninstall').placeholder = exe ? 'e.g. /S' : '/qn /norestart';
+  });
+
+  $('pkg-cancel').addEventListener('click', resetPackageForm);
+
+  $('pkg-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const settings = {
+      name: $('pkg-name').value.trim(),
+      version: $('pkg-version').value.trim(),
+      installArgs: $('pkg-install').value.trim(),
+      uninstallArgs: $('pkg-uninstall').value.trim(),
+      detectName: $('pkg-detect').value.trim(),
+      timeoutMinutes: Number($('pkg-timeout').value),
+      groupIds: [...$('pkg-groups').querySelectorAll('input:checked')].map((b) => Number(b.value)),
+    };
+    let saved;
+    if (editingPackage) {
+      saved = await api(`packages/${editingPackage.id}`, { method: 'PUT', body: JSON.stringify(settings) });
+    } else {
+      const file = $('pkg-file').files[0];
+      if (!file) { showNotice('Choose the .msi or .exe file to upload.'); return; }
+      if (state.packageMaxMB && file.size > state.packageMaxMB * 1048576) { showNotice(`That file is bigger than the ${state.packageMaxMB} MB limit.`); return; }
+      const q = new URLSearchParams({ fileName: file.name, timeoutMinutes: String(settings.timeoutMinutes), groups: settings.groupIds.join(',') });
+      for (const k of ['name', 'version', 'installArgs', 'uninstallArgs', 'detectName']) if (settings[k]) q.set(k, settings[k]);
+      const bar = $('pkg-progress');
+      bar.hidden = false; bar.value = 0;
+      $('pkg-save').disabled = true;
+      try { saved = await upload(`packages?${q}`, file, (f) => { bar.value = f; }); }
+      catch { return; }
+      finally { bar.hidden = true; $('pkg-save').disabled = false; }
+    }
+    $('pkg-saved').textContent = editingPackage ? 'Saved' : `Uploaded ${saved.name}`;
+    $('pkg-saved').hidden = false;
+    setTimeout(() => { $('pkg-saved').hidden = true; }, 4000);
+    resetPackageForm();
+    await loadPackages();
+    showPackage(saved.id);
+  });
+
+  function jobLabel(d) {
+    if (d.status === 'pending') return 'Waiting for the PC';
+    if (d.status === 'sent') return d.action === 'install' ? 'Installing…' : 'Removing…';
+    return d.message ?? (d.status === 'done' ? 'Done' : 'Failed');
+  }
+
+  async function showPackage(id, scroll = true) {
+    let data;
+    try { data = await api(`packages/${id}`); } catch { openPackage = null; $('pkg-detail').hidden = true; return; }
+    const p = data.package;
+    openPackage = p.id;
+    $('pd-title').textContent = `${p.name} ${p.version}`;
+    $('pd-meta').replaceChildren(
+      `${p.fileName} · ${p.kind.toUpperCase()} · ${bytes(p.sizeBytes)} · uploaded ${ago(p.addedAt)} by ${p.addedBy}`, el('br'),
+      'Install: ', el('code', {}, p.installArgs ?? '/qn /norestart'),
+      ' · Programs list name: ', p.detectName ?? p.name, ' · Installs on its own in: ', groupNames(p.groupIds), el('br'),
+      'SHA-256 ', el('span', { class: 'fingerprint' }, p.sha256));
+    $('pd-devices').replaceChildren(...data.devices.map((d) => el('tr', {},
+      el('td', { class: 'name' }, d.hostname),
+      el('td', {}, d.action === 'install' ? 'Install' : 'Remove'),
+      el('td', {}, d.version),
+      el('td', { class: d.status === 'failed' ? 'warn' : '' }, jobLabel(d)),
+      el('td', {}, ago(d.completedAt ?? d.at)),
+      el('td', {}, d.by))));
+    $('pd-none').hidden = data.devices.length > 0;
+    $('pd-version').value = '';
+    $('pd-file').value = '';
+    $('pkg-detail').hidden = false;
+    if (scroll || !$('pd-pcs').children.length) pcCheckboxes('pd-pcs');
+    if (scroll) $('pkg-detail').scrollIntoView({ behavior: 'smooth' });
+    // Keep the per-PC results fresh while anything is still running.
+    clearTimeout(showPackage.timer);
+    if (data.devices.some((d) => d.status === 'pending' || d.status === 'sent'))
+      showPackage.timer = setTimeout(() => { if (openPackage === p.id && !$('view-packages').hidden) loadPackages(); }, 5000);
+  }
+
+  $('pd-close').addEventListener('click', () => { openPackage = null; $('pkg-detail').hidden = true; });
+
+  async function sendPackage(uninstall) {
+    const p = state.packages.find((x) => x.id === openPackage);
+    if (!p) return;
+    const deviceIds = chosenDevices('pd-pcs');
+    if (deviceIds && deviceIds.length === 0) { showNotice('Pick at least one PC.'); return; }
+    if (uninstall && !window.confirm(`Remove ${p.name} from ${deviceIds ? deviceIds.length : 'every'} PC?`)) return;
+    const r = await api(`packages/${p.id}/jobs`, { method: 'POST', body: JSON.stringify({ deviceIds, uninstall }) });
+    $('pd-sent').textContent = `${uninstall ? 'Removing from' : 'Installing on'} ${r.devices} PC${r.devices === 1 ? '' : 's'}.`;
+    $('pd-sent').hidden = false;
+    setTimeout(() => { $('pd-sent').hidden = true; }, 6000);
+    loadPackages();
+  }
+
+  $('pd-install').addEventListener('click', () => sendPackage(false));
+  $('pd-remove').addEventListener('click', () => sendPackage(true));
+  $('pd-edit').addEventListener('click', () => { const p = state.packages.find((x) => x.id === openPackage); if (p) editPackage(p); });
+
+  $('pd-upload').addEventListener('click', async () => {
+    const file = $('pd-file').files[0];
+    const version = $('pd-version').value.trim();
+    if (!file || !version) { showNotice('Choose the new installer and type its version.'); return; }
+    const bar = $('pd-progress');
+    bar.hidden = false; bar.value = 0;
+    try {
+      await upload(`packages/${openPackage}/file?${new URLSearchParams({ fileName: file.name, version })}`, file, (f) => { bar.value = f; });
+      showNotice(`Version ${version} uploaded. PCs in its groups get it at their next check-in.`);
+    } catch { return; } finally { bar.hidden = true; }
+    loadPackages();
+  });
+
+  $('pd-delete').addEventListener('click', async () => {
+    const p = state.packages.find((x) => x.id === openPackage);
+    if (!p || !window.confirm(`Delete ${p.name}? It stays installed on PCs that have it, but you won't be able to send or remove it from here.`)) return;
+    await api(`packages/${p.id}`, { method: 'DELETE' });
+    openPackage = null;
+    $('pkg-detail').hidden = true;
+    loadPackages();
   });
 
   // ---------- Scripts ----------

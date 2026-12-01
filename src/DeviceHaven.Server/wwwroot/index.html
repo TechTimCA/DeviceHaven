@@ -75,6 +75,7 @@
       <a href="#alerts" data-view="alerts">Alerts <span id="nav-alerts" class="badge warn" hidden></span></a>
       <a href="#reports" data-view="reports">Reports</a>
       <a href="#apps" data-view="apps">Apps</a>
+      <a href="#packages" data-view="packages">Packages</a>
       <a href="#scripts" data-view="scripts">Scripts</a>
       <a href="#messages" data-view="messages">Messages &amp; restarts</a>
       <a href="#add" data-view="add">Add devices</a>
@@ -442,6 +443,78 @@
           <button class="btn danger" type="submit" data-action="uninstall">Remove</button>
           <span id="appjob-sent" class="ok" hidden></span>
         </div>
+      </form>
+    </section>
+
+    <!-- Your own packages -->
+    <section id="view-packages" class="view" hidden>
+      <div class="card">
+        <div class="card-head"><h2>Your packages</h2><span class="muted small">MSI and EXE installers you upload. PCs download them only from this server and check their fingerprint before running them.</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Package</th><th>Version</th><th>Type</th><th>Size</th><th>Installs on its own in</th><th>On PCs</th><th></th></tr></thead>
+          <tbody id="packages"></tbody>
+        </table></div>
+        <p id="no-packages" class="empty" hidden>No packages yet. Upload an MSI or EXE below.</p>
+      </div>
+
+      <div class="card pad" id="pkg-detail" hidden>
+        <div class="card-head flush"><h2 id="pd-title">Package</h2><button type="button" class="btn small" id="pd-close">Close</button></div>
+        <p class="muted small" id="pd-meta"></p>
+        <div class="admin-only">
+          <h3>Send to PCs</h3>
+          <div class="targets" id="pd-pcs"></div>
+          <div class="row-actions left">
+            <button type="button" class="btn primary" id="pd-install">Install</button>
+            <button type="button" class="btn danger" id="pd-remove">Remove</button>
+            <span id="pd-sent" class="ok" hidden></span>
+          </div>
+          <h3>Upload a newer version</h3>
+          <div class="inline-form">
+            <label>Installer <input type="file" id="pd-file" accept=".msi,.exe"></label>
+            <label>New version <input id="pd-version" maxlength="50" placeholder="e.g. 2.1"></label>
+            <button type="button" class="btn" id="pd-upload">Upload new version</button>
+          </div>
+          <progress id="pd-progress" max="1" value="0" hidden></progress>
+        </div>
+        <h3>On each PC</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>PC</th><th>Job</th><th>Version</th><th>Result</th><th>When</th><th>By</th></tr></thead>
+          <tbody id="pd-devices"></tbody>
+        </table></div>
+        <p id="pd-none" class="empty" hidden>Not sent to any PC yet.</p>
+        <div class="row-actions admin-only">
+          <button type="button" class="btn" id="pd-edit">Edit settings</button>
+          <button type="button" class="btn danger" id="pd-delete">Delete package</button>
+        </div>
+      </div>
+
+      <form class="card pad narrow admin-only" id="pkg-form">
+        <h2 id="pkg-title">Upload a package</h2>
+        <label id="pkg-file-wrap">Installer (.msi or .exe) <input type="file" id="pkg-file" accept=".msi,.exe"></label>
+        <div class="grid2">
+          <label>Name <input id="pkg-name" maxlength="100" placeholder="e.g. Printer driver"></label>
+          <label>Version <input id="pkg-version" maxlength="50" placeholder="e.g. 2.0"></label>
+        </div>
+        <label>Silent install switches <input id="pkg-install" maxlength="1000" spellcheck="false">
+          <small id="pkg-install-hint">For an MSI, leave empty to use /qn /norestart. An EXE needs its own, for example /S, /quiet or /verysilent.</small></label>
+        <label>Uninstall switches <input id="pkg-uninstall" maxlength="1000" spellcheck="false">
+          <small>Added to the program's own uninstaller. For an MSI, leave empty to use /qn /norestart.</small></label>
+        <label>Name in Windows' Programs list <input id="pkg-detect" maxlength="200" placeholder="e.g. Contoso Printer Driver">
+          <small>Lets PCs that already have it skip the install, and finds it to remove it. Leave empty to use the package name.</small></label>
+        <label>Time limit (minutes) <input type="number" id="pkg-timeout" min="5" max="240" value="60" required>
+          <small>An installer still running after this is stopped. That usually means it's waiting for someone to click.</small></label>
+        <fieldset class="toggles">
+          <legend>Install on its own on every PC in</legend>
+          <div class="targets" id="pkg-groups"></div>
+          <small>PCs that join these groups later get it too, and newer versions you upload go out to them on their own. Removing it from a PC by hand sticks.</small>
+        </fieldset>
+        <progress id="pkg-progress" max="1" value="0" hidden></progress>
+        <div class="row-actions">
+          <button type="submit" class="btn primary" id="pkg-save">Upload</button>
+          <button type="button" class="btn" id="pkg-cancel" hidden>Cancel</button>
+          <span id="pkg-saved" class="ok" hidden></span>
+        </div>
+        <p class="muted small">PCs installed with ALLOWSCRIPTS=0 refuse your own packages, because an uploaded installer can run anything. Apps from the catalog still install there.</p>
       </form>
     </section>
 

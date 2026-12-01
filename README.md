@@ -16,13 +16,14 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Web console**: devices with online status, full inventory per device, enrolment codes with ready-to-copy install commands, agent settings and the audit log. Light and dark mode.
 - **Server** (Windows service): HTTPS with its own certificate, made on first start and trusted on the server so the console opens without a warning.
 - **Enrolment codes**: for one PC or a whole batch (up to 1,000), expiring after 1–168 hours, stored only as hashes.
-- **Agent** (Windows service): enrols once, then checks in on the schedule you set. Windows restarts it automatically if it ever stops.
+- **Agent** (Windows service): a 6 MB MSI using about 22 MB of memory when idle. Enrols once, then checks in on the schedule you set. Windows restarts it automatically if it ever stops.
 - **Inventory**: hardware, serial number, Windows version and build, disks and BitLocker status, drive health (SMART wear and errors), battery wear, Defender status, network adapters, logged-on user, and installed programs. Only changes are sent.
 - **Sign-in** with a password and an authenticator-app code, Admin and Read-only roles, and API keys for other tools.
 - **Updates**: app updates through winget and Windows updates, approved by you or automatically by group rules.
 - **Groups and rings**: put test PCs in their own group to get updates first, delay everyone else by a few days, skip drivers, and keep installs and forced restarts inside maintenance windows.
 - **Tray app** by the clock: notifications for updates, restarts (with snooze), health problems and your messages, plus an **Install software** menu for apps you allow.
 - **App catalog**: install or remove apps on any PC with one click, from a list of popular apps or any winget ID.
+- **Your own packages**: upload any MSI or EXE with its silent switches, send it to chosen PCs, or have it install on every PC in a group (new versions too).
 - **Scripts and remote tools**: run PowerShell on one PC or many and see the output; view and stop processes, start and stop services, and read the event log.
 - **Live connection**: jobs reach a PC within seconds instead of at its next check-in.
 - **Remote screen**: see and control a PC from the console, or just watch, with chat to the person there. They're asked to allow it unless the PC's group is set for unattended access.
@@ -87,8 +88,9 @@ DeviceHaven 1.0 is planned for **December 2027**, with one stage per quarter. Se
 
 | When | Release | What you get |
 |---|---|---|
-| Now | 0.6 previews | ✅ Everything above: installers, console, inventory, updates with rings, app catalog, scripts, alerts, reports, internet access, Linux server, agent self-update and remote screen |
-| Q1 2027 | 0.7 public beta | Lighter agent, your own MSI/EXE packages, signed MSIs |
+| Now | 0.7 previews | ✅ Everything above, including the lighter agent, your own MSI/EXE packages, internet access, Linux server, agent self-update and remote screen |
+| Next | 0.8 | Remote screen extras (monitors, files, clipboard, Ctrl+Alt+Del, two-way chat), scheduled jobs, Wake-on-LAN |
+| Q1 2027 | Public beta | Signed MSIs |
 | Q2 2027 | 0.8 | Server backup and restore, BitLocker keys and admin passwords |
 | Q3 2027 | 0.9 | Policies and a security score, security hardening |
 | Q4 2027 | 1.0 | Imaging (USB and network boot, zero-touch), macOS and Linux agent previews |
