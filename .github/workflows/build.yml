@@ -132,6 +132,15 @@ jobs:
               Start-Sleep -Seconds 10
             }
             Write-Host "msiexec $msiArgs failed with exit code $($p.ExitCode)"
+            # Show why: the lines around the first failure in the install log, and any crash in the event log.
+            if ($msiArgs -match '/l\*v "([^"]+)"' -and (Test-Path $Matches[1])) {
+              $lines = Get-Content $Matches[1]
+              $at = ($lines | Select-String -Pattern 'Return value 3' | Select-Object -First 1).LineNumber
+              if ($at) { $lines[[Math]::Max(0, $at - 40)..($at + 2)] | ForEach-Object { "  | $_" } }
+            }
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-10) } -ErrorAction SilentlyContinue |
+              Where-Object { $_.ProviderName -match 'DeviceHaven|Application Error|\.NET|MsiInstaller' -and $_.Level -le 3 } |
+              Select-Object -First 8 | ForEach-Object { "  event $($_.ProviderName): $($_.Message -replace '\s+', ' ')" }
             throw "msiexec failed with exit code $($p.ExitCode)"
           }
           $script:auth = @{}
