@@ -63,7 +63,7 @@ public sealed partial class Store
         try { CommandQueued?.Invoke(deviceId); } catch (InvalidOperationException) { }
     }
 
-    public Guid CreateCommand(Guid deviceId, string kind, string? payload, string createdBy, SqliteConnection? c = null, SqliteTransaction? tx = null)
+    public Guid CreateCommand(Guid deviceId, string kind, string? payload, string createdBy, SqliteConnection? c = null, SqliteTransaction? tx = null, DateTimeOffset? expiresAt = null)
     {
         if (!CommandKinds.All.Contains(kind)) throw new ArgumentException($"Unknown command kind {kind}", nameof(kind));
         var own = c is null;
@@ -74,9 +74,10 @@ public sealed partial class Store
             using var cmd = c.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT INTO commands (id, device_id, kind, payload, status, created_at, created_by)
-                VALUES ($id, $d, $k, $p, 'pending', $now, $by)
+                INSERT INTO commands (id, device_id, kind, payload, status, created_at, created_by, expires_at)
+                VALUES ($id, $d, $k, $p, 'pending', $now, $by, $exp)
                 """;
+            cmd.Parameters.AddWithValue("$exp", expiresAt is { } e ? e.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) : DBNull.Value);
             cmd.Parameters.AddWithValue("$id", id.ToString());
             cmd.Parameters.AddWithValue("$d", deviceId.ToString());
             cmd.Parameters.AddWithValue("$k", kind);
@@ -100,6 +101,19 @@ public sealed partial class Store
         var installsAllowed = InMaintenanceWindow(deviceId);
         using var c = Db.Open();
         using var tx = c.BeginTransaction();
+        using (var expire = c.CreateCommand())
+        {
+            // Scheduled jobs that waited too long for an offline PC are dropped, not run late.
+            expire.Transaction = tx;
+            expire.CommandText = """
+                UPDATE commands SET status = 'expired', completed_at = $now,
+                    result = 'Not run: the PC was offline until after this scheduled job''s catch-up time'
+                WHERE device_id = $d AND status = 'pending' AND expires_at IS NOT NULL AND expires_at < $now
+                """;
+            expire.Parameters.AddWithValue("$d", deviceId.ToString());
+            expire.Parameters.AddWithValue("$now", Now);
+            expire.ExecuteNonQuery();
+        }
         var list = new List<AgentCommand>();
         using (var read = c.CreateCommand())
         {

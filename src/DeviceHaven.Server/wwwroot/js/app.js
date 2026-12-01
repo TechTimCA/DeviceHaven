@@ -104,6 +104,7 @@
     reports: ['Reports', 'Patch status, health, hardware and software, ready to export'],
     apps: ['Apps', 'Install apps on any PC, and choose what people can install themselves'],
     packages: ['Packages', 'Your own MSI and EXE installers, sent to any PC'],
+    schedules: ['Schedules', 'Scripts, installs, restarts and wake-ups that run on their own'],
     scripts: ['Scripts', 'Run PowerShell on your PCs and see what it prints'],
     groups: ['Groups & rings', 'Who gets updates first, what installs on its own, and when'],
     messages: ['Messages & restarts', 'Tell users something, or ask PCs to restart'],
@@ -128,6 +129,7 @@
     if (view === 'alerts') loadAlerts();
     if (view === 'apps') loadCatalog();
     if (view === 'packages') loadPackages();
+    if (view === 'schedules') loadSchedules();
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
   }
@@ -604,6 +606,192 @@
     $('appjob-sent').textContent = `${uninstall ? 'Removing' : 'Installing'} on ${r.devices} PC${r.devices === 1 ? '' : 's'}. Users get a notification when it's done.`;
     $('appjob-sent').hidden = false;
     setTimeout(() => { $('appjob-sent').hidden = true; }, 6000);
+  });
+
+  // ---------- Scheduled jobs ----------
+
+  const jobKinds = {
+    script: 'Run a script',
+    'package.install': 'Install a package',
+    'package.uninstall': 'Remove a package',
+    restart: 'Restart PCs',
+    wake: 'Wake PCs up',
+    'updates.scan': 'Check for updates',
+  };
+  let editingSchedule = null;
+
+  $('sj-days').replaceChildren(...dayNames.map((name, i) =>
+    el('label', {}, el('input', { type: 'checkbox', value: i }), name)));
+
+  function whenText(w) {
+    const days = w.days ? [...w.days].sort().map((d) => dayNames[d]).join(', ') : '';
+    switch (w.repeat) {
+      case 'once': return `Once, ${new Date(`${w.date}T${w.time}`).toLocaleDateString()} at ${w.time}`;
+      case 'daily': return `Every day at ${w.time}`;
+      case 'weekly': return `${days} at ${w.time}`;
+      case 'monthly': return `Day ${w.dayOfMonth} of each month at ${w.time}`;
+      default: return w.repeat;
+    }
+  }
+
+  function targetText(t) {
+    if (t.allPcs) return 'All PCs';
+    const parts = [];
+    for (const g of t.groupIds ?? []) parts.push(state.groups.find((x) => x.id === g)?.name ?? `Group ${g}`);
+    for (const d of t.deviceIds ?? []) parts.push(state.devices.find((x) => x.id === d)?.hostname ?? 'a removed PC');
+    return parts.join(', ') || 'No PCs';
+  }
+
+  function jobText(j) {
+    if (j.kind === 'script') return `Run "${state.scripts?.find((s) => String(s.id) === j.itemId)?.name ?? 'a deleted script'}"`;
+    if (j.kind.startsWith('package.')) {
+      const p = state.packages?.find((x) => x.id === j.itemId);
+      return `${j.kind === 'package.install' ? 'Install' : 'Remove'} ${p ? `${p.name} ${p.version}` : 'a deleted package'}`;
+    }
+    if (j.kind === 'restart') return `Restart within ${j.restartMinutes} min`;
+    return jobKinds[j.kind] ?? j.kind;
+  }
+
+  async function loadSchedules() {
+    const [data, scripts, packages] = await Promise.all([api('schedules'), api('scripts'), api('packages')]);
+    if (!state.groups.length) state.groups = await api('groups');
+    if (!state.devices.length) state.devices = await api('devices');
+    state.scripts = scripts;
+    state.packages = packages.packages;
+    state.schedules = data.schedules;
+    $('sj-zone').textContent = `Times are in the server's time zone: ${data.timeZone}.`;
+    const admin = state.me?.role === 'admin';
+    $('schedules').replaceChildren(...data.schedules.map((j) => el('tr', { class: j.enabled ? '' : 'muted' },
+      el('td', { class: 'name' }, j.name),
+      el('td', {}, jobText(j), j.wakeFirst ? el('div', { class: 'muted small' }, 'Wakes PCs 5 minutes first') : null),
+      el('td', {}, targetText(j.targets)),
+      el('td', {}, whenText(j.when)),
+      el('td', {}, j.enabled && j.nextRunAt ? new Date(j.nextRunAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : (j.enabled ? '–' : 'Paused')),
+      el('td', {}, j.lastRunAt ? ago(j.lastRunAt) : 'Not yet', j.lastResult ? el('div', { class: 'muted small' }, j.lastResult) : null),
+      el('td', {}, el('div', { class: 'row-actions' },
+        admin ? el('button', { type: 'button', class: 'btn small', onclick: async () => {
+          if (!window.confirm(`Run "${j.name}" now?`)) return;
+          const r = await api(`schedules/${j.id}/run`, { method: 'POST' });
+          showNotice(r.result);
+          loadSchedules();
+        } }, 'Run now') : null,
+        el('button', { type: 'button', class: 'btn small', onclick: () => editSchedule(j) }, admin ? 'Edit' : 'View'))))));
+    $('no-schedules').hidden = data.schedules.length > 0;
+    fillScheduleChoices();
+    if (!editingSchedule) resetScheduleForm();
+  }
+
+  function fillScheduleChoices() {
+    $('sj-script').replaceChildren(...(state.scripts ?? []).map((s) => el('option', { value: s.id }, s.name)));
+    $('sj-package').replaceChildren(...(state.packages ?? []).map((p) => el('option', { value: p.id }, `${p.name} ${p.version}`)));
+    $('sj-groups').replaceChildren(...state.groups.map((g) => el('label', {}, el('input', { type: 'checkbox', value: g.id }), `${g.name} (${g.deviceCount} PCs)`)));
+    $('sj-pcs').replaceChildren(...state.devices.filter((d) => !d.revoked).map((d) => el('label', {}, el('input', { type: 'checkbox', value: d.id }), d.hostname)));
+  }
+
+  function syncScheduleForm() {
+    const kind = $('sj-kind').value;
+    $('sj-script-wrap').hidden = kind !== 'script';
+    $('sj-package-wrap').hidden = !kind.startsWith('package.');
+    $('sj-restart-wrap').hidden = kind !== 'restart';
+    $('sj-wake-wrap').hidden = kind === 'wake';
+    const repeat = $('sj-repeat').value;
+    $('sj-date-wrap').hidden = repeat !== 'once';
+    $('sj-days').hidden = repeat !== 'weekly';
+    $('sj-dom-wrap').hidden = repeat !== 'monthly';
+    const all = $('sj-all').checked;
+    $('sj-choose').hidden = all;
+  }
+  for (const id of ['sj-kind', 'sj-repeat', 'sj-all']) $(id).addEventListener('change', syncScheduleForm);
+
+  function resetScheduleForm() {
+    editingSchedule = null;
+    $('sj-title').textContent = 'New scheduled job';
+    $('sj-name').value = '';
+    $('sj-kind').value = 'script';
+    $('sj-minutes').value = 30;
+    $('sj-message').value = '';
+    $('sj-all').checked = true;
+    $('sj-repeat').value = 'weekly';
+    $('sj-time').value = '03:00';
+    const tomorrow = new Date(Date.now() + 86400000);
+    $('sj-date').value = tomorrow.toISOString().slice(0, 10);
+    $('sj-days').querySelectorAll('input').forEach((b) => { b.checked = b.value === '0'; });
+    $('sj-dom').value = 1;
+    $('sj-wake').checked = false;
+    $('sj-catchup').value = 12;
+    $('sj-enabled').checked = true;
+    $('sj-delete').hidden = true;
+    $('sj-cancel').hidden = true;
+    syncScheduleForm();
+  }
+
+  function editSchedule(j) {
+    editingSchedule = j;
+    $('sj-title').textContent = `Edit "${j.name}"`;
+    $('sj-name').value = j.name;
+    $('sj-kind').value = j.kind;
+    if (j.kind === 'script') $('sj-script').value = j.itemId;
+    if (j.kind.startsWith('package.')) $('sj-package').value = j.itemId;
+    $('sj-minutes').value = j.restartMinutes ?? 30;
+    $('sj-message').value = j.message ?? '';
+    $('sj-all').checked = j.targets.allPcs;
+    $('sj-groups').querySelectorAll('input').forEach((b) => { b.checked = (j.targets.groupIds ?? []).includes(Number(b.value)); });
+    $('sj-pcs').querySelectorAll('input').forEach((b) => { b.checked = (j.targets.deviceIds ?? []).includes(b.value); });
+    $('sj-repeat').value = j.when.repeat;
+    $('sj-time').value = j.when.time;
+    if (j.when.date) $('sj-date').value = j.when.date;
+    $('sj-days').querySelectorAll('input').forEach((b) => { b.checked = (j.when.days ?? []).includes(Number(b.value)); });
+    $('sj-dom').value = j.when.dayOfMonth ?? 1;
+    $('sj-wake').checked = j.wakeFirst;
+    $('sj-catchup').value = j.catchUpHours;
+    $('sj-enabled').checked = j.enabled;
+    $('sj-delete').hidden = false;
+    $('sj-cancel').hidden = false;
+    syncScheduleForm();
+    $('schedule-form').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  $('sj-cancel').addEventListener('click', resetScheduleForm);
+
+  $('schedule-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const kind = $('sj-kind').value;
+    const repeat = $('sj-repeat').value;
+    const body = {
+      name: $('sj-name').value.trim(),
+      enabled: $('sj-enabled').checked,
+      kind,
+      itemId: kind === 'script' ? $('sj-script').value : kind.startsWith('package.') ? $('sj-package').value : null,
+      restartMinutes: kind === 'restart' ? Number($('sj-minutes').value) : null,
+      message: kind === 'restart' ? $('sj-message').value.trim() : null,
+      targets: $('sj-all').checked ? { allPcs: true } : {
+        allPcs: false,
+        groupIds: [...$('sj-groups').querySelectorAll('input:checked')].map((b) => Number(b.value)),
+        deviceIds: [...$('sj-pcs').querySelectorAll('input:checked')].map((b) => b.value),
+      },
+      when: {
+        repeat,
+        time: $('sj-time').value,
+        date: repeat === 'once' ? $('sj-date').value : null,
+        days: repeat === 'weekly' ? [...$('sj-days').querySelectorAll('input:checked')].map((b) => Number(b.value)) : null,
+        dayOfMonth: repeat === 'monthly' ? Number($('sj-dom').value) : null,
+      },
+      wakeFirst: $('sj-wake').checked,
+      catchUpHours: Number($('sj-catchup').value),
+    };
+    const saved = editingSchedule
+      ? await api(`schedules/${editingSchedule.id}`, { method: 'PUT', body: JSON.stringify(body) })
+      : await api('schedules', { method: 'POST', body: JSON.stringify(body) });
+    showNotice(saved.nextRunAt ? `Saved. Next run: ${new Date(saved.nextRunAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.` : 'Saved.');
+    resetScheduleForm();
+    loadSchedules();
+  });
+
+  $('sj-delete').addEventListener('click', async () => {
+    if (!editingSchedule || !window.confirm(`Delete "${editingSchedule.name}"? Jobs it already sent still run.`)) return;
+    await api(`schedules/${editingSchedule.id}`, { method: 'DELETE' });
+    resetScheduleForm();
+    loadSchedules();
   });
 
   // ---------- Your own packages ----------
@@ -1214,6 +1402,10 @@
     parts.push(el('div', { class: 'actions' },
       state.me?.role === 'admin' ? el('button', { type: 'button', class: 'btn small primary', onclick: () => openRemote(d, false) }, 'Remote screen') : null,
       state.me?.role === 'admin' ? el('button', { type: 'button', class: 'btn small', onclick: () => openRemote(d, true) }, 'View only') : null,
+      state.me?.role === 'admin' && !isOnline(d) ? el('button', { type: 'button', class: 'btn small', onclick: async () => {
+        const r = await api(`devices/${id}/wake`, { method: 'POST' });
+        showNotice(r.message);
+      } }, 'Wake up') : null,
       outdated(d) && state.me?.role === 'admin' ? el('button', { type: 'button', class: 'btn small primary', onclick: async () => {
         await api(`devices/${id}/update-agent`, { method: 'POST' });
         showNotice(`${d.hostname} will update its agent to ${state.agentUpdates.available.version} at its next check-in.`);

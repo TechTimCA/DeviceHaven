@@ -263,6 +263,33 @@ public sealed class Database
         AddColumnIfMissing(connection, "devices", "reboot_pending", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(connection, "devices", "updates_error", "TEXT");
 
+        // Version 0.8: scheduled jobs (commands that expire if a PC stays offline).
+        AddColumnIfMissing(connection, "commands", "expires_at", "TEXT");
+        using (var schedules = connection.CreateCommand())
+        {
+            schedules.CommandText = """
+                CREATE TABLE IF NOT EXISTS scheduled_jobs (
+                    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name            TEXT NOT NULL,
+                    enabled         INTEGER NOT NULL DEFAULT 1,
+                    kind            TEXT NOT NULL,
+                    item_id         TEXT,
+                    restart_minutes INTEGER,
+                    message         TEXT,
+                    targets         TEXT NOT NULL,
+                    schedule        TEXT NOT NULL,
+                    wake_first      INTEGER NOT NULL DEFAULT 0,
+                    catch_up_hours  INTEGER NOT NULL DEFAULT 12,
+                    last_run_at     TEXT,
+                    last_result     TEXT,
+                    woke_for        TEXT,
+                    created_at      TEXT NOT NULL,
+                    created_by      TEXT NOT NULL
+                );
+                """;
+            schedules.ExecuteNonQuery();
+        }
+
         // Version 0.7: your own MSI/EXE packages.
         using var packages = connection.CreateCommand();
         packages.CommandText = """

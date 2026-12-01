@@ -205,14 +205,14 @@ public sealed partial class Store
     }
 
     /// <summary>Sends the package to each PC (install or remove) and records it. Returns how many PCs got a job.</summary>
-    public int QueuePackageJob(SoftwarePackage package, bool install, IReadOnlyList<Guid> deviceIds, string actor)
+    public int QueuePackageJob(SoftwarePackage package, bool install, IReadOnlyList<Guid> deviceIds, string actor, DateTimeOffset? expiresAt = null)
     {
         var payload = JsonSerializer.Serialize(ToPayload(package), ProtocolJson.Default.PackagePayload);
         var kind = install ? CommandKinds.InstallPackage : CommandKinds.UninstallPackage;
         var count = 0;
         foreach (var device in deviceIds)
         {
-            var commandId = CreateCommand(device, kind, payload, actor);
+            var commandId = CreateCommand(device, kind, payload, actor, expiresAt: expiresAt);
             RecordDeployment(package, device, install ? "install" : "uninstall", commandId);
             count++;
         }

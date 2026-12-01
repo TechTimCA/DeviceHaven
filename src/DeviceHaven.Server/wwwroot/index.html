@@ -76,6 +76,7 @@
       <a href="#reports" data-view="reports">Reports</a>
       <a href="#apps" data-view="apps">Apps</a>
       <a href="#packages" data-view="packages">Packages</a>
+      <a href="#schedules" data-view="schedules">Schedules</a>
       <a href="#scripts" data-view="scripts">Scripts</a>
       <a href="#messages" data-view="messages">Messages &amp; restarts</a>
       <a href="#add" data-view="add">Add devices</a>
@@ -443,6 +444,73 @@
           <button class="btn danger" type="submit" data-action="uninstall">Remove</button>
           <span id="appjob-sent" class="ok" hidden></span>
         </div>
+      </form>
+    </section>
+
+    <!-- Scheduled jobs -->
+    <section id="view-schedules" class="view" hidden>
+      <div class="card">
+        <div class="card-head"><h2>Scheduled jobs</h2><span class="muted small" id="sj-zone"></span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Job</th><th>Does</th><th>On</th><th>When</th><th>Next run</th><th>Last run</th><th></th></tr></thead>
+          <tbody id="schedules"></tbody>
+        </table></div>
+        <p id="no-schedules" class="empty" hidden>No scheduled jobs yet. Add one below.</p>
+      </div>
+
+      <form class="card pad narrow admin-only" id="schedule-form">
+        <h2 id="sj-title">New scheduled job</h2>
+        <label>Name <input id="sj-name" required maxlength="100" placeholder="e.g. Sunday night clean-up"></label>
+        <label>What it does
+          <select id="sj-kind">
+            <option value="script">Run a script</option>
+            <option value="package.install">Install a package</option>
+            <option value="package.uninstall">Remove a package</option>
+            <option value="restart">Restart PCs</option>
+            <option value="updates.scan">Check for updates</option>
+            <option value="wake">Wake PCs up</option>
+          </select></label>
+        <label id="sj-script-wrap">Script <select id="sj-script"></select></label>
+        <label id="sj-package-wrap" hidden>Package <select id="sj-package"></select></label>
+        <div id="sj-restart-wrap" hidden>
+          <label>Give people this many minutes to restart <input type="number" id="sj-minutes" min="5" max="10080" value="30">
+            <small>They can snooze it from the tray until then.</small></label>
+          <label>Message <input id="sj-message" maxlength="500" placeholder="Scheduled restart from your IT admin."></label>
+        </div>
+        <fieldset class="toggles">
+          <legend>Runs on</legend>
+          <label class="check"><input type="checkbox" id="sj-all" checked> All PCs</label>
+          <div id="sj-choose" class="grid2" hidden>
+            <div><small>Groups (PCs added later are included)</small><div class="targets" id="sj-groups"></div></div>
+            <div><small>PCs</small><div class="targets" id="sj-pcs"></div></div>
+          </div>
+        </fieldset>
+        <fieldset class="toggles">
+          <legend>When</legend>
+          <div class="grid2">
+            <label>Repeat
+              <select id="sj-repeat">
+                <option value="once">Once</option>
+                <option value="daily">Every day</option>
+                <option value="weekly">On these days</option>
+                <option value="monthly">Once a month</option>
+              </select></label>
+            <label>Time <input type="time" id="sj-time" required value="03:00"></label>
+          </div>
+          <label id="sj-date-wrap" hidden>Date <input type="date" id="sj-date"></label>
+          <div class="days" id="sj-days"></div>
+          <label id="sj-dom-wrap" hidden>Day of the month <input type="number" id="sj-dom" min="1" max="28" value="1"></label>
+          <label class="check" id="sj-wake-wrap"><input type="checkbox" id="sj-wake"> Wake PCs up 5 minutes before</label>
+          <label>If a PC is off, run it when it comes back within this many hours <input type="number" id="sj-catchup" min="0" max="168" value="12">
+            <small>0 means only PCs that are on at the time. After that it's skipped on that PC, so nothing runs days late.</small></label>
+        </fieldset>
+        <label class="check"><input type="checkbox" id="sj-enabled" checked> Turned on</label>
+        <div class="row-actions">
+          <button type="submit" class="btn primary">Save job</button>
+          <button type="button" class="btn" id="sj-cancel" hidden>Cancel</button>
+          <button type="button" class="btn danger" id="sj-delete" hidden>Delete</button>
+        </div>
+        <p class="muted small">Wake-ups work for PCs with Wake-on-LAN turned on in their BIOS/UEFI. The server sends them on its own network; elsewhere, another PC that's on at the same place sends them.</p>
       </form>
     </section>
 

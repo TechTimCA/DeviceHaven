@@ -42,6 +42,8 @@ public sealed record CatalogUpdate(bool SelfService);
 public sealed record AppJobRequest(IReadOnlyList<string>? AppIds, IReadOnlyList<Guid>? DeviceIds, bool Uninstall = false);
 public sealed record PackageSettingsRequest(string? Name, string? Version, string? InstallArgs, string? UninstallArgs, string? DetectName, int? TimeoutMinutes, IReadOnlyList<long>? GroupIds);
 public sealed record PackageJobRequest(IReadOnlyList<Guid>? DeviceIds, bool Uninstall = false);
+public sealed record ScheduleRequest(string? Name, bool Enabled, string? Kind, string? ItemId, int? RestartMinutes, string? Message,
+    ScheduleTargets? Targets, ScheduleWhen? When, bool WakeFirst, int? CatchUpHours);
 public sealed record ScriptSaveRequest(string? Name, string? Description, string? Body, int TimeoutSeconds = 300);
 public sealed record ScriptRunRequest(long? ScriptId, string? Name, string? Body, int TimeoutSeconds, IReadOnlyList<Guid>? DeviceIds);
 public sealed record ToolRequest(string? Kind, int? Pid, string? Name, string? Action, string? Log, int? Hours, bool? ErrorsOnly);
@@ -416,6 +418,38 @@ public static class AdminEndpoints
             return Results.Ok(new { devices = count });
         });
 
+        // ---------- Wake-on-LAN ----------
+
+        admin.MapPost("/devices/{id:guid}/wake", async (Guid id, WakeService wake, HttpContext http) =>
+        {
+            var result = await wake.WakeAsync(id, Actor, http.RequestAborted);
+            return result.Sent ? Results.Ok(result) : AgentEndpoints.Error(409, "cant_wake", result.Message);
+        });
+
+        // ---------- Scheduled jobs ----------
+
+        admin.MapGet("/schedules", (Store store) => new { schedules = store.ListSchedules(), timeZone = store.Time.LocalTimeZone.DisplayName });
+
+        admin.MapPost("/schedules", (ScheduleRequest request, Store store) => SaveSchedule(null, request, store));
+        admin.MapPut("/schedules/{id:long}", (long id, ScheduleRequest request, Store store) =>
+            store.GetSchedule(id) is null ? Results.NotFound() : SaveSchedule(id, request, store));
+
+        admin.MapDelete("/schedules/{id:long}", (long id, Store store) =>
+        {
+            if (store.GetSchedule(id) is not { } job) return Results.NotFound();
+            store.DeleteSchedule(id);
+            store.Audit(Actor, "schedule.deleted", job.Name);
+            return Results.NoContent();
+        });
+
+        admin.MapPost("/schedules/{id:long}/run", async (long id, Store store, Scheduler scheduler, HttpContext http) =>
+        {
+            if (store.GetSchedule(id) is not { } job) return Results.NotFound();
+            var result = await scheduler.RunAsync(job, store.Time.GetUtcNow(), http.RequestAborted);
+            store.Audit(Actor, "schedule.run_now", job.Name, result);
+            return Results.Ok(new { result });
+        });
+
         // ---------- Scripts ----------
 
         admin.MapGet("/scripts", (Store store) => store.ListScripts());
@@ -684,6 +718,41 @@ public static class AdminEndpoints
             return AgentEndpoints.Error(400, "install_args", "Give the silent install switches for this EXE (for example /S, /quiet or /verysilent). Without them it would wait for someone to click through it.");
         if (s.TimeoutMinutes is < 5 or > 240) return AgentEndpoints.Error(400, "timeout", "The time limit must be 5–240 minutes.");
         return null;
+    }
+
+    private static IResult SaveSchedule(long? id, ScheduleRequest r, Store store)
+    {
+        var name = r.Name?.Trim();
+        if (string.IsNullOrEmpty(name) || name.Length > 100) return AgentEndpoints.Error(400, "name", "Give the job a name (up to 100 characters).");
+        if (r.Kind is not { } kind || !ScheduleKinds.All.Contains(kind)) return AgentEndpoints.Error(400, "kind", "Choose what the job does.");
+        if (r.When is not { } when) return AgentEndpoints.Error(400, "when", "Choose when it runs.");
+        if (when.Problem() is { } whenProblem) return AgentEndpoints.Error(400, "when", whenProblem);
+        var targets = r.Targets ?? new ScheduleTargets(false, null, null);
+        if (targets.IsEmpty) return AgentEndpoints.Error(400, "targets", "Choose which PCs it runs on.");
+        string? item = null;
+        switch (kind)
+        {
+            case ScheduleKinds.Script:
+                if (!long.TryParse(r.ItemId, out var scriptId) || store.ListScripts().All(x => x.Id != scriptId))
+                    return AgentEndpoints.Error(400, "item", "Choose a script from your library.");
+                item = scriptId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                break;
+            case ScheduleKinds.InstallPackage or ScheduleKinds.UninstallPackage:
+                if (!Guid.TryParse(r.ItemId, out var packageId) || store.GetPackage(packageId) is null)
+                    return AgentEndpoints.Error(400, "item", "Choose one of your packages.");
+                item = packageId.ToString();
+                break;
+        }
+        if (kind == ScheduleKinds.Restart && r.RestartMinutes is not (>= 5 and <= 10_080))
+            return AgentEndpoints.Error(400, "restart", "Give people between 5 minutes and 7 days to restart.");
+        if (r.CatchUpHours is < 0 or > 168) return AgentEndpoints.Error(400, "catch_up", "Catch-up time must be 0–168 hours.");
+        if (r.Message is { Length: > 500 }) return AgentEndpoints.Error(400, "message", "The message is over 500 characters.");
+
+        var save = new ScheduleSave(name, r.Enabled, kind, item, kind == ScheduleKinds.Restart ? r.RestartMinutes : null,
+            kind == ScheduleKinds.Restart ? Blank(r.Message) : null, targets, when, r.WakeFirst && kind != ScheduleKinds.Wake, r.CatchUpHours ?? 12);
+        var saved = store.SaveSchedule(id, save, Actor);
+        store.Audit(Actor, id is null ? "schedule.created" : "schedule.updated", name, $"{kind}, {when.Describe()}{(r.Enabled ? "" : ", paused")}");
+        return Results.Ok(store.GetSchedule(saved));
     }
 
     private static void AllowBigBody(HttpContext http, PackageFiles files)

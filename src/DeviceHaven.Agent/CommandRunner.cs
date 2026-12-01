@@ -300,6 +300,14 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 return new CommandResult(command.Id, outcome.Success, outcome.Message, DateTimeOffset.UtcNow);
             }
 
+            case CommandKinds.SendWake:
+            {
+                // Harmless on any PC (it only sends a broadcast on this PC's own private network), so allowed even with ALLOWSCRIPTS=0.
+                var payload = Parse(command, ProtocolJson.Default.WakePayload);
+                var sent = await WakeOnLan.SendAsync(payload.Macs, payload.Broadcasts, ct).ConfigureAwait(false);
+                return new CommandResult(command.Id, sent > 0, sent > 0 ? $"Wake-up sent{(payload.For is { } who ? $" to {Clip(who, 64)}" : "")}" : "No valid network card address to wake", DateTimeOffset.UtcNow);
+            }
+
             case CommandKinds.RemoteStart:
             {
                 var payload = Parse(command, ProtocolJson.Default.RemotePayload);

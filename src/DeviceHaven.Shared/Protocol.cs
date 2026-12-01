@@ -102,18 +102,19 @@ public static class CommandKinds
     public const string RemoteStart = "remote.start";
     public const string InstallPackage = "package.install";
     public const string UninstallPackage = "package.uninstall";
+    public const string SendWake = "wake.send";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage,
+        InstallPackage, UninstallPackage, SendWake,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
     public static readonly IReadOnlySet<string> Tools = new HashSet<string>(StringComparer.Ordinal)
     {
-        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
+        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart, SendWake,
     };
 }
 
@@ -141,6 +142,9 @@ public sealed record PackagePayload(
     string? UninstallArgs,
     string? DetectName,
     int TimeoutMinutes = 60);
+
+/// <summary>Asks an online PC to wake its neighbours: send magic packets for these network card addresses on its own network.</summary>
+public sealed record WakePayload(IReadOnlyList<string> Macs, IReadOnlyList<string> Broadcasts, string? For = null);
 
 public sealed record EventLogPayload(string Log = "System", int Hours = 24, int MaxEvents = 200, bool ErrorsOnly = true);
 
@@ -369,6 +373,7 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(CommandResult))]
 [JsonSerializable(typeof(AppsPayload))]
 [JsonSerializable(typeof(PackagePayload))]
+[JsonSerializable(typeof(WakePayload))]
 [JsonSerializable(typeof(RemotePayload))]
 [JsonSerializable(typeof(ScriptPayload))]
 [JsonSerializable(typeof(ProcessPayload))]
