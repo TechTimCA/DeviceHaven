@@ -300,6 +300,11 @@
             <small>The server's time zone. Messages, scans and restart reminders still happen any time; users can always restart sooner.</small>
           </div>
         </fieldset>
+        <fieldset class="toggles">
+          <legend>Remote screen</legend>
+          <label class="check"><input type="checkbox" id="gf-unattended"> Connect without asking the person at the PC</label>
+          <small>For your own PCs that nobody sits at. A bar still shows on the screen while you're connected, every session is in the audit log, and PCs installed with ALLOWSCRIPTS=0 always ask.</small>
+        </fieldset>
         <div class="row-actions">
           <button type="submit" class="btn primary">Save group</button>
           <button type="button" class="btn" id="gf-cancel">Close</button>
@@ -595,6 +600,18 @@
     </section>
   </main>
 </div>
+
+<dialog id="remote-dialog" class="remote">
+  <div class="remote-bar">
+    <strong id="rv-title">Remote screen</strong>
+    <span id="rv-status" class="muted small"></span>
+    <span class="grow"></span>
+    <form id="rv-chat" class="rv-chat"><input id="rv-chat-text" maxlength="240" placeholder="Message to the person at the PC" autocomplete="off"><button class="btn small" type="submit">Send</button></form>
+    <label class="check small"><input type="checkbox" id="rv-fit" checked> Fit to window</label>
+    <button type="button" class="btn small danger" id="rv-end">End session</button>
+  </div>
+  <div class="remote-stage" id="rv-stage"><canvas id="rv-canvas" tabindex="0" width="1" height="1"></canvas></div>
+</dialog>
 
 <dialog id="device-dialog">
   <div class="dlg-head">

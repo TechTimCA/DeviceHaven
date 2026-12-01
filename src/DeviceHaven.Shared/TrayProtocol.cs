@@ -13,13 +13,14 @@ public static class TrayPipe
     public const string Name = "DeviceHaven.Agent.Tray";
 }
 
-public sealed record TrayRequest(string Action, Guid? Id = null, string? AppId = null);
+public sealed record TrayRequest(string Action, Guid? Id = null, string? AppId = null, bool? Allow = null);
 
 public static class TrayActions
 {
     public const string Status = "status";
     public const string RestartNow = "restartNow";
     public const string InstallApp = "installApp";
+    public const string RemoteAnswer = "remoteAnswer";
 }
 
 public sealed record TrayNotification(Guid Id, string Kind, string Title, string Message, DateTimeOffset CreatedAt);
@@ -48,7 +49,8 @@ public sealed record TrayStatus(
     bool RestartReminders = true,
     IReadOnlyList<CatalogApp>? SelfService = null,
     IReadOnlyList<string>? AppsInProgress = null,
-    bool Updating = false);
+    bool Updating = false,
+    TrayRemoteRequest? RemoteRequest = null);
 
 public sealed record TrayReply(bool Ok, string? Message, TrayStatus? Status);
 

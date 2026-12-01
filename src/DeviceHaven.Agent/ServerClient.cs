@@ -73,6 +73,18 @@ public sealed class ServerClient : IDisposable
         return total;
     }
 
+    /// <summary>Tells the server a remote session won't happen (said no, nobody there), so the console hears at once.</summary>
+    public async Task RefuseRemoteAsync(Guid sessionId, string sessionToken, string deviceToken, string reason, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"api/agent/remote/{sessionId}/refuse")
+        {
+            Content = new StringContent($$"""{"reason":"{{System.Text.Json.JsonEncodedText.Encode(reason)}}"}""", System.Text.Encoding.UTF8, "application/json"),
+        };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", deviceToken);
+        message.Headers.Add("X-Remote-Token", sessionToken);
+        using var response = await _http.SendAsync(message, ct).ConfigureAwait(false);
+    }
+
     public Task<CheckInResponse> CheckInAsync(string deviceToken, CheckInRequest request, CancellationToken ct) =>
         PostAsync("api/agent/checkin", request, ProtocolJson.Default.CheckInRequest, ProtocolJson.Default.CheckInResponse, deviceToken, ct);
 

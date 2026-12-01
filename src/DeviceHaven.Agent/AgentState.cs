@@ -64,6 +64,10 @@ public sealed class AgentStateData
     /// <summary>The agent version that ran last; a change means it was just updated.</summary>
     public string? LastRunVersion { get; set; }
 
+    /// <summary>A remote screen request waiting for the person at the PC, and their answer.</summary>
+    public TrayRemoteRequest? RemoteRequest { get; set; }
+    public RemoteAnswerState? RemoteAnswer { get; set; }
+
     /// <summary>The server address that last worked (home or internet). Tried first next time.</summary>
     public string? ActiveServerUrl { get; set; }
 
@@ -234,3 +238,5 @@ public sealed class AgentStore
         File.Move(temp, path, overwrite: true);
     }
 }
+
+public sealed record RemoteAnswerState(Guid SessionId, bool Allow);

@@ -29,6 +29,16 @@ internal sealed unsafe class TrayApp
     private DateTimeOffset _lastRestartReminder = DateTimeOffset.MinValue;
     private bool _finalWarningShown;
 
+    // Remote screen
+    private const uint RemoteEndedMessage = WM_APP + 7, RemoteNoticeMessage = WM_APP + 6;
+    private const int BannerEndButton = 2001;
+    private readonly HashSet<Guid> _answered = [];
+    private readonly Queue<(string Title, string Text)> _notices = new();
+    private RemoteSession? _remote;
+    private nint _banner;
+    private EventWaitHandle? _wake;
+    private long _wakeQuietUntil;
+
     public TrayApp()
     {
         var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeviceHaven");
@@ -53,14 +63,26 @@ internal sealed unsafe class TrayApp
         Poll();
         SetTimer(_hwnd, PollTimer, 15_000, 0);
 
-        var handle = showRequested.SafeWaitHandle.DangerousGetHandle();
+        var handles = stackalloc nint[2];
+        handles[0] = showRequested.SafeWaitHandle.DangerousGetHandle();
         MSG msg;
         while (true)
         {
-            var wait = MsgWaitForMultipleObjects(1, &handle, false, INFINITE, QS_ALLINPUT);
+            // The agent's wake signal (a remote request) is watched too, except for a moment after it fired:
+            // it stays set for a few seconds, and one look is enough.
+            _wake ??= EventWaitHandle.TryOpenExisting(RemoteProtocol.TrayWakeEvent, out var opened) ? opened : null;
+            var watchWake = _wake is not null && Environment.TickCount64 > _wakeQuietUntil;
+            if (watchWake) handles[1] = _wake!.SafeWaitHandle.DangerousGetHandle();
+            var wait = MsgWaitForMultipleObjects(watchWake ? 2u : 1u, handles, false, watchWake ? INFINITE : 1000, QS_ALLINPUT);
             if (wait == WAIT_OBJECT_0)
             {
                 ShowStatusWindow();   // someone opened DeviceHaven from the Start menu
+                continue;
+            }
+            if (watchWake && wait == WAIT_OBJECT_0 + 1)
+            {
+                _wakeQuietUntil = Environment.TickCount64 + 5000;
+                Poll();
                 continue;
             }
             while (PeekMessage(&msg, 0, 0, 0, PM_REMOVE))
@@ -110,6 +132,25 @@ internal sealed unsafe class TrayApp
 
     private bool Handle(uint msg, nint wParam, nint lParam)
     {
+        if (msg == WM_COMMAND && (wParam & 0xFFFF) == BannerEndButton)
+        {
+            _remote?.Stop();   // the person pressed End on the banner
+            return true;
+        }
+        if (msg == RemoteEndedMessage)
+        {
+            if (_banner != 0) DestroyWindow(_banner);
+            _banner = 0;
+            _remote = null;
+            ShowBalloon("Remote session ended", "Nobody is connected to this PC any more.");
+            return true;
+        }
+        if (msg == RemoteNoticeMessage)
+        {
+            lock (_notices)
+                while (_notices.TryDequeue(out var n)) ShowBalloon(n.Title, n.Text);
+            return true;
+        }
         if (msg == WM_TIMER && wParam == (nint)PollTimer)
         {
             Poll();
@@ -160,6 +201,47 @@ internal sealed unsafe class TrayApp
 
         ShowNewNotifications(_status);
         RemindAboutRestart(_status);
+        if (_status.RemoteRequest is { } request && _answered.Add(request.SessionId)) AnswerRemote(request);
+    }
+
+    // ---------- Remote screen ----------
+
+    /// <summary>Asks the person whether to let the admin in (unless the PC is set to unattended), then starts.</summary>
+    private void AnswerRemote(TrayRemoteRequest request)
+    {
+        if (_remote is not null)
+        {
+            AgentPipeClient.Send(new TrayRequest(TrayActions.RemoteAnswer, request.SessionId, Allow: false));
+            return;
+        }
+        var what = request.ViewOnly ? "see your screen" : "see and control your screen";
+        var allow = request.Unattended || MessageBox(_hwnd,
+            $"{request.Admin} wants to {what} to help you, using DeviceHaven.\n\n" +
+            "You'll see a bar at the top of the screen while they're connected, and you can end it at any time.\n\nAllow?",
+            Caption, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND) == IDYES;
+        var reply = AgentPipeClient.Send(new TrayRequest(TrayActions.RemoteAnswer, request.SessionId, Allow: allow));
+        if (!allow || reply is not { Ok: true }) return;
+
+        _remote = new RemoteSession(request.SessionId,
+            (title, text) => { lock (_notices) _notices.Enqueue((title, text)); PostMessage(_hwnd, RemoteNoticeMessage, 0, 0); },
+            () => PostMessage(_hwnd, RemoteEndedMessage, 0, 0));
+        ShowBanner($"{request.Admin} can {(request.ViewOnly ? "see" : "see and control")} this PC");
+        _remote.Start();
+    }
+
+    /// <summary>A bar across the top of the screen for as long as someone is connected, with an End button.</summary>
+    private void ShowBanner(string text)
+    {
+        const int w = 520, h = 40;
+        var x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
+        _banner = CreateWindowEx(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, "DeviceHavenTrayWindow", Caption,
+            WS_POPUP | WS_VISIBLE | WS_BORDER, x, 0, w, h, 0, 0, GetModuleHandle(0), 0);
+        if (_banner == 0) return;
+        var font = GetStockObject(DEFAULT_GUI_FONT);
+        var label = CreateWindowEx(0, "STATIC", $"  \u25CF  {text}", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, 0, 0, w - 90, h - 2, _banner, 0, GetModuleHandle(0), 0);
+        var button = CreateWindowEx(0, "BUTTON", "End", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, w - 84, 6, 74, h - 14, _banner, BannerEndButton, GetModuleHandle(0), 0);
+        SendMessage(label, WM_SETFONT, font, 1);
+        SendMessage(button, WM_SETFONT, font, 1);
     }
 
     private string Tooltip()

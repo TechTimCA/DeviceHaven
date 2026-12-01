@@ -99,17 +99,18 @@ public static class CommandKinds
     public const string ListServices = "system.services";
     public const string ControlService = "system.service";
     public const string ReadEventLog = "system.events";
+    public const string RemoteStart = "remote.start";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
-        InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog,
+        InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
     public static readonly IReadOnlySet<string> Tools = new HashSet<string>(StringComparer.Ordinal)
     {
-        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog,
+        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
     };
 }
 
@@ -347,6 +348,7 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(RestartPayload))]
 [JsonSerializable(typeof(CommandResult))]
 [JsonSerializable(typeof(AppsPayload))]
+[JsonSerializable(typeof(RemotePayload))]
 [JsonSerializable(typeof(ScriptPayload))]
 [JsonSerializable(typeof(ProcessPayload))]
 [JsonSerializable(typeof(ServicePayload))]

@@ -4,7 +4,7 @@ DeviceHaven's agent has full control of every PC it's installed on, so the
 whole design starts from one rule: **only your server can tell your PCs what
 to do, and your data never leaves your network.**
 
-## Built in (v0.3)
+## Built in (v0.6)
 
 | Area | How it works |
 |---|---|
@@ -28,6 +28,8 @@ to do, and your data never leaves your network.**
 | **First admin from another PC** | Needs a one-time setup code that only someone signed in to the server can read (`devicehaven-server setup-code`). It stops working once the first account exists. |
 | **Linux server** | Runs as its own `devicehaven` account that can't gain privileges, with its data folder readable only by that account (mode 700). |
 | **Live connection** | An optional WebSocket from the agent, using the same pinned certificate and device token as check-ins. The server only ever sends the word "wake" over it, meaning "check in now"; the agent accepts nothing else, so it adds no new way to control a PC. |
+| **Agent self-update** | The new agent MSI comes only from your own server over the pinned connection. The agent checks its exact size and SHA-256 hash before running it, gives up after 3 failed tries a day, and you choose automatic or one PC at a time. |
+| **Remote screen** | Admin only, and only the admin who asked can join. The person at the PC is asked to allow it each time (No is the default button) unless the PC's group allows unattended access; a PC installed with `ALLOWSCRIPTS=0` always asks. A bar with an **End** button stays on top for the whole session. The server only relays: it keeps no pictures or keystrokes, checks a one-time session token from both sides, drops sessions nobody joins within 2 minutes, ends any session after 4 hours, and lets only chat through in view-only mode. The browser connection must come from the console's own page (Origin check), so another website can't use your sign-in. Every request, start, refusal and end is in the audit log. |
 | **Self-service apps** | The tray can only ask for apps on the self-service list. The server checks the catalog again before queuing anything, and the audit log records which Windows user asked. |
 | **Alerts** | Webhook addresses and email passwords are encrypted with Data Protection and never sent back to the browser. Discord alerts can't mention `@everyone`, and alert requests don't follow redirects. |
 | **Audit log** | Every admin and enrolment action is recorded. Database triggers block any change to or deletion of the log. |

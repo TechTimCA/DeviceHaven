@@ -57,6 +57,7 @@ builder.Services.AddSingleton<AccessGate>();
 builder.Services.AddSingleton<ServerAddresses>();
 builder.Services.AddSingleton<AgentPackage>();
 builder.Services.AddSingleton<AgentUpdateRules>();
+builder.Services.AddSingleton<RemoteRelay>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AlertMonitor>());
 builder.Services.AddSingleton(sp => new CertificateProvider(
     dataDirectory, sp.GetRequiredService<IDataProtectionProvider>(), sp.GetRequiredService<ILogger<CertificateProvider>>()));

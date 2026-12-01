@@ -1,3 +1,4 @@
+using DeviceHaven.Shared;
 using DeviceHaven.Agent;
 using DeviceHaven.Agent.Inventory;
 using DeviceHaven.Agent.Updates;
@@ -17,6 +18,25 @@ builder.Services.AddSingleton<IUpdateService, UpdateService>();
 builder.Services.AddSingleton<ISystemActions, SystemActions>();
 if (OperatingSystem.IsWindows())
 {
+    // A signal the tray apps wait on, so a remote request reaches them at once (any signed-in user may wait on it).
+    var wakeSecurity = new System.Security.AccessControl.EventWaitHandleSecurity();
+    wakeSecurity.AddAccessRule(new System.Security.AccessControl.EventWaitHandleAccessRule(
+        new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.AuthenticatedUserSid, null),
+        System.Security.AccessControl.EventWaitHandleRights.Synchronize, System.Security.AccessControl.AccessControlType.Allow));
+    wakeSecurity.AddAccessRule(new System.Security.AccessControl.EventWaitHandleAccessRule(
+        new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null),
+        System.Security.AccessControl.EventWaitHandleRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+    try
+    {
+        var wake = System.Threading.EventWaitHandleAcl.Create(false, EventResetMode.ManualReset, RemoteProtocol.TrayWakeEvent, out _, wakeSecurity);
+        RemoteHost.WakeTray = () =>
+        {
+            wake.Set();
+            _ = Task.Delay(3000).ContinueWith(_ => wake.Reset(), TaskScheduler.Default);
+        };
+    }
+    catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException) { }
+
     builder.Services.AddSingleton<IRemoteTools>(sp => new WindowsRemoteTools(
         sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<WindowsRemoteTools>>()));
 }

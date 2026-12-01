@@ -27,6 +27,7 @@ public sealed record ServerInfo(string Version, string ServerUrl, string Fingerp
     string? InternetUrl = null, int AgentPort = 0, string? ConsoleNetworks = null);
 public sealed record InternetAddressRequest(string? Url);
 public sealed record AgentUpdateModeRequest(string? Mode);
+public sealed record RemoteRequest(bool ViewOnly = false);
 
 public sealed record NewUserRequest(string? Username, string? Password, string? Role);
 public sealed record RoleRequest(string? Role);
@@ -57,6 +58,16 @@ public static class AdminEndpoints
             var principal = AuthEndpoints.Resolve(http, http.RequestServices.GetRequiredService<AuthService>());
             if (principal is null)
                 return AgentEndpoints.Error(StatusCodes.Status401Unauthorized, "signin_required", "Please sign in.");
+
+            // Browsers open WebSockets as GET (HTTP/1.1) or CONNECT (HTTP/2) and can't add headers to them.
+            // Their protection is the Origin check instead: a page on another site can't open one.
+            if (http.WebSockets.IsWebSocketRequest)
+            {
+                if (!principal.IsApiKey && !SameOrigin(http))
+                    return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "origin", "Not allowed from another site.");
+                CurrentPrincipal.Value = principal;
+                return await next(context);
+            }
 
             var reading = HttpMethods.IsGet(http.Request.Method);
             if (!reading && !principal.IsApiKey && !http.Request.Headers.ContainsKey(AuthEndpoints.CsrfHeader))
@@ -163,6 +174,32 @@ public static class AdminEndpoints
                 Fingerprint.Display(certs.Fingerprint),
                 store.ListDevices().Count(d => !d.Revoked),
                 addresses.InternetUrl, options.Value.AgentPort, gate.ConsoleNetworksText));
+
+        // ---------- Remote screen ----------
+
+        admin.MapPost("/devices/{id:guid}/remote", (Guid id, RemoteRequest request, Store store, RemoteRelay relay) =>
+        {
+            if (store.GetDevice(id) is not { } detail || detail.Device.Revoked) return Results.NotFound();
+            var (_, groupName, policy) = store.GetDeviceGroup(id);
+            var session = relay.Create(id, detail.Device.Hostname, Actor!, request.ViewOnly);
+            var payload = System.Text.Json.JsonSerializer.Serialize(
+                new RemotePayload(session.Id, session.Token, Actor!, request.ViewOnly, policy.RemoteUnattended), ProtocolJson.Default.RemotePayload);
+            store.CreateCommand(id, CommandKinds.RemoteStart, payload, Actor!);
+            store.Audit(Actor, "remote.requested", detail.Device.Hostname,
+                $"{(request.ViewOnly ? "view only" : "view and control")}{(policy.RemoteUnattended ? $", unattended ({groupName})" : ", user asked to allow")}");
+            return Results.Ok(new { sessionId = session.Id, unattended = policy.RemoteUnattended });
+        });
+
+        // The console's side of a session (a WebSocket). Admins only, and only the admin who asked.
+        admin.Map("/remote/{sessionId:guid}", async (Guid sessionId, HttpContext http, RemoteRelay relay) =>
+        {
+            if (!http.WebSockets.IsWebSocketRequest) return Results.BadRequest();
+            if (CurrentPrincipal.Value is not { Role: Roles.Admin } me) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (relay.Find(sessionId) is not { } session || session.Admin != me.Name) return Results.NotFound();
+            using var socket = await http.WebSockets.AcceptWebSocketAsync();
+            await relay.RunViewerAsync(session, socket, http.RequestAborted);
+            return Results.Empty;
+        });
 
         // ---------- Agent updates ----------
 
@@ -514,6 +551,12 @@ public static class AdminEndpoints
 
         admin.MapGet("/audit", (int? take, Store store) => store.ReadAudit(take ?? 100));
     }
+
+    /// <summary>True when the request's Origin is this server (the console page itself).</summary>
+    private static bool SameOrigin(HttpContext http) =>
+        Uri.TryCreate(http.Request.Headers.Origin.ToString(), UriKind.Absolute, out var origin)
+        && string.Equals(origin.Authority, http.Request.Host.Value, StringComparison.OrdinalIgnoreCase)
+        && origin.Scheme == Uri.UriSchemeHttps;
 
     private static IResult SaveScript(long? id, ScriptSaveRequest request, Store store)
     {

@@ -323,6 +323,7 @@
     $('gf-list').value = (p.appAllowList ?? []).join('\n');
     $('gf-app-days').value = p.appDelayDays;
     $('gf-window-on').checked = !!p.window;
+    $('gf-unattended').checked = !!p.remoteUnattended;
     const w = p.window ?? { days: [1, 2, 3, 4, 5], startHour: 22, endHour: 5 };
     $('gf-days').querySelectorAll('input').forEach((b) => { b.checked = w.days.includes(Number(b.value)); });
     $('gf-start').value = w.startHour;
@@ -351,6 +352,7 @@
       appAllowList: $('gf-list').value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean),
       appDelayDays: Number($('gf-app-days').value),
       window: $('gf-window-on').checked ? { days, startHour: Number($('gf-start').value), endHour: Number($('gf-end').value) } : null,
+      remoteUnattended: $('gf-unattended').checked,
     };
     await api(`groups/${editing.id}`, { method: 'PUT', body: JSON.stringify({ name: $('gf-name').value.trim(), policy }) });
     $('group-saved').hidden = false;
@@ -744,6 +746,103 @@
     'windows.install': 'Install Windows updates', 'notify': 'Message', 'restart.request': 'Restart request',
   };
 
+  // ---------- Remote screen ----------
+
+  let remote = null;
+
+  async function openRemote(d, viewOnly) {
+    if (remote) return;
+    const r = await api(`devices/${d.id}/remote`, { method: 'POST', body: JSON.stringify({ viewOnly }) });
+    const canvas = $('rv-canvas');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const status = (s) => { $('rv-status').textContent = s; };
+    $('rv-title').textContent = `${d.hostname}${viewOnly ? ' (view only)' : ''}`;
+    status(r.unattended ? 'Connecting…' : `Asking the person at ${d.hostname} to allow it…`);
+    canvas.classList.toggle('view-only', viewOnly);
+    $('rv-stage').classList.toggle('fit', $('rv-fit').checked);
+    $('remote-dialog').showModal();
+
+    const ws = new WebSocket(`wss://${location.host}/api/admin/remote/${r.sessionId}`);
+    ws.binaryType = 'arraybuffer';
+    let screen = null;
+    let drawing = Promise.resolve();
+    remote = { ws, viewOnly };
+
+    const send = (m) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
+
+    async function drawTile(buf) {
+      const dv = new DataView(buf);
+      if (dv.getUint8(0) !== 1) return;
+      const x = dv.getUint16(1, true), y = dv.getUint16(3, true), w = dv.getUint16(5, true), h = dv.getUint16(7, true);
+      const stream = new Blob([new Uint8Array(buf, 9)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      const px = new Uint8ClampedArray(await new Response(stream).arrayBuffer());
+      if (px.length !== w * h * 4) return;
+      for (let i = 0; i < px.length; i += 4) { const b = px[i]; px[i] = px[i + 2]; px[i + 2] = b; px[i + 3] = 255; }   // BGRA → RGBA
+      ctx.putImageData(new ImageData(px, w, h), x, y);
+    }
+
+    ws.onmessage = (e) => {
+      if (typeof e.data === 'string') {
+        const m = JSON.parse(e.data);
+        if (m.t === 'status') status(m.s);
+        if (m.t === 'hello') {
+          screen = m;
+          canvas.width = m.w;
+          canvas.height = m.h;
+          status(m.viewOnly ? 'Connected (view only)' : 'Connected. Click the picture to control the PC.');
+          canvas.focus();
+        }
+        return;
+      }
+      const data = e.data;
+      drawing = drawing.then(() => drawTile(data)).catch(() => {});   // in order
+    };
+    ws.onclose = (e) => {
+      status(e.reason ? `Ended: ${e.reason}` : 'Session ended');
+      remote = null;
+    };
+
+    // Mouse and keyboard (not in view-only sessions)
+    const at = (e) => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: Math.round((e.clientX - rect.left) * canvas.width / rect.width), y: Math.round((e.clientY - rect.top) * canvas.height / rect.height) };
+    };
+    let lastMove = 0;
+    const handlers = {
+      mousemove: (e) => { if (viewOnly || !screen) return; const now = performance.now(); if (now - lastMove < 30) return; lastMove = now; send({ t: 'm', ...at(e) }); },
+      mousedown: (e) => { if (viewOnly || !screen) return; canvas.focus(); e.preventDefault(); send({ t: 'b', b: e.button, d: true, ...at(e) }); },
+      mouseup: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'b', b: e.button, d: false, ...at(e) }); },
+      contextmenu: (e) => e.preventDefault(),
+      wheel: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'w', d: Math.sign(e.deltaY) * 120 }); },
+      keydown: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'k', c: e.code, d: true }); },
+      keyup: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'k', c: e.code, d: false }); },
+    };
+    for (const [name, fn] of Object.entries(handlers)) canvas.addEventListener(name, fn, name === 'wheel' ? { passive: false } : undefined);
+    remote.cleanup = () => { for (const [name, fn] of Object.entries(handlers)) canvas.removeEventListener(name, fn); };
+    remote.send = send;
+  }
+
+  function closeRemote() {
+    if (remote) {
+      remote.cleanup?.();
+      try { remote.ws.close(); } catch { /* already closed */ }
+      remote = null;
+    }
+    $('remote-dialog').close();
+  }
+
+  $('rv-end').addEventListener('click', closeRemote);
+  $('remote-dialog').addEventListener('cancel', (e) => { e.preventDefault(); });   // Esc goes to the PC, not here
+  $('rv-fit').addEventListener('change', () => $('rv-stage').classList.toggle('fit', $('rv-fit').checked));
+  $('rv-chat').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const s = $('rv-chat-text').value.trim();
+    if (!s || !remote) return;
+    remote.send({ t: 'chat', s });
+    $('rv-chat-text').value = '';
+    showNotice('Message sent. It pops up by the clock on the PC.');
+  });
+
   /** Processes, services, event log, apps and scripts for one PC. */
   function remoteTools(d) {
     const out = el('div', { class: 'tools-out' });
@@ -894,6 +993,8 @@
     });
     parts.push(el('div', { class: 'inline-form' }, el('span', {}, 'Group'), groupSelect, groupNote));
     parts.push(el('div', { class: 'actions' },
+      state.me?.role === 'admin' ? el('button', { type: 'button', class: 'btn small primary', onclick: () => openRemote(d, false) }, 'Remote screen') : null,
+      state.me?.role === 'admin' ? el('button', { type: 'button', class: 'btn small', onclick: () => openRemote(d, true) }, 'View only') : null,
       outdated(d) && state.me?.role === 'admin' ? el('button', { type: 'button', class: 'btn small primary', onclick: async () => {
         await api(`devices/${id}/update-agent`, { method: 'POST' });
         showNotice(`${d.hostname} will update its agent to ${state.agentUpdates.available.version} at its next check-in.`);

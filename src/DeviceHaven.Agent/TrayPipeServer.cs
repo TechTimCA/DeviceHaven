@@ -93,6 +93,15 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
                 system.Restart(TimeSpan.FromSeconds(30), "DeviceHaven is restarting this PC to finish updates, as you asked.");
                 return new TrayReply(true, "Restarting in 30 seconds", BuildStatus());
 
+            case TrayActions.RemoteAnswer:
+            {
+                var waiting = store.ReadState().RemoteRequest;
+                if (waiting is null || request.Id != waiting.SessionId) return new TrayReply(false, "That request has ended.", BuildStatus());
+                store.Update(s => s.RemoteAnswer = new RemoteAnswerState(waiting.SessionId, request.Allow == true));
+                log.LogInformation("Remote session from {Admin} {Answer} by {User}", waiting.Admin, request.Allow == true ? "allowed" : "declined", user ?? "the user");
+                return new TrayReply(true, null, BuildStatus());
+            }
+
             case TrayActions.InstallApp:
             {
                 var state = store.ReadState();
@@ -135,6 +144,7 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             settings.NotifyRestart,
             state.SelfService,
             state.AppsInProgress.ToList(),
-            state.AgentUpdating);
+            state.AgentUpdating,
+            state.RemoteRequest);
     }
 }

@@ -25,6 +25,8 @@ on your own network: there is no cloud service, no account and no tracking.
 - **App catalog**: install or remove apps on any PC with one click, from a list of popular apps or any winget ID.
 - **Scripts and remote tools**: run PowerShell on one PC or many and see the output; view and stop processes, start and stop services, and read the event log.
 - **Live connection**: jobs reach a PC within seconds instead of at its next check-in.
+- **Remote screen**: see and control a PC from the console, or just watch, with chat to the person there. They're asked to allow it unless the PC's group is set for unattended access.
+- **Agent self-update**: PCs update their agent from your server, automatically or when you click **Update agent**.
 - **Alerts** to Discord, Microsoft Teams, email, or any webhook (Home Assistant, ntfy, n8n): low disk, failing drives, virus protection off, worn batteries, failed updates, overdue restarts and offline PCs.
 - **Reports**: patch status, health, hardware and installed software, with CSV export and print to PDF.
 - **Works over the internet**: an agents-only port to forward on your router (the console stays private), and agents that switch between home and internet addresses on their own.
@@ -85,10 +87,10 @@ DeviceHaven 1.0 is planned for **December 2027**, with one stage per quarter. Se
 
 | When | Release | What you get |
 |---|---|---|
-| Now | 0.3 previews | ✅ Installers, console, enrolment, inventory, sign-in, tray app, updates with rings, app catalog and self-service, scripts and remote tools, alerts and reports |
-| Q1 2027 | 0.4 public beta | Lighter agent, server backup and restore, signed MSIs, your own MSI/EXE packages |
-| Q2 2027 | 0.5 | Download caching and speed limits, more reports |
-| Q3 2027 | 0.8 | Policies, BitLocker and admin passwords, remote tools, alerts, security hardening |
+| Now | 0.6 previews | ✅ Everything above: installers, console, inventory, updates with rings, app catalog, scripts, alerts, reports, internet access, Linux server, agent self-update and remote screen |
+| Q1 2027 | 0.7 public beta | Lighter agent, your own MSI/EXE packages, signed MSIs |
+| Q2 2027 | 0.8 | Server backup and restore, BitLocker keys and admin passwords |
+| Q3 2027 | 0.9 | Policies and a security score, security hardening |
 | Q4 2027 | 1.0 | Imaging (USB and network boot, zero-touch), macOS and Linux agent previews |
 
 The protocol, server and agent core are already cross-platform .NET. Only the parts that

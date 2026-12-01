@@ -90,6 +90,29 @@ public static class AgentEndpoints
             return Results.File(package.FilePath, "application/x-msi", AgentPackage.FileName);
         });
 
+        // Remote screen: the PC's side of a session it was asked to join (device token + one-time session token).
+        agent.Map("/remote/{sessionId:guid}", async (Guid sessionId, HttpContext http, Store store, RemoteRelay relay) =>
+        {
+            if (!http.WebSockets.IsWebSocketRequest) return Results.BadRequest();
+            var device = store.Authenticate(BearerToken(http));
+            var session = relay.Find(sessionId);
+            if (device is null || session is null || session.DeviceId != device.Id || !relay.TokenMatches(session, http.Request.Headers["X-Remote-Token"]))
+                return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Not your session.");
+            using var socket = await http.WebSockets.AcceptWebSocketAsync();
+            await relay.RunPcAsync(session, socket, http.RequestAborted);
+            return Results.Empty;
+        });
+
+        agent.MapPost("/remote/{sessionId:guid}/refuse", (Guid sessionId, RemoteRefusal refusal, HttpContext http, Store store, RemoteRelay relay) =>
+        {
+            var device = store.Authenticate(BearerToken(http));
+            var session = relay.Find(sessionId);
+            if (device is null || session is null || session.DeviceId != device.Id || !relay.TokenMatches(session, http.Request.Headers["X-Remote-Token"]))
+                return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Not your session.");
+            relay.Refused(session, string.IsNullOrWhiteSpace(refusal.Reason) ? "Refused" : refusal.Reason.Length > 200 ? refusal.Reason[..200] : refusal.Reason);
+            return Results.NoContent();
+        });
+
         // Live connection: a WebSocket the server uses to say "check in now". Same device token as check-ins.
         agent.Map("/live", async (HttpContext http, Store store, LiveHub hub) =>
         {
@@ -121,3 +144,5 @@ public static class AgentEndpoints
     internal static IResult Error(int status, string code, string message) =>
         Results.Json(new ApiError(code, message), ProtocolJson.Default.ApiError, statusCode: status);
 }
+
+public sealed record RemoteRefusal(string? Reason);

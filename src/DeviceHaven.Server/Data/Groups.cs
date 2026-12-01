@@ -27,7 +27,8 @@ public sealed record UpdatePolicy(
     string AppsAuto = AutoModes.Off,
     IReadOnlyList<string>? AppAllowList = null,
     int AppDelayDays = 0,
-    MaintenanceWindow? Window = null)
+    MaintenanceWindow? Window = null,
+    bool RemoteUnattended = false)
 {
     public static UpdatePolicy Default { get; } = new();
 

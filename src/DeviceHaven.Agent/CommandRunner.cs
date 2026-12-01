@@ -32,6 +32,9 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             _queue.Writer.TryWrite(command);
     }
 
+    private RemoteHost? _remoteHost;
+    private RemoteHost _remote => _remoteHost ??= new RemoteHost(store, log);
+
     /// <summary>Asks the agent to check in soon (for example, after a tray request).</summary>
     public void RequestCheckIn() => WorkFinished?.Invoke();
 
@@ -244,6 +247,12 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 if (p.Action is not ("start" or "stop" or "restart")) return new CommandResult(command.Id, false, "Unknown service action.", now);
                 var message = await tools!.ControlServiceAsync(p.Name, p.Action, ct).ConfigureAwait(false);
                 return new CommandResult(command.Id, message.Contains(" is now ", StringComparison.Ordinal), message, DateTimeOffset.UtcNow);
+            }
+
+            case CommandKinds.RemoteStart:
+            {
+                var payload = Parse(command, ProtocolJson.Default.RemotePayload);
+                return await _remote.RunAsync(command, payload, ct).ConfigureAwait(false);
             }
 
             default:
