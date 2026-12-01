@@ -94,8 +94,14 @@ public sealed class SecurityTests : IDisposable
         Assert.DoesNotContain(Password, pc.GetRawText());
 
         // Not stored in plain text.
-        var raw = await File.ReadAllBytesAsync(Path.Combine(_factory.DataDirectory, "devicehaven.db"));
-        Assert.DoesNotContain("111111-222222", System.Text.Encoding.ASCII.GetString(raw));
+        foreach (var file in Directory.GetFiles(_factory.DataDirectory, "devicehaven.db*"))
+        {
+            // The server has it open (Windows locks it), so read it the way SQLite shares it.
+            await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var copy = new MemoryStream();
+            await stream.CopyToAsync(copy);
+            Assert.DoesNotContain("111111-222222", System.Text.Encoding.ASCII.GetString(copy.ToArray()));
+        }
 
         // Found from the first characters the recovery screen shows.
         var found = await GetAsync("/api/admin/recovery-keys?id=6A1B2C3D");
