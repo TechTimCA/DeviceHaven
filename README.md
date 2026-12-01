@@ -8,7 +8,7 @@ DeviceHaven is free, self-hosted endpoint management for Windows. Install it lik
 any other program, and manage your PCs from a clean web dashboard. Everything stays
 on your own network: there is no cloud service, no account and no tracking.
 
-> **Status: preview (v0.3).** Working and tested on real Windows installs every build, but still young: try it on a few PCs first.
+> **Status: preview (v0.9).** Working and tested on real Windows installs every build, but still young: try it on a few PCs first.
 
 ## What works today
 
@@ -33,6 +33,9 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Alerts** to Discord, Microsoft Teams, email, or any webhook (Home Assistant, ntfy, n8n): low disk, failing drives, virus protection off, worn batteries, failed updates, overdue restarts and offline PCs.
 - **Reports**: patch status, health, hardware and installed software, with CSV export and print to PDF.
 - **Works over the internet**: an agents-only port to forward on your router (the console stays private), and agents that switch between home and internet addresses on their own.
+- **Imaging**: upload a Windows 11 ISO, pick an edition, and build your own image from it: remove built-in apps, turn off Windows features, choose settings (privacy, taskbar, Start menu, Edge, OneDrive and more, or your own registry values), and add driver packs. The changes are made inside the image offline by any PC with the agent, so nothing runs on a PC after it's imaged.
+- **USB installs**: download a ready-to-copy USB stick for any image, with an answer file that skips the setup screens, names the PC, makes your local admin account and installs the agent so the PC enrols itself into the group you chose.
+- **Network installs**: switch on network boot and PCs start from the network (UEFI, PXE) into a small DeviceHaven installer. It shows a code; you approve it in the console, pick the image and disk, and the PC installs and enrols itself with no USB stick.
 - **Server on Windows or Linux**: an MSI for Windows, or a `.deb` for Debian/Ubuntu and Proxmox LXC containers.
 - **Audit log** that can only be added to, never edited or deleted.
 
@@ -90,12 +93,12 @@ DeviceHaven 1.0 is planned for **December 2027**, with one stage per quarter. Se
 
 | When | Release | What you get |
 |---|---|---|
-| Now | 0.8 previews | ✅ Everything above, including scheduled jobs, Wake-on-LAN, remote screen extras, your own MSI/EXE packages and the lighter agent |
-| Next | 0.9 | Remote screen at the sign-in screen and admin prompts (Ctrl+Alt+Del, UAC), server backup and restore, BitLocker keys, admin passwords |
+| Now | 0.9 previews | ✅ Everything above, including imaging with USB and network installs |
+| Next | 0.10 | Remote screen at the sign-in screen and admin prompts (Ctrl+Alt+Del, UAC), server backup and restore, BitLocker keys, admin passwords |
 | Q1 2027 | Public beta | Signed MSIs |
 | Q2 2027 | 0.8 | Server backup and restore, BitLocker keys and admin passwords |
 | Q3 2027 | 0.9 | Policies and a security score, security hardening |
-| Q4 2027 | 1.0 | Imaging (USB and network boot, zero-touch), macOS and Linux agent previews |
+| Q4 2027 | 1.0 | macOS and Linux agent previews, security review fixes |
 
 The protocol, server and agent core are already cross-platform .NET. Only the parts that
 talk to the operating system (inventory, secret storage, service hosting and installers) are

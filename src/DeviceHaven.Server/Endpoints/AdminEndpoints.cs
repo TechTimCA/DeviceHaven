@@ -419,6 +419,7 @@ public static class AdminEndpoints
         });
 
         ImagingEndpoints.MapImagingAdmin(admin);
+        ImagingEndpoints.MapNetworkBootAdmin(admin);
 
         // ---------- Wake-on-LAN ----------
 

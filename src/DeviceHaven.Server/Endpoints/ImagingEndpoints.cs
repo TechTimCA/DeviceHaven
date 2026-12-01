@@ -14,8 +14,12 @@ public sealed record ImageRequest(string? Name, Guid SourceId, int EditionIndex,
 public sealed record ImageBuildRequest(Guid DeviceId, bool Inspect = false);
 
 /// <summary>Imaging: Windows ISOs, driver packs, images, builds on a PC, and USB media.</summary>
+public sealed record NetworkBootRequest(bool Enabled, Guid? BootImageId);
+public sealed record NetworkApproveRequest(Guid ImageId, int DiskNumber);
+
 public static partial class ImagingEndpoints
 {
+    public const string BootRateLimit = "boot";
     private const string PasswordPurpose = "DeviceHaven.ImageAdminPassword";
     private const long MaxDriverBytes = 4L * 1024 * 1024 * 1024;
 
@@ -68,9 +72,18 @@ public static partial class ImagingEndpoints
                 if (editions.Count == 0) throw new InvalidDataException("no editions");
                 string installSha;
                 await using (var wim = media.Open(media.InstallImagePath)) installSha = await ImagingFiles.HashAsync(wim, http.RequestAborted);
+                SourceBoot? boot = null;
+                if (media.CanNetworkBoot)
+                {
+                    int bootIndex;
+                    string bootSha, bcdSha;
+                    await using (var bootWim = media.Open(WindowsMedia.BootWim)) { bootIndex = WimInfo.BootIndex(bootWim); bootWim.Position = 0; bootSha = await ImagingFiles.HashAsync(bootWim, http.RequestAborted); }
+                    await using (var bcd = media.Open(WindowsMedia.EfiBcd)) bcdSha = await ImagingFiles.HashAsync(bcd, http.RequestAborted);
+                    boot = new SourceBoot(media.Length(WindowsMedia.BootWim), bootSha, bootIndex, media.Length(WindowsMedia.EfiBcd), bcdSha);
+                }
                 // Microsoft's file names say it all (Win11_26H2_English_x64.iso), so they're the default name.
                 var name = Clip(http.Request.Query["name"].ToString().Trim(), 100) is { Length: > 0 } n ? n : Clip(Path.GetFileNameWithoutExtension(fileName), 100)!;
-                var source = new WindowsSource(id, name, fileName, size, sha!, media.InstallImagePath, media.Length(media.InstallImagePath), installSha, editions, DateTimeOffset.UtcNow, AdminEndpoints.Actor);
+                var source = new WindowsSource(id, name, fileName, size, sha!, media.InstallImagePath, media.Length(media.InstallImagePath), installSha, editions, DateTimeOffset.UtcNow, AdminEndpoints.Actor, boot);
                 store.AddSource(source);
                 store.Audit(AdminEndpoints.Actor, "imaging.source_added", name, $"{fileName}, {editions.Count} edition(s), SHA-256 {sha}");
                 return Results.Ok(store.GetSource(id));
@@ -147,7 +160,8 @@ public static partial class ImagingEndpoints
             store.GetImage(id) is null ? Results.NotFound() : Results.Text(store.GetImageLog(id) ?? "", "text/plain"));
 
         // Build (or just look inside) the image on a Windows PC with the agent.
-        admin.MapPost("/imaging/images/{id:guid}/build", (Guid id, ImageBuildRequest request, Store store, AgentPackage agent, ImagingFiles files) =>
+        admin.MapPost("/imaging/images/{id:guid}/build", (Guid id, ImageBuildRequest request, Store store, AgentPackage agent, ImagingFiles files,
+            BootHelper helper, CertificateProvider certs, ServerAddresses addresses) =>
         {
             if (store.GetImage(id) is not { } image) return Results.NotFound();
             if (image.Status is "building" or "inspecting") return AgentEndpoints.Error(409, "busy", "It's already being built.");
@@ -170,7 +184,12 @@ public static partial class ImagingEndpoints
             var payload = new ImageBuildPayload(id, image.BuiltVersion + 1, token, Path.GetFileName(source.InstallPath.Replace('\\', '/')),
                 source.InstallSha256, source.InstallSize, image.EditionIndex, request.Inspect,
                 image.Settings.RemoveApps, image.Settings.DisableFeatures, registry, drivers,
-                image.Settings.Setup.Enroll && agent.Current is { } a ? new ImageAgentMsi(a.Version, a.Sha256, a.SizeBytes) : null, Split: true);
+                image.Settings.Setup.Enroll && agent.Current is { } a ? new ImageAgentMsi(a.Version, a.Sha256, a.SizeBytes) : null, Split: true,
+                // The network boot environment too, when the ISO has one and this server carries the installer for it.
+                Boot: !request.Inspect && source.Boot is { } b && helper.Current is { } h
+                    ? new ImageBootPayload(b.BootWimSha256, b.BootWimSize, b.BootIndex, b.BcdSha256, b.BcdSize, h.Sha256, h.Size,
+                        JsonSerializer.Serialize(new BootConfig(addresses.ForAgents(), certs.Fingerprint), ProtocolJson.Default.BootConfig))
+                    : null);
             store.CreateCommandWithId(commandId, builder.Id, CommandKinds.BuildImage, JsonSerializer.Serialize(payload, ProtocolJson.Default.ImageBuildPayload), AdminEndpoints.Actor);
             store.Audit(AdminEndpoints.Actor, request.Inspect ? "imaging.inspect_sent" : "imaging.build_sent", image.Name, $"on {builder.Hostname}");
             return Results.Ok(store.GetImage(id));
@@ -206,6 +225,60 @@ public static partial class ImagingEndpoints
                 image.Settings.Setup.Enroll ? new EnrollInfo("https://(server)", "(fingerprint)", "(code made when you download the USB files)") : null);
             return Results.Text(xml, "application/xml");
         });
+    }
+
+    // ---------- Network installs ----------
+
+    public static void MapNetworkBootAdmin(RouteGroupBuilder admin)
+    {
+        admin.MapGet("/imaging/network", (NetworkBoot boot, Store store) => new
+        {
+            settings = boot.Settings,
+            running = boot.TftpRunning,
+            problem = boot.TftpProblem,
+            port = boot.TftpPort,
+            addresses = NetworkBoot.LocalAddresses(),
+            sessions = boot.Sessions(),
+            bootableImages = store.ListImages().Where(i => i.Files.Any(f => f.Name == "boot.wim") && i.Files.Any(f => f.Name == "bcd")).Select(i => new { i.Id, i.Name }),
+        });
+
+        admin.MapPut("/imaging/network", async (NetworkBootRequest request, NetworkBoot boot, Store store) =>
+        {
+            if (request.Enabled)
+            {
+                if (request.BootImageId is not { } id || store.GetImage(id) is not { } image) return AgentEndpoints.Error(400, "image", "Choose the image whose Windows PE starts PCs from the network.");
+                if (!image.Files.Any(f => f.Name == "boot.wim")) return AgentEndpoints.Error(400, "image", "Build that image again: its network boot files aren't there yet.");
+            }
+            await boot.SaveSettingsAsync(new NetworkBootSettings(request.Enabled, request.BootImageId));
+            store.Audit(AdminEndpoints.Actor, request.Enabled ? "imaging.network_on" : "imaging.network_off", null);
+            return Results.Ok(new { settings = boot.Settings, running = boot.TftpRunning, problem = boot.TftpProblem });
+        });
+
+        admin.MapPost("/imaging/network/{id:guid}/approve", (Guid id, NetworkApproveRequest request, NetworkBoot boot) =>
+            boot.Approve(id, request.ImageId, request.DiskNumber, AdminEndpoints.Actor) is { } problem ? AgentEndpoints.Error(409, "cant", problem) : Results.NoContent());
+
+        admin.MapPost("/imaging/network/{id:guid}/reject", (Guid id, NetworkBoot boot) =>
+            boot.Reject(id, AdminEndpoints.Actor) ? Results.NoContent() : Results.NotFound());
+    }
+
+    /// <summary>The installer in Windows PE. Your own networks only (the console port's rule), never the internet port.</summary>
+    public static void MapNetworkBootPc(WebApplication app)
+    {
+        var boot = app.MapGroup("/api/boot");
+        boot.MapPost("/hello", (BootHello hello, HttpContext http, NetworkBoot nb) =>
+        {
+            try { return Results.Ok(nb.Hello(hello, AgentEndpoints.ClientIp(http) ?? "?")); }
+            catch (InvalidOperationException ex) { return AgentEndpoints.Error(429, "busy", ex.Message); }
+        }).RequireRateLimiting(BootRateLimit);
+
+        boot.MapGet("/{id:guid}", (Guid id, HttpContext http, NetworkBoot nb) =>
+            nb.Plan(id, http.Request.Headers["X-Boot-Token"]) is { } plan ? Results.Ok(plan) : Results.NotFound());
+
+        boot.MapGet("/{id:guid}/image", (Guid id, HttpContext http, NetworkBoot nb) =>
+            nb.ImagePath(id, http.Request.Headers["X-Boot-Token"]) is { } path ? Results.File(path, "application/octet-stream", "install.wim", enableRangeProcessing: true) : Results.NotFound());
+
+        boot.MapPost("/{id:guid}/progress", (Guid id, BootProgress progress, HttpContext http, NetworkBoot nb) =>
+            nb.Progress(id, http.Request.Headers["X-Boot-Token"], progress) ? Results.NoContent() : Results.NotFound());
     }
 
     /// <summary>The answer file for USB media, with a fresh enrolment code that puts PCs in the image's group.</summary>
@@ -324,6 +397,17 @@ public static partial class ImagingEndpoints
             Builder(id, http, store) is { } image && image.Settings.DriverIds.Contains(driverId) && File.Exists(files.DriverPath(driverId))
                 ? Results.File(files.DriverPath(driverId), "application/zip", enableRangeProcessing: true)
                 : Results.NotFound());
+
+        agent.MapGet("/imaging/{id:guid}/boot/{part}", (Guid id, string part, HttpContext http, Store store, ImagingFiles files, BootHelper helper) =>
+        {
+            if (Builder(id, http, store) is not { } image || store.GetSource(image.SourceId) is not { } source) return Results.NotFound();
+            if (part == "helper") return helper.Current is null ? Results.NotFound() : Results.File(helper.FilePath, "application/octet-stream", BootHelper.FileName);
+            var path = part switch { "boot.wim" => WindowsMedia.BootWim, "bcd" => WindowsMedia.EfiBcd, _ => null };
+            if (path is null) return Results.NotFound();
+            var media = new WindowsMedia(files.SourcePath(source.Id));
+            if (!media.Exists(path)) { media.Dispose(); return Results.NotFound(); }
+            return Results.Stream(new OwningStream(media.Open(path), media), "application/octet-stream", part, enableRangeProcessing: true);
+        });
 
         agent.MapGet("/imaging/{id:guid}/agent", (Guid id, HttpContext http, Store store, AgentPackage package) =>
             Builder(id, http, store) is not null && package.Current is not null

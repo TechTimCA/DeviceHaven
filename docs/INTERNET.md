@@ -146,6 +146,17 @@ The server's settings live in `/etc/devicehaven/server.json` (restart with
 | `ConsoleNetworks` | `local` | Where the console opens from. `local` = private networks, Tailscale (100.64.0.0/10) and IPv6 local ranges. Add ranges like `local, 203.0.113.0/24`, or `any` (not recommended). |
 | `PublicUrl` | `https://<container name>:8443` | The home address shown in install commands |
 
+## Network installs (PXE)
+
+To install Windows on PCs over the network instead of from a USB stick:
+
+1. In the console, open **Imaging**, build an image, then switch on **Network installs** and pick that image.
+2. On the UDM Pro, open **Settings → Networks**, choose the network your PCs are on, and under **DHCP Service Management** turn on **Network Boot**. Set the server to the container's IP address and the file name to `bootmgfw.efi`.
+3. Start the PC and choose network boot (often F12). It shows a code; approve it in the console, pick the disk, and it installs.
+
+The container's time zone sets when scheduled jobs run: `timedatectl set-timezone America/Edmonton`.
+Network installs use TFTP on UDP port 69 on your own network only. Don't forward it on the router.
+
 ## Useful commands (in the container)
 
 | Command | What it does |

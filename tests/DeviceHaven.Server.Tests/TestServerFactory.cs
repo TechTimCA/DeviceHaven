@@ -27,6 +27,7 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
 
     /// <summary>Where tests put a fake agent installer (empty means the server carries none).</summary>
     public string AgentPackageFolder => Path.Combine(DataDirectory, "agent-package");
+    public string BootHelperFolder => Path.Combine(DataDirectory, "boot-helper");
 
     /// <summary>Records alerts instead of sending them.</summary>
     public sealed class FakeAlertSender : IAlertSender
@@ -51,6 +52,8 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
         builder.UseSetting("DeviceHaven:LoginPerMinute", "1000");
         builder.UseSetting("DeviceHaven:AlertMonitor", "false");
         builder.UseSetting("DeviceHaven:AgentPackageFolder", AgentPackageFolder);
+        builder.UseSetting("DeviceHaven:TftpPort", "0");                           // any free port: tests can't use 69
+        builder.UseSetting("DeviceHaven:BootHelperFolder", BootHelperFolder);
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<TimeProvider>();

@@ -460,6 +460,29 @@
         <div class="card-foot admin-only"><button type="button" class="btn primary" id="img-new">New image</button></div>
       </div>
 
+      <div class="card admin-only" id="net-card">
+        <div class="card-head"><h2>Network installs</h2><span class="muted small">Start a PC from the network (usually F12 at power-on) instead of a USB drive</span></div>
+        <div class="card-foot">
+          <div class="inline-form">
+            <label class="check"><input type="checkbox" id="net-on"> Answer PCs starting from the network</label>
+            <label>Windows PE from <select id="net-image"></select></label>
+            <button type="button" class="btn" id="net-save">Save</button>
+          </div>
+          <p id="net-state" class="small"></p>
+          <details id="net-dhcp">
+            <summary>Settings for your router (UniFi: Settings → Networks → your network → DHCP → Network Boot)</summary>
+            <p class="small">Server: <code id="net-ip"></code> · File name: <code>bootmgfw.efi</code></p>
+            <p class="muted small">Uses Microsoft's own signed boot manager from your ISO, so Secure Boot can stay on. PCs must start in UEFI mode.</p>
+          </details>
+          <h3>PCs waiting</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Code</th><th>PC</th><th>Disks</th><th>Status</th><th></th></tr></thead>
+            <tbody id="net-sessions"></tbody>
+          </table></div>
+          <p id="net-none" class="empty">No PC has started from the network yet. It shows here with the code on its screen; nothing happens to it until you approve.</p>
+        </div>
+      </div>
+
       <form class="card pad admin-only" id="image-form" hidden>
         <div class="card-head flush"><h2 id="if-title">New image</h2><button type="button" class="btn small" id="if-close">Close</button></div>
         <div class="grid3">

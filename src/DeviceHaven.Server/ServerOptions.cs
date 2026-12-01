@@ -25,6 +25,12 @@ public sealed class ServerOptions
     /// <summary>Folder holding DeviceHaven-Agent.msi and version.txt. Defaults to "agent" next to the server.</summary>
     public string? AgentPackageFolder { get; set; }
 
+    /// <summary>Folder holding DeviceHaven.Boot.exe (the network install program). Defaults to "boot" next to the server.</summary>
+    public string? BootHelperFolder { get; set; }
+
+    /// <summary>UDP port for network boot (TFTP). PCs always ask on 69; change it only for testing.</summary>
+    public int TftpPort { get; set; } = 69;
+
     /// <summary>Largest MSI/EXE you can upload as a package, in MB.</summary>
     public int PackageMaxMB { get; set; } = 2048;
 

@@ -1,0 +1,273 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text.Json;
+using DeviceHaven.Server.Data;
+using DeviceHaven.Server.Security;
+using DeviceHaven.Shared;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Options;
+
+namespace DeviceHaven.Server.Imaging;
+
+public sealed record NetworkBootSettings(bool Enabled = false, Guid? BootImageId = null);
+
+/// <summary>A PC that started from the network, as shown in the console.</summary>
+public sealed record BootSessionView(Guid Id, string Code, string Ip, BootHello Hello, DateTimeOffset StartedAt, string Status,
+    string? ImageName, int DiskNumber, string? Step, int Percent, bool Failed, DateTimeOffset LastSeen);
+
+/// <summary>
+/// Network installs. When switched on, the server answers TFTP on port 69 with Windows PE from the
+/// chosen image's ISO (Microsoft's signed boot manager, so Secure Boot stays on). The DeviceHaven
+/// installer in it shows a code; nothing happens to the PC until that code is approved in the console,
+/// and only then does it get the image and the answer file (which holds a password and an enrolment code).
+/// </summary>
+public sealed class NetworkBoot(
+    Store store, ImagingFiles files, AccessGate gate, IDataProtectionProvider dp, CertificateProvider certs, ServerAddresses addresses,
+    IOptions<ServerOptions> options, TimeProvider time, ILogger<NetworkBoot> log) : BackgroundService
+{
+    private const string SettingsKey = "imaging.network_boot";
+    private static readonly TimeSpan SessionLife = TimeSpan.FromHours(4);
+    private readonly ConcurrentDictionary<Guid, Session> _sessions = new();
+    private readonly SemaphoreSlim _apply = new(1, 1);
+    private TftpServer? _tftp;
+
+    public string? TftpProblem { get; private set; }
+    public bool TftpRunning => _tftp is not null;
+    public int TftpPort => _tftp?.Port ?? options.Value.TftpPort;
+
+    private sealed class Session
+    {
+        public required Guid Id { get; init; }
+        public required string Code { get; init; }
+        public required string TokenHash { get; init; }
+        public required string Ip { get; init; }
+        public required BootHello Hello { get; init; }
+        public required DateTimeOffset StartedAt { get; init; }
+        public string Status { get; set; } = BootStatus.Waiting;
+        public Guid? ImageId { get; set; }
+        public string? ImageName { get; set; }
+        public int DiskNumber { get; set; }
+        public string? AnswerFile { get; set; }
+        public string? Message { get; set; }
+        public string? Step { get; set; }
+        public int Percent { get; set; }
+        public bool Failed { get; set; }
+        public DateTimeOffset LastSeen { get; set; }
+    }
+
+    // ---------- Settings and the TFTP server ----------
+
+    public NetworkBootSettings Settings =>
+        store.GetSettingJson(SettingsKey) is { } json ? JsonSerializer.Deserialize<NetworkBootSettings>(json) ?? new() : new();
+
+    public async Task SaveSettingsAsync(NetworkBootSettings settings)
+    {
+        store.SetSettingJson(SettingsKey, JsonSerializer.Serialize(settings));
+        await ApplyAsync().ConfigureAwait(false);
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await ApplyAsync().ConfigureAwait(false);
+        try { await Task.Delay(Timeout.Infinite, stoppingToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        if (_tftp is not null) await _tftp.DisposeAsync().ConfigureAwait(false);
+    }
+
+    private async Task ApplyAsync()
+    {
+        await _apply.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var on = Settings.Enabled;
+            if (on && _tftp is null)
+            {
+                var server = new TftpServer(OpenForTftp, ip => gate.ConsoleAllowedFrom(ip), log);
+                try
+                {
+                    server.Start(new IPEndPoint(IPAddress.Any, options.Value.TftpPort));
+                    _tftp = server;
+                    TftpProblem = null;
+                    log.LogInformation("Network boot on: TFTP listening on port {Port}", server.Port);
+                }
+                catch (SocketException ex)
+                {
+                    await server.DisposeAsync().ConfigureAwait(false);
+                    TftpProblem = ex.SocketErrorCode == SocketError.AccessDenied
+                        ? $"The server isn't allowed to use port {options.Value.TftpPort}."
+                        : $"Port {options.Value.TftpPort} is already in use by another program ({ex.SocketErrorCode}).";
+                    log.LogWarning(ex, "Couldn't start TFTP on port {Port}", options.Value.TftpPort);
+                }
+            }
+            else if (!on && _tftp is not null)
+            {
+                await _tftp.DisposeAsync().ConfigureAwait(false);
+                _tftp = null;
+                log.LogInformation("Network boot off");
+            }
+        }
+        finally { _apply.Release(); }
+    }
+
+    /// <summary>
+    /// What TFTP serves, from the boot image's ISO: Microsoft's boot manager, the boot configuration
+    /// (tuned by the builder), the ramdisk file and Windows PE with the DeviceHaven installer.
+    /// Any other file the boot manager asks for (fonts, language files) comes from the ISO as it is.
+    /// </summary>
+    private Stream? OpenForTftp(string requested, IPAddress client)
+    {
+        if (Settings.BootImageId is not { } imageId || store.GetImage(imageId) is not { BuiltVersion: > 0 } image) return null;
+        if (store.GetSource(image.SourceId) is not { } source) return null;
+        var name = requested.Replace('/', '\\').TrimStart('\\').ToLowerInvariant();
+        var built = files.BuiltDir(image.Id);
+        switch (name)
+        {
+            case @"boot\bcd":
+                return File.Exists(Path.Combine(built, "bcd")) ? File.OpenRead(Path.Combine(built, "bcd")) : null;
+            case @"sources\boot.wim":
+                return File.Exists(Path.Combine(built, "boot.wim")) ? File.OpenRead(Path.Combine(built, "boot.wim")) : null;
+        }
+        if (name is "bootmgfw.efi" or @"boot\x64\bootmgfw.efi" or @"efi\boot\bootx64.efi") name = WindowsMedia.EfiBootManager;
+        if (name.Contains("..", StringComparison.Ordinal) || name.StartsWith(@"sources\install", StringComparison.Ordinal)) return null;
+        var media = new WindowsMedia(files.SourcePath(source.Id));
+        var match = media.AllFiles().FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (match.Path is null) { media.Dispose(); return null; }
+        return new OwnedStream(media.Open(match.Path), media);
+    }
+
+    /// <summary>This server's addresses on your network, for the DHCP settings.</summary>
+    public static IReadOnlyList<string> LocalAddresses() =>
+        NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Select(a => a.Address)
+            .Where(a => a.AddressFamily == AddressFamily.InterNetwork && WakeOnLan.IsPrivate(a))
+            .Select(a => a.ToString())
+            .Distinct()
+            .ToList();
+
+    // ---------- PCs that started from the network ----------
+
+    public BootHelloResponse Hello(BootHello hello, string ip)
+    {
+        Tidy();
+        if (_sessions.Count > 200) throw new InvalidOperationException("Too many network installs waiting.");
+        var token = Security.Secrets.NewOpaqueToken();
+        var session = new Session
+        {
+            Id = Guid.NewGuid(),
+            Code = RandomNumberGenerator.GetInt32(1000, 10000).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            TokenHash = Security.Secrets.Hash(token),
+            Ip = ip,
+            Hello = Clean(hello),
+            StartedAt = time.GetUtcNow(),
+            LastSeen = time.GetUtcNow(),
+        };
+        _sessions[session.Id] = session;
+        store.Audit($"network boot@{ip}", "imaging.network_hello", $"{session.Hello.Manufacturer} {session.Hello.Model}".Trim(), $"code {session.Code}, serial {session.Hello.Serial}");
+        return new BootHelloResponse(session.Id, session.Code, token);
+    }
+
+    private static BootHello Clean(BootHello h) => new(
+        Clip(h.Manufacturer, 100), Clip(h.Model, 100), Clip(h.Serial, 100),
+        (h.Macs ?? []).Take(8).Select(m => Clip(m, 32)!).ToList(),
+        (h.Disks ?? []).Take(16).Select(d => new BootDisk(d.Number, Clip(d.Name, 100), d.SizeBytes)).ToList());
+
+    private static string? Clip(string? s, int max) => s is null ? null : s.Length <= max ? s.Trim() : s[..max].Trim();
+
+    /// <summary>The PC's session if its token matches.</summary>
+    private Session? Find(Guid id, string? token)
+    {
+        if (token is null || !_sessions.TryGetValue(id, out var s) || !Security.Secrets.HashMatches(token, s.TokenHash)) return null;
+        s.LastSeen = time.GetUtcNow();
+        return s;
+    }
+
+    public BootPlan? Plan(Guid id, string? token)
+    {
+        if (Find(id, token) is not { } s) return null;
+        if (s.Status != BootStatus.Approved || s.ImageId is not { } imageId || store.GetImage(imageId) is not { } image)
+            return new BootPlan(s.Status, null, 0, 0, null, null, s.Message);
+        var wim = image.Files.FirstOrDefault(f => f.Name == "install.wim");
+        return new BootPlan(s.Status, image.Name, s.DiskNumber, wim?.SizeBytes ?? 0, wim?.Sha256, s.AnswerFile, null);
+    }
+
+    /// <summary>The approved image's file, for that PC only.</summary>
+    public string? ImagePath(Guid id, string? token) =>
+        Find(id, token) is { Status: BootStatus.Approved, ImageId: { } imageId } && Path.Combine(files.BuiltDir(imageId), "install.wim") is var path && File.Exists(path) ? path : null;
+
+    public bool Progress(Guid id, string? token, BootProgress progress)
+    {
+        if (Find(id, token) is not { } s) return false;
+        s.Step = Clip(progress.Step, 200);
+        s.Percent = Math.Clamp(progress.Percent, 0, 100);
+        if (progress.Failed && !s.Failed)
+        {
+            s.Failed = true;
+            store.Audit($"network boot@{s.Ip}", "imaging.network_failed", s.ImageName ?? s.Code, s.Step);
+        }
+        if (s.Percent == 100 && !s.Failed) store.Audit($"network boot@{s.Ip}", "imaging.network_installed", s.ImageName, $"{s.Hello.Model} {s.Hello.Serial}");
+        return true;
+    }
+
+    public IReadOnlyList<BootSessionView> Sessions()
+    {
+        Tidy();
+        return _sessions.Values.OrderByDescending(s => s.StartedAt)
+            .Select(s => new BootSessionView(s.Id, s.Code, s.Ip, s.Hello, s.StartedAt, s.Status, s.ImageName, s.DiskNumber, s.Step, s.Percent, s.Failed, s.LastSeen))
+            .ToList();
+    }
+
+    /// <summary>Lets the PC install the image onto the disk. The answer file gets a fresh enrolment code into the image's group.</summary>
+    public string? Approve(Guid id, Guid imageId, int disk, string actor)
+    {
+        if (!_sessions.TryGetValue(id, out var s)) return "That PC is no longer waiting.";
+        if (s.Status != BootStatus.Waiting) return "That PC has already been answered.";
+        if (store.GetImage(imageId) is not { BuiltVersion: > 0 } image || !image.Files.Any(f => f.Name == "install.wim")) return "Build the image first.";
+        if (store.GetSource(image.SourceId) is not { } source) return "Its Windows ISO has been deleted.";
+        if (s.Hello.Disks.Count > 0 && s.Hello.Disks.All(d => d.Number != disk)) return "Choose one of the PC's disks.";
+        var (answer, note) = Endpoints.ImagingEndpoints.AnswerFile(image, source, store, dp, certs, addresses);
+        s.ImageId = image.Id;
+        s.ImageName = image.Name;
+        s.DiskNumber = disk;
+        s.AnswerFile = answer;
+        s.Status = BootStatus.Approved;
+        store.Audit(actor, "imaging.network_approved", $"{s.Hello.Model} {s.Hello.Serial} (code {s.Code})".Trim(), $"{image.Name} onto disk {disk}; {note}");
+        return null;
+    }
+
+    public bool Reject(Guid id, string actor)
+    {
+        if (!_sessions.TryGetValue(id, out var s) || s.Status != BootStatus.Waiting) return false;
+        s.Status = BootStatus.Rejected;
+        s.Message = "The install was cancelled in the DeviceHaven console.";
+        store.Audit(actor, "imaging.network_rejected", $"code {s.Code}");
+        return true;
+    }
+
+    private void Tidy()
+    {
+        var cutoff = time.GetUtcNow() - SessionLife;
+        foreach (var (key, s) in _sessions)
+            if (s.LastSeen < cutoff) _sessions.TryRemove(key, out _);
+    }
+
+    /// <summary>A stream that also closes the ISO it came from.</summary>
+    private sealed class OwnedStream(Stream inner, IDisposable owner) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        protected override void Dispose(bool disposing) { if (disposing) { inner.Dispose(); owner.Dispose(); } base.Dispose(disposing); }
+    }
+}

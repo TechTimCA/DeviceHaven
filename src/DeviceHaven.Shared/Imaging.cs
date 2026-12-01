@@ -12,6 +12,13 @@ public sealed record ImageDriver(Guid Id, string Name, string Sha256, long SizeB
 public sealed record ImageAgentMsi(string Version, string Sha256, long SizeBytes);
 
 /// <summary>
+/// The network boot environment, built with the image: Windows PE from the ISO with the
+/// DeviceHaven installer added, and a boot configuration tuned for fast TFTP.
+/// </summary>
+public sealed record ImageBootPayload(string BootWimSha256, long BootWimSize, int BootIndex, string BcdSha256, long BcdSize,
+    string HelperSha256, long HelperSize, string BootConfigJson);
+
+/// <summary>
 /// Build (or just look inside) a Windows image on a PC with the agent. The PC downloads the
 /// install image from the server, edits it with Windows' own DISM, and uploads the result.
 /// </summary>
@@ -29,7 +36,8 @@ public sealed record ImageBuildPayload(
     IReadOnlyList<RegistryValue> Registry,
     IReadOnlyList<ImageDriver> Drivers,
     ImageAgentMsi? Agent,
-    bool Split);
+    bool Split,
+    ImageBootPayload? Boot = null);
 
 public sealed record ImageProgress(string Step, int Percent, string? Log = null);
 
@@ -83,7 +91,7 @@ public static partial class ImageRules
     /// <summary>A Windows feature name as DISM spells it.</summary>
     public static bool IsFeatureName(string name) => FeatureName().IsMatch(name);
 
-    [GeneratedRegex(@"^install([2-9])?\.(wim|swm)$")]
+    [GeneratedRegex(@"^(install([2-9])?\.(wim|swm)|boot\.wim|bcd)$")]
     private static partial Regex OutputName();
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")]

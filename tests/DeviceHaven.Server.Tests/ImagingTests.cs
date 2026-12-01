@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using DeviceHaven.Server.Data;
+using System.Net.Sockets;
 using DeviceHaven.Server.Imaging;
 using DeviceHaven.Shared;
 
@@ -60,13 +61,17 @@ public sealed class ImagingTests : IDisposable
         return wim;
     }
 
+    private static readonly byte[] BootWim = FakeWim();
+
     private string MakeIso(bool windows = true)
     {
         var builder = new DiscUtils.Iso9660.CDBuilder { UseJoliet = true, VolumeIdentifier = "CCCOMA_X64FRE" };
         builder.AddFile(@"setup.exe", Encoding.ASCII.GetBytes("MZ fake setup"));
         builder.AddFile(@"boot\bcd", Encoding.ASCII.GetBytes("fake bcd"));
         builder.AddFile(@"efi\boot\bootx64.efi", Encoding.ASCII.GetBytes("fake efi"));
-        builder.AddFile(@"sources\boot.wim", Encoding.ASCII.GetBytes("fake boot wim"));
+        builder.AddFile(@"sources\boot.wim", BootWim);
+        builder.AddFile(@"efi\microsoft\boot\bcd", Encoding.ASCII.GetBytes("fake uefi bcd"));
+        builder.AddFile(@"boot\boot.sdi", Encoding.ASCII.GetBytes("fake sdi"));
         if (windows) builder.AddFile(@"sources\install.wim", FakeWim());
         var path = Path.Combine(_temp, $"{Guid.NewGuid():N}.iso");
         builder.Build(path);
@@ -212,6 +217,7 @@ public sealed class ImagingTests : IDisposable
         Assert.Contains("setup.exe", names, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("efi/boot/bootx64.efi", names, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("sources/boot.wim", names, StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("boot.wim", names);     // the network boot image stays on the server
         Assert.Contains("boot/bcd", names, StringComparer.OrdinalIgnoreCase);
         Assert.Single(names, n => n.EndsWith("install.wim", StringComparison.OrdinalIgnoreCase));
         using (var wim = new MemoryStream())
@@ -296,5 +302,208 @@ public sealed class ImagingTests : IDisposable
         var blocks = DeviceHaven.Agent.ImageBuilder.Blocks(text).Where(b => b.ContainsKey("PackageName")).ToList();
         Assert.Equal(2, blocks.Count);
         Assert.Equal("Clipchamp.Clipchamp_3.1.1_neutral_~_yxz26nhyzhsrt", blocks[0]["PackageName"]);
+    }
+
+    // ---------- Network installs ----------
+
+    private async Task<(Guid ImageId, byte[] Install, byte[] Boot, byte[] Bcd)> BuiltWithNetworkBootAsync()
+    {
+        Directory.CreateDirectory(_factory.BootHelperFolder);
+        await File.WriteAllBytesAsync(Path.Combine(_factory.BootHelperFolder, "DeviceHaven.Boot.exe"), Encoding.ASCII.GetBytes("MZ boot helper"));
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        var imageId = (await (await _admin.PostAsJsonAsync("/api/admin/imaging/images",
+            new { name = "Network PCs", sourceId, editionIndex = 2, settings = Settings(), adminPassword = "a long password" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var pc = await EnrollAsync();
+        await _admin.PostAsJsonAsync($"/api/admin/imaging/images/{imageId}/build", new { deviceId = pc.DeviceId });
+        var (_, payload) = await TakeBuildAsync(pc);
+        var boot = payload.Boot!;
+        Assert.Contains("devicehaven.test:8443", boot.BootConfigJson, StringComparison.Ordinal);
+
+        // The builder gets Windows PE, its boot configuration and the installer, each checked.
+        var pe = await (await _admin.SendAsync(AsBuilder(HttpMethod.Get, $"/api/agent/imaging/{imageId}/boot/boot.wim", pc, payload.Token))).Content.ReadAsByteArrayAsync();
+        Assert.Equal(boot.BootWimSha256, Convert.ToHexStringLower(SHA256.HashData(pe)));
+        var helper = await (await _admin.SendAsync(AsBuilder(HttpMethod.Get, $"/api/agent/imaging/{imageId}/boot/helper", pc, payload.Token))).Content.ReadAsByteArrayAsync();
+        Assert.Equal(boot.HelperSha256, Convert.ToHexStringLower(SHA256.HashData(helper)));
+
+        var install = RandomNumberGenerator.GetBytes(40_000);
+        var bootWim = RandomNumberGenerator.GetBytes(20_000);
+        var bcd = RandomNumberGenerator.GetBytes(3_000);
+        var uploaded = new List<ImageOutputFile>();
+        foreach (var (name, bytes) in new[] { ("install.wim", install), ("boot.wim", bootWim), ("bcd", bcd) })
+            uploaded.Add((await (await _admin.SendAsync(AsBuilder(HttpMethod.Put, $"/api/agent/imaging/{imageId}/output/{name}", pc, payload.Token, new ByteArrayContent(bytes))))
+                .Content.ReadFromJsonAsync(ProtocolJson.Default.ImageOutputFile))!);
+        await _admin.SendAsync(AsBuilder(HttpMethod.Post, $"/api/agent/imaging/{imageId}/done", pc, payload.Token,
+            JsonContent.Create(new ImageBuildDone(true, "Built", uploaded), ProtocolJson.Default.ImageBuildDone)));
+        return (imageId, install, bootWim, bcd);
+    }
+
+    [Fact]
+    public async Task Network_boot_serves_windows_pe_and_a_pc_gets_the_image_only_once_approved()
+    {
+        var (imageId, install, bootWim, bcd) = await BuiltWithNetworkBootAsync();
+        var on = await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = true, bootImageId = imageId });
+        Assert.Equal(HttpStatusCode.OK, on.StatusCode);
+        var status = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network");
+        Assert.True(status.GetProperty("running").GetBoolean());
+        var port = status.GetProperty("port").GetInt32();
+
+        // TFTP: Microsoft's boot manager from the ISO, the builder's boot configuration and Windows PE. Never the install image.
+        Assert.Equal("fake efi"u8.ToArray(), await TftpClient.GetAsync(port, "bootmgfw.efi"));
+        Assert.Equal(bcd, await TftpClient.GetAsync(port, @"\Boot\BCD", blockSize: 1456, window: 4));
+        Assert.Equal(bootWim, await TftpClient.GetAsync(port, "sources/boot.wim", blockSize: 16384, window: 8));
+        Assert.Equal("fake sdi"u8.ToArray(), await TftpClient.GetAsync(port, "boot/boot.sdi"));
+        Assert.Null(await TftpClient.GetAsync(port, "sources/install.wim"));
+        Assert.Null(await TftpClient.GetAsync(port, "../../etc/passwd"));
+
+        // The PC says hello and waits; nothing is handed over until the code is approved.
+        var hello = await (await _admin.PostAsJsonAsync("/api/boot/hello", new BootHello("Dell Inc.", "OptiPlex 7090", "ABC123", ["A4-BB-6D-12-34-56"], [new BootDisk(0, "Samsung SSD", 512_000_000_000)])))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.BootHelloResponse);
+        HttpRequestMessage AsPc(HttpMethod m, string url, HttpContent? c = null)
+        {
+            var r = new HttpRequestMessage(m, url) { Content = c };
+            r.Headers.Add("X-Boot-Token", hello!.Token);
+            return r;
+        }
+        var waiting = await (await _admin.SendAsync(AsPc(HttpMethod.Get, $"/api/boot/{hello!.SessionId}"))).Content.ReadFromJsonAsync(ProtocolJson.Default.BootPlan);
+        Assert.Equal((BootStatus.Waiting, null), (waiting!.Status, waiting.AnswerFile));
+        Assert.Equal(HttpStatusCode.NotFound, (await _admin.SendAsync(AsPc(HttpMethod.Get, $"/api/boot/{hello.SessionId}/image"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _admin.GetAsync($"/api/boot/{hello.SessionId}")).StatusCode);   // the token is needed
+
+        var listed = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network")).GetProperty("sessions")[0];
+        Assert.Equal((hello.Code, "OptiPlex 7090"), (listed.GetProperty("code").GetString(), listed.GetProperty("hello").GetProperty("model").GetString()));
+        Assert.Equal(HttpStatusCode.Conflict, (await _admin.PostAsJsonAsync($"/api/admin/imaging/network/{hello.SessionId}/approve", new { imageId, diskNumber = 3 })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsJsonAsync($"/api/admin/imaging/network/{hello.SessionId}/approve", new { imageId, diskNumber = 0 })).StatusCode);
+
+        var plan = await (await _admin.SendAsync(AsPc(HttpMethod.Get, $"/api/boot/{hello.SessionId}"))).Content.ReadFromJsonAsync(ProtocolJson.Default.BootPlan);
+        Assert.Equal((BootStatus.Approved, "Network PCs", 0, (long)install.Length), (plan!.Status, plan.ImageName, plan.DiskNumber, plan.WimSize));
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(install)), plan.WimSha256);
+        Assert.Contains("ENROLLCODE=", plan.AnswerFile, StringComparison.Ordinal);
+        Assert.Equal(install, await (await _admin.SendAsync(AsPc(HttpMethod.Get, $"/api/boot/{hello.SessionId}/image"))).Content.ReadAsByteArrayAsync());
+        await _admin.SendAsync(AsPc(HttpMethod.Post, $"/api/boot/{hello.SessionId}/progress", JsonContent.Create(new BootProgress("Restarting into Windows", 100), ProtocolJson.Default.BootProgress)));
+        var audit = await _admin.GetStringAsync("/api/admin/audit");
+        Assert.Contains("imaging.network_approved", audit, StringComparison.Ordinal);
+        Assert.Contains("imaging.network_installed", audit, StringComparison.Ordinal);
+
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = false });
+        Assert.False((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network")).GetProperty("running").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Network_installs_only_answer_your_own_networks()
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, "/api/boot/hello")
+        {
+            Content = JsonContent.Create(new BootHello(null, null, null, [], []), ProtocolJson.Default.BootHello),
+        };
+        message.Headers.Add(TestServerFactory.RemoteIpHeader, "203.0.113.9");
+        Assert.Equal(HttpStatusCode.Forbidden, (await _admin.SendAsync(message)).StatusCode);
+        using var onAgentPort = new HttpRequestMessage(HttpMethod.Post, "/api/boot/hello")
+        {
+            Content = JsonContent.Create(new BootHello(null, null, null, [], []), ProtocolJson.Default.BootHello),
+        };
+        onAgentPort.Headers.Add(TestServerFactory.LocalPortHeader, "8444");
+        Assert.Equal(HttpStatusCode.NotFound, (await _admin.SendAsync(onAgentPort)).StatusCode);
+    }
+}
+
+/// <summary>Just enough of a TFTP client to fetch a file the way a PC's firmware and Windows' boot manager do.</summary>
+internal static class TftpClient
+{
+    public static async Task<byte[]?> GetAsync(int port, string name, int blockSize = 0, int window = 0, bool dropOnce = false)
+    {
+        using var udp = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var request = new List<byte> { 0, 1 };
+        void Add(string s) { request.AddRange(Encoding.ASCII.GetBytes(s)); request.Add(0); }
+        Add(name);
+        Add("octet");
+        if (blockSize > 0) { Add("blksize"); Add(blockSize.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+        if (window > 0) { Add("windowsize"); Add(window.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+        Add("tsize");
+        Add("0");
+        await udp.SendAsync(request.ToArray(), new IPEndPoint(IPAddress.Loopback, port));
+
+        var data = new MemoryStream();
+        var bs = 512;
+        var w = 1;
+        ushort expect = 1;
+        var inWindow = 0;
+        var dropped = !dropOnce;
+        while (true)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var r = await udp.ReceiveAsync(timeout.Token);
+            var op = (r.Buffer[0] << 8) | r.Buffer[1];
+            void Ack(ushort n) => udp.Send([0, 4, (byte)(n >> 8), (byte)n], r.RemoteEndPoint);
+            if (op == 5) return null;
+            if (op == 6)
+            {
+                var fields = Encoding.ASCII.GetString(r.Buffer, 2, r.Buffer.Length - 2).Split('\0');
+                for (var i = 0; i + 1 < fields.Length; i += 2)
+                {
+                    if (fields[i] == "blksize") bs = int.Parse(fields[i + 1], System.Globalization.CultureInfo.InvariantCulture);
+                    if (fields[i] == "windowsize") w = int.Parse(fields[i + 1], System.Globalization.CultureInfo.InvariantCulture);
+                }
+                Ack(0);
+                continue;
+            }
+            if (op != 3) continue;
+            var block = (ushort)((r.Buffer[2] << 8) | r.Buffer[3]);
+            if (block != expect)
+            {
+                Ack((ushort)(expect - 1));   // a gap: ask for everything after the last good block
+                inWindow = 0;
+                continue;
+            }
+            if (!dropped && block == 3) { dropped = true; continue; }   // lose one packet on purpose
+            data.Write(r.Buffer, 4, r.Buffer.Length - 4);
+            var last = r.Buffer.Length - 4 < bs;
+            expect++;
+            if (++inWindow == w || last) { Ack(block); inWindow = 0; }
+            if (last) return data.ToArray();
+        }
+    }
+}
+
+public sealed class TftpServerTests
+{
+    private static async Task<(TftpServer Server, Dictionary<string, byte[]> Files)> StartAsync()
+    {
+        var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        var server = new TftpServer((name, _) => files.TryGetValue(name, out var b) ? new MemoryStream(b) : null, _ => true,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance) { Timeout = TimeSpan.FromMilliseconds(300) };
+        server.Start(new IPEndPoint(IPAddress.Loopback, 0));
+        await Task.Yield();
+        return (server, files);
+    }
+
+    [Theory]
+    [InlineData(0, 0, 1500)]          // plain RFC 1350: 512-byte blocks, one at a time
+    [InlineData(0, 0, 1024)]          // an exact multiple ends with an empty block
+    [InlineData(1456, 4, 100_000)]    // Windows' boot manager defaults
+    [InlineData(16384, 8, 300_000)]   // the tuned boot configuration
+    [InlineData(8, 16, 600_000)]      // more than 65,535 blocks: block numbers roll over
+    public async Task Files_arrive_whole(int blockSize, int window, int size)
+    {
+        var (server, files) = await StartAsync();
+        await using var _ = server;
+        files["sources/boot.wim"] = RandomNumberGenerator.GetBytes(size);
+        Assert.Equal(files["sources/boot.wim"], await TftpClient.GetAsync(server.Port, "sources/boot.wim", blockSize, window));
+    }
+
+    [Fact]
+    public async Task A_lost_packet_is_sent_again()
+    {
+        var (server, files) = await StartAsync();
+        await using var _ = server;
+        files["bcd"] = RandomNumberGenerator.GetBytes(20_000);
+        Assert.Equal(files["bcd"], await TftpClient.GetAsync(server.Port, "bcd", 1024, 4, dropOnce: true));
+    }
+
+    [Fact]
+    public async Task Unknown_files_get_an_error()
+    {
+        var (server, _) = await StartAsync();
+        await using var __ = server;
+        Assert.Null(await TftpClient.GetAsync(server.Port, "nope"));
     }
 }

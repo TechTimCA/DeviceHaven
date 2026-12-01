@@ -1,0 +1,298 @@
+using System.Diagnostics;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Net.NetworkInformation;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Text;
+using DeviceHaven.Agent.Interop;
+using DeviceHaven.Shared;
+
+namespace DeviceHaven.Boot;
+
+/// <summary>
+/// Runs in Windows PE after a PC starts from the network. Nothing happens to the PC until
+/// someone approves its code in the DeviceHaven console and chooses an image.
+/// </summary>
+internal static class Program
+{
+    private static HttpClient _http = null!;
+    private static BootHelloResponse _session = null!;
+
+    private static int Main()
+    {
+        Console.Title = "DeviceHaven network install";
+        try
+        {
+            return RunAsync().GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Fail(ex.Message);
+            return 1;
+        }
+    }
+
+    private static async Task<int> RunAsync()
+    {
+        Header();
+        // Started straight from Windows PE's registry, so start its networking here.
+        try { await RunAsync("wpeinit.exe", []).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception) { }
+        var configPath = Path.Combine(AppContext.BaseDirectory, "boot.json");
+        var config = System.Text.Json.JsonSerializer.Deserialize(File.ReadAllText(configPath), ProtocolJson.Default.BootConfig)
+            ?? throw new InvalidDataException("boot.json is missing.");
+
+        var hello = Describe();
+        Line($"This PC:  {hello.Manufacturer} {hello.Model}   serial {hello.Serial ?? "unknown"}");
+        Line($"Network:  {string.Join(", ", hello.Macs)}");
+        foreach (var d in hello.Disks) Line($"Disk {d.Number}:   {d.Name}  {d.SizeBytes / 1_000_000_000:N0} GB");
+        Line("");
+
+        // The network can take a few seconds to come up after wpeinit.
+        var server = await ConnectAsync(config).ConfigureAwait(false);
+        Line($"Connected to {server}");
+        var r = await _http.PostAsJsonAsync("api/boot/hello", hello, ProtocolJson.Default.BootHello).ConfigureAwait(false);
+        r.EnsureSuccessStatusCode();
+        _session = (await r.Content.ReadFromJsonAsync(ProtocolJson.Default.BootHelloResponse).ConfigureAwait(false))!;
+        _http.DefaultRequestHeaders.Add("X-Boot-Token", _session.Token);
+
+        Line("");
+        Console.ForegroundColor = ConsoleColor.Yellow;
+        Line($"   Approve this PC in the DeviceHaven console (Imaging page).   Code:  {_session.Code}");
+        Console.ResetColor();
+        Line("   Nothing on this PC is changed until you do.");
+        Line("");
+
+        BootPlan plan;
+        while (true)
+        {
+            plan = (await _http.GetFromJsonAsync($"api/boot/{_session.SessionId}", ProtocolJson.Default.BootPlan).ConfigureAwait(false))!;
+            if (plan.Status != BootStatus.Waiting) break;
+            await Task.Delay(3000).ConfigureAwait(false);
+        }
+        if (plan.Status == BootStatus.Rejected)
+        {
+            Line(plan.Message ?? "The install was cancelled in the console.");
+            Line("Press any key to restart.");
+            Console.ReadKey(true);
+            Reboot();
+            return 0;
+        }
+
+        Console.ForegroundColor = ConsoleColor.Red;
+        Line($"Approved: installing {plan.ImageName}. Everything on disk {plan.DiskNumber} will be erased.");
+        Console.ResetColor();
+        for (var i = 15; i > 0; i--)
+        {
+            Console.Write($"\r   Starting in {i,2} seconds. Press Esc to stop.   ");
+            for (var t = 0; t < 10; t++)
+            {
+                if (Console.KeyAvailable && Console.ReadKey(true).Key == ConsoleKey.Escape)
+                {
+                    await ProgressAsync("Stopped at the PC", 0, failed: true).ConfigureAwait(false);
+                    Line("\nStopped. Nothing was changed. Press any key to restart.");
+                    Console.ReadKey(true);
+                    Reboot();
+                    return 0;
+                }
+                await Task.Delay(100).ConfigureAwait(false);
+            }
+        }
+        Line("");
+
+        // 1. Partition: EFI, MSR, Windows (the same layout Windows Setup makes).
+        await StepAsync("Preparing the disk", 2).ConfigureAwait(false);
+        var script = Path.Combine(Path.GetTempPath(), "dh-disk.txt");
+        File.WriteAllText(script, $"""
+            select disk {plan.DiskNumber}
+            clean
+            convert gpt
+            create partition efi size=300
+            format quick fs=fat32 label="System"
+            assign letter=S
+            create partition msr size=16
+            create partition primary
+            format quick fs=ntfs label="Windows"
+            assign letter=W
+            exit
+            """);
+        await RunAsync("diskpart.exe", ["/s", script]).ConfigureAwait(false);
+
+        // 2. The image, checked against its fingerprint.
+        var wim = @"W:\DeviceHaven\install.wim";
+        Directory.CreateDirectory(Path.GetDirectoryName(wim)!);
+        await StepAsync("Downloading the image", 5).ConfigureAwait(false);
+        await DownloadAsync($"api/boot/{_session.SessionId}/image", wim, plan.WimSize).ConfigureAwait(false);
+        await StepAsync("Checking the download", 60).ConfigureAwait(false);
+        string hash;
+        await using (var s = File.OpenRead(wim)) hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(s).ConfigureAwait(false));
+        if (!string.Equals(hash, plan.WimSha256, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The image didn't match its fingerprint, so it wasn't used.");
+
+        // 3. Apply it, make the disk bootable, leave the answer file for Windows' first start.
+        await StepAsync("Installing Windows", 65).ConfigureAwait(false);
+        await RunAsync("dism.exe", ["/English", "/Apply-Image", $"/ImageFile:{wim}", "/Index:1", @"/ApplyDir:W:\"]).ConfigureAwait(false);
+        File.Delete(wim);
+        Directory.Delete(Path.GetDirectoryName(wim)!, recursive: true);
+        await StepAsync("Making the disk start Windows", 90).ConfigureAwait(false);
+        await RunAsync("bcdboot.exe", [@"W:\Windows", "/s", "S:", "/f", "UEFI"]).ConfigureAwait(false);
+        if (plan.AnswerFile is { Length: > 0 } answer)
+        {
+            Directory.CreateDirectory(@"W:\Windows\Panther");
+            await File.WriteAllTextAsync(@"W:\Windows\Panther\unattend.xml", answer, new UTF8Encoding(false)).ConfigureAwait(false);
+        }
+        await StepAsync("Restarting into Windows", 100).ConfigureAwait(false);
+        Line("Done. Restarting in 5 seconds…");
+        await Task.Delay(5000).ConfigureAwait(false);
+        Reboot();
+        return 0;
+    }
+
+    // ---------- Talking to the server ----------
+
+    private static async Task<string> ConnectAsync(BootConfig config)
+    {
+        for (var attempt = 0; attempt < 40; attempt++)
+        {
+            foreach (var url in config.ServerUrls)
+            {
+                var handler = new SocketsHttpHandler
+                {
+                    ConnectTimeout = TimeSpan.FromSeconds(5),
+                    SslOptions = new SslClientAuthenticationOptions
+                    {
+                        // Only the DeviceHaven server's own certificate: the answer file holds a password.
+                        RemoteCertificateValidationCallback = (_, cert, _, _) => Fingerprint.Matches(cert, config.Fingerprint),
+                    },
+                };
+                var http = new HttpClient(handler) { BaseAddress = new Uri(url.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(30) };
+                try
+                {
+                    using var r = await http.GetAsync("api/health").ConfigureAwait(false);
+                    if (r.IsSuccessStatusCode)
+                    {
+                        http.Timeout = Timeout.InfiniteTimeSpan;
+                        _http = http;
+                        return url;
+                    }
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { }
+                http.Dispose();
+            }
+            Console.Write($"\rWaiting for the network and the DeviceHaven server… ({attempt + 1})   ");
+            await Task.Delay(3000).ConfigureAwait(false);
+        }
+        throw new HttpRequestException($"Couldn't reach the DeviceHaven server at {string.Join(" or ", config.ServerUrls)}.");
+    }
+
+    private static async Task DownloadAsync(string path, string file, long size)
+    {
+        using var response = await _http.GetAsync(path, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await using var source = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+        await using var target = new FileStream(file, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20);
+        var buffer = new byte[1 << 20];
+        long total = 0;
+        var last = -1;
+        int read;
+        while ((read = await source.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+        {
+            await target.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
+            total += read;
+            var pct = (int)(total * 100 / Math.Max(1, size));
+            if (pct != last)
+            {
+                last = pct;
+                Console.Write($"\r   {total / 1_048_576:N0} of {size / 1_048_576:N0} MB ({pct}%)   ");
+                if (pct % 5 == 0) await ProgressAsync($"Downloading the image ({pct}%)", 5 + pct * 55 / 100).ConfigureAwait(false);
+            }
+        }
+        Line("");
+        if (total != size) throw new IOException("The download stopped before the end.");
+    }
+
+    private static async Task StepAsync(string step, int percent)
+    {
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Line($"> {step}");
+        Console.ResetColor();
+        await ProgressAsync(step, percent).ConfigureAwait(false);
+    }
+
+    private static async Task ProgressAsync(string step, int percent, bool failed = false)
+    {
+        if (_session is null) return;
+        try
+        {
+            using var r = await _http.PostAsJsonAsync($"api/boot/{_session.SessionId}/progress", new BootProgress(step, percent, failed), ProtocolJson.Default.BootProgress).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { }
+    }
+
+    // ---------- This PC ----------
+
+    private static BootHello Describe()
+    {
+        string? manufacturer = null, model = null, serial = null;
+        var disks = new List<BootDisk>();
+        try
+        {
+            var cs = Wmi.Query(@"root\cimv2", "SELECT Manufacturer, Model FROM Win32_ComputerSystem", TimeSpan.FromSeconds(10)).FirstOrDefault();
+            manufacturer = cs.Text("Manufacturer");
+            model = cs.Text("Model");
+            serial = Wmi.Query(@"root\cimv2", "SELECT SerialNumber FROM Win32_BIOS", TimeSpan.FromSeconds(10)).FirstOrDefault().Text("SerialNumber");
+            foreach (var d in Wmi.Query(@"root\cimv2", "SELECT Index, Model, Size, InterfaceType FROM Win32_DiskDrive", TimeSpan.FromSeconds(10)))
+                if (d.Text("InterfaceType") != "USB" && d.Number("Index") is { } index)
+                    disks.Add(new BootDisk((int)index, d.Text("Model"), d.Number("Size") ?? 0));
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or TimeoutException) { }
+        var macs = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
+            .Select(n => n.GetPhysicalAddress().GetAddressBytes())
+            .Where(b => b.Length == 6 && b.Any(x => x != 0))
+            .Select(b => string.Join('-', b.Select(x => x.ToString("X2", System.Globalization.CultureInfo.InvariantCulture))))
+            .Distinct().ToList();
+        return new BootHello(manufacturer, model, serial, macs, disks.OrderBy(d => d.Number).ToList());
+    }
+
+    // ---------- Tools ----------
+
+    private static async Task RunAsync(string file, string[] args)
+    {
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, file)) { UseShellExecute = false };
+        foreach (var a in args) start.ArgumentList.Add(a);
+        using var process = Process.Start(start) ?? throw new IOException($"{file} didn't start.");
+        await process.WaitForExitAsync().ConfigureAwait(false);
+        if (process.ExitCode is not (0 or 3010)) throw new IOException($"{file} failed (exit code {process.ExitCode}).");
+    }
+
+    private static void Reboot()
+    {
+        try { Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "wpeutil.exe"), "reboot") { UseShellExecute = false })?.WaitForExit(); }
+        catch (System.ComponentModel.Win32Exception) { }
+    }
+
+    private static void Fail(string message)
+    {
+        ProgressAsync($"Failed: {message}", 0, failed: true).GetAwaiter().GetResult();
+        Console.ForegroundColor = ConsoleColor.Red;
+        Line("");
+        Line($"The install stopped: {message}");
+        Console.ResetColor();
+        Line("Press C for a command prompt, or any other key to restart.");
+        if (Console.ReadKey(true).Key == ConsoleKey.C)
+            Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe")) { UseShellExecute = false })?.WaitForExit();
+        Reboot();
+    }
+
+    private static void Header()
+    {
+        Console.Clear();
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Line("DeviceHaven: network install");
+        Console.ResetColor();
+        Line(new string('-', 60));
+    }
+
+    private static void Line(string text) => Console.WriteLine(text);
+}

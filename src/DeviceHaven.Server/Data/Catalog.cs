@@ -189,6 +189,18 @@ public sealed partial class Store
         return cmd.ExecuteScalar() as string is { Length: > 0 } url ? url : null;
     }
 
+    public string? GetSettingJson(string key)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT value FROM settings WHERE key = $k";
+        cmd.Parameters.AddWithValue("$k", key);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    public void SetSettingJson(string key, string value) =>
+        Execute("INSERT INTO settings (key, value) VALUES ($k, $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value", ("$k", key), ("$v", value));
+
     public void SetInternetUrl(string? url)
     {
         if (url is null) Execute("DELETE FROM settings WHERE key = $k", ("$k", InternetUrlKey));

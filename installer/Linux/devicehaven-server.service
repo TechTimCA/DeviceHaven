@@ -18,6 +18,9 @@ TimeoutStopSec=30
 # The service account can't gain privileges, and can only write to its data folder.
 NoNewPrivileges=yes
 UMask=0077
+# Network installs answer TFTP on port 69, which needs this one permission (and nothing else).
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

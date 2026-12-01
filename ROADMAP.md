@@ -1,6 +1,6 @@
 # DeviceHaven 2027 Roadmap
 
-*Every Device. One Platform.* · Last updated November 2026
+*Every Device. One Platform.* · Last updated December 2026
 
 The 2027 goal is **DeviceHaven 1.0 in December 2027**: a free, self-hosted tool that installs,
 patches, configures and images Windows PCs, with macOS and Linux agents in preview. It gets
@@ -113,8 +113,10 @@ hands-on steps, and macOS and Linux agents are available as a preview.
 | Server on Linux or Docker (preview) | Run DeviceHaven on a homelab box instead of Windows | December |
 | 1.0 release: security review fixes, full user and admin guide, upgrade guarantee | A version people can trust for the long term | December |
 
-Imaging needs Microsoft's free Windows ADK and WinPE add-on. Setup will offer to download them,
-since Microsoft generally doesn't allow them to be bundled.
+**Update, December 2026:** imaging arrived early in the 0.9 previews: the image library, driver
+packs, USB installs, network (PXE) installs and zero-touch enrolment all work now. It needs no
+Windows ADK: images are built with the DISM that comes with Windows, and network installs boot the
+Windows PE that is already on the Windows 11 ISO.
 
 ## All year: security, quality and community
 

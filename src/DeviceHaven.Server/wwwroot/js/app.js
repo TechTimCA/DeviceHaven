@@ -686,10 +686,61 @@
     }));
     if (!builders.length && admin && imaging.images.length) showNotice('Images are built on a Windows PC with the agent (not installed with ALLOWSCRIPTS=0). Enrol one first.');
     $('no-images').hidden = imaging.images.length > 0;
+    if (admin) loadNetwork().catch(() => {});
     clearTimeout(imagingTimer);
     if (imaging.images.some((i) => i.status === 'building' || i.status === 'inspecting'))
       imagingTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadImaging(); }, 5000);
   }
+
+  // Network installs
+  let netTimer = null;
+
+  async function loadNetwork() {
+    const n = await api('imaging/network');
+    $('net-on').checked = n.settings.enabled;
+    $('net-image').replaceChildren(...n.bootableImages.map((i) => el('option', { value: i.id }, i.name)));
+    if (n.settings.bootImageId) $('net-image').value = n.settings.bootImageId;
+    $('net-image').disabled = n.bootableImages.length === 0;
+    $('net-ip').textContent = n.addresses.join(' or ') || 'this server\'s address';
+    $('net-state').textContent = n.problem ? `Not running: ${n.problem}`
+      : n.running ? `Running: answering on UDP port ${n.port}.`
+      : n.bootableImages.length ? 'Off.' : 'Build an image first: its build also makes the network boot files.';
+    $('net-state').className = `small ${n.problem ? 'warn' : n.running ? 'ok' : 'muted'}`;
+    const images = imaging?.images.filter((i) => i.builtVersion > 0) ?? [];
+    $('net-sessions').replaceChildren(...n.sessions.map((sess) => {
+      const h = sess.hello;
+      const imagePick = el('select', { class: 'group-select', 'aria-label': 'Image' }, ...images.map((i) => el('option', { value: i.id }, i.name)));
+      const diskPick = el('select', { class: 'group-select', 'aria-label': 'Disk' },
+        ...(h.disks.length ? h.disks : [{ number: 0, name: 'Disk 0', sizeBytes: 0 }]).map((d) => el('option', { value: d.number }, `Disk ${d.number}${d.sizeBytes ? ` (${Math.round(d.sizeBytes / 1e9)} GB)` : ''}`)));
+      const waiting = sess.status === 'waiting';
+      return el('tr', {},
+        el('td', { class: 'name' }, el('strong', {}, sess.code)),
+        el('td', {}, `${h.manufacturer ?? ''} ${h.model ?? ''}`.trim() || 'Unknown PC', el('div', { class: 'muted small' }, `Serial ${h.serial ?? '?'} · ${h.macs.join(', ')} · ${sess.ip}`)),
+        el('td', {}, h.disks.map((d) => `${d.number}: ${d.name ?? ''} ${Math.round(d.sizeBytes / 1e9)} GB`).join('; ') || '–'),
+        el('td', { class: sess.failed ? 'warn' : '' }, waiting ? 'Waiting for you' : sess.status === 'rejected' ? 'Cancelled'
+          : el('div', {}, `${sess.imageName}: ${sess.step ?? 'starting'} ${sess.percent}%`, el('progress', { class: 'bar', max: 100, value: sess.percent }))),
+        el('td', {}, waiting ? el('div', { class: 'row-actions' },
+          imagePick, diskPick,
+          el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
+            if (!imagePick.value) { showNotice('Build an image first.'); return; }
+            if (!window.confirm(`Erase disk ${diskPick.value} of the PC showing code ${sess.code} and install ${imagePick.selectedOptions[0].textContent}?`)) return;
+            await api(`imaging/network/${sess.id}/approve`, { method: 'POST', body: JSON.stringify({ imageId: imagePick.value, diskNumber: Number(diskPick.value) }) });
+            loadNetwork();
+          } }, 'Erase and install'),
+          el('button', { type: 'button', class: 'btn small', onclick: async () => {
+            await api(`imaging/network/${sess.id}/reject`, { method: 'POST' });
+            loadNetwork();
+          } }, 'Cancel')) : ''));
+    }));
+    $('net-none').hidden = n.sessions.length > 0;
+    clearTimeout(netTimer);
+    if (n.settings.enabled) netTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadNetwork().catch(() => {}); }, 4000);
+  }
+
+  $('net-save').addEventListener('click', async () => {
+    await api('imaging/network', { method: 'PUT', body: JSON.stringify({ enabled: $('net-on').checked, bootImageId: $('net-image').value || null }) });
+    loadNetwork();
+  });
 
   // Uploads
   async function imagingUpload(fileInput, bar, path, what) {

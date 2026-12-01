@@ -55,6 +55,9 @@ builder.Services.AddSingleton<AlertMonitor>();
 builder.Services.AddSingleton<LiveHub>();
 builder.Services.AddSingleton<AccessGate>();
 builder.Services.AddSingleton<WakeService>();
+builder.Services.AddSingleton<DeviceHaven.Server.Imaging.BootHelper>();
+builder.Services.AddSingleton<DeviceHaven.Server.Imaging.NetworkBoot>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Imaging.NetworkBoot>());
 builder.Services.AddSingleton(new DeviceHaven.Server.Imaging.ImagingFiles(Path.Combine(dataDirectory, "imaging")));
 builder.Services.AddSingleton<Scheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Scheduler>());
@@ -84,6 +87,10 @@ builder.Services.AddRateLimiter(o =>
             Window = TimeSpan.FromMinutes(1),
             QueueLimit = 0,
         }));
+    // PCs starting from the network: a handful a minute from one address is plenty.
+    o.AddPolicy(DeviceHaven.Server.Endpoints.ImagingEndpoints.BootRateLimit, http => RateLimitPartition.GetFixedWindowLimiter(
+        http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     // Sign-in attempts: 10 a minute from one address, on top of the per-account lock.
     o.AddPolicy(AuthEndpoints.LoginRateLimit, http => RateLimitPartition.GetFixedWindowLimiter(
         http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -158,6 +165,7 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 app.MapAgentEndpoints();
 app.MapAuthEndpoints();
 app.MapAdminEndpoints();
+DeviceHaven.Server.Endpoints.ImagingEndpoints.MapNetworkBootPc(app);
 
 if (!app.Environment.IsEnvironment("Testing"))
 {

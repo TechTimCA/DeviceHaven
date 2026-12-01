@@ -279,6 +279,7 @@ public sealed class Database
                     install_size   INTEGER NOT NULL,
                     install_sha256 TEXT NOT NULL,
                     editions       TEXT NOT NULL,
+                    boot           TEXT,
                     added_at       TEXT NOT NULL,
                     added_by       TEXT NOT NULL
                 );
@@ -321,6 +322,7 @@ public sealed class Database
                 """;
             imaging.ExecuteNonQuery();
         }
+        AddColumnIfMissing(connection, "imaging_sources", "boot", "TEXT");
 
         // Version 0.8: scheduled jobs (commands that expire if a PC stays offline).
         AddColumnIfMissing(connection, "commands", "expires_at", "TEXT");

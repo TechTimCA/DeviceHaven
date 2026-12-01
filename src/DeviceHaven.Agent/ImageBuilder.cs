@@ -144,6 +144,9 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
                 files.AddRange(Directory.GetFiles(output, "install*.swm").Order(StringComparer.OrdinalIgnoreCase));
             }
 
+            // 9b. The network boot environment: Windows PE from the ISO, starting the DeviceHaven installer.
+            if (payload.Boot is { } boot) files.AddRange(await BuildBootAsync(work, output, boot, ct).ConfigureAwait(false));
+
             // 10. Upload, then tell the server what it should have received.
             var total = files.Sum(f => new FileInfo(f).Length);
             long before = 0;
@@ -185,6 +188,58 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
             CleanFolder(work);
             store.Update(s => s.ImageBuilding = false);
         }
+    }
+
+    /// <summary>Returns the files to upload: boot.wim (bootable) and bcd.</summary>
+    private async Task<IReadOnlyList<string>> BuildBootAsync(string work, string output, ImageBootPayload boot, CancellationToken ct)
+    {
+        await ProgressAsync("Preparing network boot", 86, null, ct).ConfigureAwait(false);
+        var source = Path.Combine(work, "boot-source.wim");
+        await DownloadAsync($"api/agent/imaging/{_p.ImageId}/boot/boot.wim", source, boot.BootWimSize, boot.BootWimSha256, ct).ConfigureAwait(false);
+        var pe = Path.Combine(work, "pe");
+        Directory.CreateDirectory(pe);
+        await DismAsync(ct, "/Mount-Image", $"/ImageFile:{source}", $"/Index:{boot.BootIndex}", $"/MountDir:{pe}").ConfigureAwait(false);
+        var committed = false;
+        try
+        {
+            var folder = Path.Combine(pe, "Windows", "System32", "DeviceHaven");
+            Directory.CreateDirectory(folder);
+            await DownloadAsync($"api/agent/imaging/{_p.ImageId}/boot/helper", Path.Combine(folder, "DeviceHaven.Boot.exe"), boot.HelperSize, boot.HelperSha256, ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(Path.Combine(folder, "boot.json"), boot.BootConfigJson, ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(Path.Combine(pe, "Windows", "System32", "winpeshl.ini"),
+                "[LaunchApps]\r\n%SYSTEMROOT%\\System32\\wpeinit.exe\r\n%SYSTEMROOT%\\System32\\DeviceHaven\\DeviceHaven.Boot.exe\r\n", ct).ConfigureAwait(false);
+            // Windows Setup's boot image starts setup.exe from this registry value; start the DeviceHaven installer instead.
+            await WriteRegistryAsync(pe, [new RegistryValue("SYSTEM", "Setup", "CmdLine", "SZ", @"X:\Windows\System32\DeviceHaven\DeviceHaven.Boot.exe")], ct).ConfigureAwait(false);
+            await DismAsync(ct, "/Unmount-Image", $"/MountDir:{pe}", "/Commit").ConfigureAwait(false);
+            committed = true;
+        }
+        finally
+        {
+            if (!committed) await RunAsync(Dism, ["/Unmount-Image", $"/MountDir:{pe}", "/Discard"], CancellationToken.None).ConfigureAwait(false);
+        }
+        var bootWim = Path.Combine(output, "boot.wim");
+        try
+        {
+            await DismAsync(ct, "/Export-Image", $"/SourceImageFile:{source}", $"/SourceIndex:{boot.BootIndex}", $"/DestinationImageFile:{bootWim}", "/Bootable").ConfigureAwait(false);
+        }
+        catch (BuildException ex)
+        {
+            // Only Windows PE images can be marked bootable; anything else is exported as it is.
+            await ProgressAsync("Preparing network boot", 87, $"Not marked bootable: {ex.Message}", ct).ConfigureAwait(false);
+            if (File.Exists(bootWim)) File.Delete(bootWim);
+            await DismAsync(ct, "/Export-Image", $"/SourceImageFile:{source}", $"/SourceIndex:{boot.BootIndex}", $"/DestinationImageFile:{bootWim}").ConfigureAwait(false);
+        }
+        File.Delete(source);
+
+        // The boot configuration, with bigger TFTP blocks and windows so Windows PE loads in seconds, not minutes.
+        var bcd = Path.Combine(output, "bcd");
+        await DownloadAsync($"api/agent/imaging/{_p.ImageId}/boot/bcd", bcd, boot.BcdSize, boot.BcdSha256, ct).ConfigureAwait(false);
+        foreach (var (name, value) in new[] { ("ramdisktftpblocksize", "16384"), ("ramdisktftpwindowsize", "8") })
+        {
+            var (code, text) = await RunAsync(Path.Combine(System32, "bcdedit.exe"), ["/store", bcd, "/set", "{ramdiskoptions}", name, value], ct).ConfigureAwait(false);
+            if (code != 0) await ProgressAsync("Preparing network boot", 87, $"Kept the default {name}: {text.Trim()}", ct).ConfigureAwait(false);
+        }
+        return [bootWim, bcd];
     }
 
     private async Task<CommandResult> FailAsync(AgentCommand command, string message, CancellationToken ct)

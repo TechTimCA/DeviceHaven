@@ -46,6 +46,7 @@
         <Directory Id="INSTALLFOLDER" Name="Server">
           <Directory Id="WWWROOT" Name="wwwroot" />
           <Directory Id="AGENTPACKAGE" Name="agent" />
+          <Directory Id="BOOTHELPER" Name="boot" />
         </Directory>
       </Directory>
     </StandardDirectory>
@@ -63,6 +64,7 @@
       <ComponentGroupRef Id="ServerComponents" />
       <ComponentGroupRef Id="ConsoleFiles" />
       <ComponentGroupRef Id="AgentPackageFiles" />
+      <ComponentGroupRef Id="BootHelperFiles" />
     </Feature>
 
     <WixVariable Id="WixUIBannerBmp" Value="$(var.AssetsDir)\installer\banner.bmp" />
@@ -100,6 +102,11 @@
                               Program="[#ServerExeFile]" Port="8444" Protocol="tcp" Scope="any" Profile="domain" />
         <fw:FirewallException Id="AgentPortPrivate" Name="DeviceHaven Server agents (private)"
                               Program="[#ServerExeFile]" Port="8444" Protocol="tcp" Scope="any" Profile="private" />
+        <!-- Network installs (TFTP). The server only answers on it when you switch network installs on in the console. -->
+        <fw:FirewallException Id="TftpDomain" Name="DeviceHaven Server network installs (domain)"
+                              Program="[#ServerExeFile]" Port="69" Protocol="udp" Scope="any" Profile="domain" />
+        <fw:FirewallException Id="TftpPrivate" Name="DeviceHaven Server network installs (private)"
+                              Program="[#ServerExeFile]" Port="69" Protocol="udp" Scope="any" Profile="private" />
       </Component>
 
       <Component Id="ServerAppSettings" Directory="INSTALLFOLDER" Bitness="always64">
@@ -148,6 +155,11 @@
     <!-- The matching agent installer, handed to PCs so they update themselves. -->
     <ComponentGroup Id="AgentPackageFiles" Directory="AGENTPACKAGE">
       <Files Include="$(var.ServerDir)\agent\**" />
+    </ComponentGroup>
+
+    <!-- The network install program put into network boot images. -->
+    <ComponentGroup Id="BootHelperFiles" Directory="BOOTHELPER">
+      <Files Include="$(var.ServerDir)\boot\**" />
     </ComponentGroup>
 
     <ComponentGroup Id="ConsoleFiles" Directory="WWWROOT">

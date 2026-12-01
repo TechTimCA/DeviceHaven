@@ -39,11 +39,30 @@ public sealed class WindowsMedia : IDisposable
     /// <summary>sources\install.wim or sources\install.esd; null when this isn't Windows installation media.</summary>
     public string? InstallImagePath { get; }
 
-    public bool Exists(string path) => _fs.FileExists(path);
+    public const string BootWim = @"sources\boot.wim";
+    public const string EfiBcd = @"efi\microsoft\boot\bcd";
+    public const string EfiBootManager = @"efi\boot\bootx64.efi";
+    public const string BootSdi = @"boot\boot.sdi";
 
-    public long Length(string path) => _fs.GetFileLength(path);
+    /// <summary>Everything network boot needs from the ISO: Windows PE, its boot configuration and the boot manager.</summary>
+    public bool CanNetworkBoot => Exists(BootWim) && Exists(EfiBcd) && Exists(EfiBootManager) && Exists(BootSdi);
 
-    public Stream Open(string path) => _fs.OpenFile(path, FileMode.Open, FileAccess.Read);
+    public bool Exists(string path) => Resolve(path) is not null;
+
+    public long Length(string path) => _fs.GetFileLength(Resolve(path) ?? path);
+
+    public Stream Open(string path) => _fs.OpenFile(Resolve(path) ?? path, FileMode.Open, FileAccess.Read);
+
+    private IReadOnlyList<(string Name, string Path)>? _files;
+
+    /// <summary>The path to open a file by: as given, or matched by its clean name (ISO 9660 adds "." and ";1").</summary>
+    private string? Resolve(string path)
+    {
+        if (_fs.FileExists(path)) return path;
+        _files ??= AllFiles();
+        var clean = path.Replace('/', '\\').TrimStart('\\');
+        return _files.FirstOrDefault(f => f.Name.Equals(clean, StringComparison.OrdinalIgnoreCase)).Path;
+    }
 
     /// <summary>Every file on the media: a clean relative name with backslashes, and the path to open it by.</summary>
     public IReadOnlyList<(string Name, string Path)> AllFiles() =>
@@ -79,6 +98,18 @@ public sealed class WindowsMedia : IDisposable
 public static class WimInfo
 {
     private static readonly byte[] Magic = "MSWIM\0\0\0"u8.ToArray();
+
+    /// <summary>The image Windows boots from a WIM (Setup's boot.wim: 2), or the last one if none is marked.</summary>
+    public static int BootIndex(Stream wim)
+    {
+        var header = new byte[208];
+        wim.Position = 0;
+        wim.ReadExactly(header);
+        if (!header.AsSpan(0, 8).SequenceEqual(Magic)) throw new InvalidDataException("Not a Windows image (WIM) file.");
+        var boot = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(120));
+        var count = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(44));
+        return boot > 0 ? boot : Math.Max(1, count);
+    }
 
     public static IReadOnlyList<WindowsEdition> ReadEditions(Stream wim)
     {

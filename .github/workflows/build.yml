@@ -60,6 +60,14 @@ jobs:
           Copy-Item out/tray/DeviceHaven.Tray.exe out/agent/
           "Tray app: {0:N1} MB" -f ((Get-Item out/agent/DeviceHaven.Tray.exe).Length / 1MB)
 
+      - name: Publish network install program (win-x64, native)
+        shell: pwsh
+        run: |
+          dotnet publish src/DeviceHaven.Boot/DeviceHaven.Boot.csproj --configuration Release --runtime win-x64 -p:Version=${{ env.VERSION }} --output out/boot
+          New-Item -ItemType Directory -Force out/server/boot | Out-Null
+          Copy-Item out/boot/DeviceHaven.Boot.exe out/server/boot/
+          "Network install program: {0:N1} MB" -f ((Get-Item out/server/boot/DeviceHaven.Boot.exe).Length / 1MB)
+
       - name: Build installers (MSI)
         shell: pwsh
         run: |
@@ -208,6 +216,8 @@ jobs:
           "API key created with the server tool; first-run setup is waiting"
           if (@(Api 'devices').Count -ne 1) { throw 'The device list was lost in the server upgrade' }
           "Server upgraded; device list kept"
+          # Keep the old agent from updating itself while the test upgrades it by hand (turned back on for the self-update test).
+          Invoke-RestMethod -Method Put https://localhost:8443/api/admin/agent-updates -Headers $script:auth -ContentType 'application/json' -Body '{"mode":"manual"}' | Out-Null
           if (-not (Test-Path "$env:PUBLIC\Desktop\DeviceHaven Console.url")) { throw 'No desktop icon for the console' }
           "Desktop icon present"
 
@@ -283,6 +293,13 @@ jobs:
           if ($LASTEXITCODE) { throw "Couldn't make the test image ($LASTEXITCODE)" }
           'efi' | Set-Content "$img\iso\efi\boot\bootx64.efi"
           'setup' | Set-Content "$img\iso\setup.exe"
+          # Network boot pieces: a Windows PE image (with a SYSTEM hive), its UEFI boot configuration and the ramdisk file.
+          New-Item -ItemType Directory -Force "$img\pe\Windows\System32\config", "$img\iso\efi\microsoft\boot", "$img\iso\boot" | Out-Null
+          reg save "HKLM\SYSTEM\Setup" "$img\pe\Windows\System32\config\SYSTEM" /y | Out-Null
+          dism /English /Capture-Image /ImageFile:"$img\iso\sources\boot.wim" /CaptureDir:"$img\pe" /Name:"Microsoft Windows Setup" /Compress:fast | Out-Null
+          bcdedit /createstore "$img\iso\efi\microsoft\boot\bcd" | Out-Null
+          bcdedit /store "$img\iso\efi\microsoft\boot\bcd" /create '{ramdiskoptions}' /d 'Ramdisk options' | Out-Null
+          'sdi' | Set-Content "$img\iso\boot\boot.sdi"
           # A UDF ISO, like Microsoft's, made with Windows' own IMAPI2.
           Add-Type -TypeDefinition @'
           public static class IsoSaver {
@@ -345,6 +362,34 @@ jobs:
             if ($sys -notmatch 'HiberbootEnabled\s+REG_DWORD\s+0x0') { throw "Fast Startup setting missing from the image: $sys" }
           } finally { dism /English /Unmount-Image /MountDir:"$img\check" /Discard | Out-Null }
           "Image checked: agent inside; settings in the machine, system and new-user registry"
+
+          # Network boot: Windows PE starts the DeviceHaven installer, the boot configuration is tuned, and TFTP serves them
+          if (-not ($built.files | Where-Object name -eq 'boot.wim') -or -not ($built.files | Where-Object name -eq 'bcd')) { throw "The build made no network boot files: $($built.files | ConvertTo-Json -Compress)" }
+          New-Item -ItemType Directory "$img\pecheck" | Out-Null
+          $peWim = "$env:ProgramData\DeviceHaven\Server\imaging\images\$($image.id.Replace('-', ''))\built\boot.wim"
+          dism /English /Mount-Image /ImageFile:"$peWim" /Index:1 /MountDir:"$img\pecheck" /ReadOnly | Out-Null
+          try {
+            foreach ($f in 'DeviceHaven.Boot.exe', 'boot.json') { if (-not (Test-Path "$img\pecheck\Windows\System32\DeviceHaven\$f")) { throw "Windows PE is missing $f" } }
+            reg load HKLM\DHCI_PE "$img\pecheck\Windows\System32\config\SYSTEM" | Out-Null
+            $cmd = reg query "HKLM\DHCI_PE\Setup" /v CmdLine | Out-String
+            reg unload HKLM\DHCI_PE | Out-Null
+            if ($cmd -notmatch 'DeviceHaven\.Boot\.exe') { throw "Windows PE doesn't start the installer: $cmd" }
+          } finally { dism /English /Unmount-Image /MountDir:"$img\pecheck" /Discard | Out-Null }
+          $net = Invoke-RestMethod -Method Put https://localhost:8443/api/admin/imaging/network -Headers $script:auth -ContentType 'application/json' -Body (@{ enabled = $true; bootImageId = $image.id } | ConvertTo-Json)
+          if (-not $net.running) { throw "Network boot didn't start: $($net.problem)" }
+          # Fetch the boot manager the way a PC's firmware does.
+          $udp = New-Object System.Net.Sockets.UdpClient 0
+          $udp.Client.ReceiveTimeout = 5000
+          $rrq = [byte[]](0, 1) + [Text.Encoding]::ASCII.GetBytes("bootmgfw.efi`0octet`0")
+          [void]$udp.Send($rrq, $rrq.Length, '127.0.0.1', 69)
+          $from = New-Object System.Net.IPEndPoint ([Net.IPAddress]::Any, 0)
+          $packet = $udp.Receive([ref]$from)
+          if ($packet[1] -ne 3) { throw "TFTP didn't send the boot manager (opcode $($packet[1]))" }
+          [void]$udp.Send([byte[]](0, 4, $packet[2], $packet[3]), 4, $from)
+          $udp.Close()
+          if ([Text.Encoding]::ASCII.GetString($packet, 4, $packet.Length - 4).Trim() -ne 'efi') { throw 'TFTP sent the wrong boot manager' }
+          Invoke-RestMethod -Method Put https://localhost:8443/api/admin/imaging/network -Headers $script:auth -ContentType 'application/json' -Body '{"enabled":false}' | Out-Null
+          "Network boot checked: Windows PE starts the installer; TFTP on port 69 serves the boot manager"
           Remove-Item $img -Recurse -Force -ErrorAction SilentlyContinue
 
           Start-Sleep -Seconds 20   # let the agent go idle after the jobs above
@@ -372,6 +417,7 @@ jobs:
           if ((Get-Content "$pkg\version.txt") -ne $env:VERSION) { throw 'The server MSI does not carry the matching agent' }
           Copy-Item "$((Resolve-Path out/msi-next).Path)\DeviceHaven-Agent.msi" "$pkg\DeviceHaven-Agent.msi" -Force
           Set-Content "$pkg\version.txt" $env:VERSION_NEXT -NoNewline
+          Invoke-RestMethod -Method Put https://localhost:8443/api/admin/agent-updates -Headers $script:auth -ContentType 'application/json' -Body '{"mode":"auto"}' | Out-Null
           Restart-Service DeviceHavenServer
           WaitFor { Invoke-RestMethod https://localhost:8443/api/health } 90 'server after adding the newer agent' | Out-Null
           $u = Api 'agent-updates'
@@ -426,6 +472,12 @@ jobs:
           name: DeviceHaven-Installers-${{ env.VERSION }}
           path: out/msi/*.msi
 
+      - name: Upload network install program
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-helper
+          path: out/server/boot/DeviceHaven.Boot.exe
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -458,8 +510,14 @@ jobs:
           name: DeviceHaven-Installers-${{ env.VERSION }}
           path: out/msi
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: boot-helper
+          path: out/server-linux/boot
+
       - name: Build the .deb
         run: |
+          [ -f out/server-linux/boot/DeviceHaven.Boot.exe ] || { echo "The network install program is missing"; exit 1; }
           mkdir -p out/server-linux/agent
           cp out/msi/DeviceHaven-Agent.msi out/server-linux/agent/
           printf '%s' "${{ env.VERSION }}" > out/server-linux/agent/version.txt
@@ -484,6 +542,9 @@ jobs:
           [ "$(code -X POST https://localhost:8444/api/agent/checkin -H 'Authorization: Bearer x.y' -H 'Content-Type: application/json' -d '{}')" = 401 ] || exit 1
           [ "$(cat /opt/devicehaven/server/agent/version.txt)" = "$VERSION" ] || { echo "The .deb doesn't carry the matching agent"; exit 1; }
           echo "Agent-only port OK"
+          [ -f /opt/devicehaven/server/boot/DeviceHaven.Boot.exe ] || { echo "The .deb doesn't carry the network install program"; exit 1; }
+          systemctl show devicehaven-server -p AmbientCapabilities | grep -qi cap_net_bind_service || { echo "No permission for TFTP's port 69"; exit 1; }
+          echo "Network installs: program carried, port 69 allowed"
 
           # Locked down
           [ "$(sudo stat -c '%a %U' /var/lib/devicehaven)" = "700 devicehaven" ] || { sudo stat /var/lib/devicehaven; exit 1; }

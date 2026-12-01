@@ -9,7 +9,10 @@ namespace DeviceHaven.Server.Data;
 
 /// <summary>A Windows installation ISO you uploaded.</summary>
 public sealed record WindowsSource(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, string InstallPath, long InstallSize,
-    string InstallSha256, IReadOnlyList<WindowsEdition> Editions, DateTimeOffset AddedAt, string AddedBy);
+    string InstallSha256, IReadOnlyList<WindowsEdition> Editions, DateTimeOffset AddedAt, string AddedBy, SourceBoot? Boot = null);
+
+/// <summary>The ISO's network boot pieces: Windows PE (boot.wim) and its UEFI boot configuration.</summary>
+public sealed record SourceBoot(long BootWimSize, string BootWimSha256, int BootIndex, long BcdSize, string BcdSha256);
 
 /// <summary>A ZIP of driver folders (.inf files) to add to images.</summary>
 public sealed record DriverPack(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy);
@@ -65,6 +68,7 @@ public sealed record OsImage(
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(ImageSettings))]
+[JsonSerializable(typeof(SourceBoot))]
 [JsonSerializable(typeof(List<WindowsEdition>))]
 [JsonSerializable(typeof(List<ImageOutputFile>))]
 [JsonSerializable(typeof(ImageInspection))]
@@ -76,9 +80,10 @@ public sealed partial class Store
 
     public void AddSource(WindowsSource s) =>
         Execute("""
-            INSERT INTO imaging_sources (id, name, file_name, size, sha256, install_path, install_size, install_sha256, editions, added_at, added_by)
-            VALUES ($id, $name, $file, $size, $sha, $path, $isize, $isha, $editions, $now, $by)
+            INSERT INTO imaging_sources (id, name, file_name, size, sha256, install_path, install_size, install_sha256, editions, boot, added_at, added_by)
+            VALUES ($id, $name, $file, $size, $sha, $path, $isize, $isha, $editions, $boot, $now, $by)
             """,
+            ("$boot", s.Boot is null ? DBNull.Value : JsonSerializer.Serialize(s.Boot, ImagingJson.Default.SourceBoot)),
             ("$id", s.Id.ToString()), ("$name", Clip(s.Name, 100)), ("$file", Clip(s.FileName, 260)), ("$size", s.SizeBytes), ("$sha", s.Sha256),
             ("$path", s.InstallPath), ("$isize", s.InstallSize), ("$isha", s.InstallSha256),
             ("$editions", JsonSerializer.Serialize(s.Editions.ToList(), ImagingJson.Default.ListWindowsEdition)), ("$now", Now), ("$by", Clip(s.AddedBy, 128)));
@@ -87,12 +92,13 @@ public sealed partial class Store
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, name, file_name, size, sha256, install_path, install_size, install_sha256, editions, added_at, added_by FROM imaging_sources ORDER BY added_at DESC";
+        cmd.CommandText = "SELECT id, name, file_name, size, sha256, install_path, install_size, install_sha256, editions, added_at, added_by, boot FROM imaging_sources ORDER BY added_at DESC";
         using var r = cmd.ExecuteReader();
         var list = new List<WindowsSource>();
         while (r.Read())
             list.Add(new WindowsSource(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4), r.GetString(5), r.GetInt64(6), r.GetString(7),
-                JsonSerializer.Deserialize(r.GetString(8), ImagingJson.Default.ListWindowsEdition)!, ParseDate(r, 9)!.Value, r.GetString(10)));
+                JsonSerializer.Deserialize(r.GetString(8), ImagingJson.Default.ListWindowsEdition)!, ParseDate(r, 9)!.Value, r.GetString(10),
+                r.IsDBNull(11) ? null : JsonSerializer.Deserialize(r.GetString(11), ImagingJson.Default.SourceBoot)));
         return list;
     }
 
