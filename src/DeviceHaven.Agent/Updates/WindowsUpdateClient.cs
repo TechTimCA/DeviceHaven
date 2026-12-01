@@ -1,4 +1,7 @@
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using DeviceHaven.Agent.Interop;
 using DeviceHaven.Shared;
 using Microsoft.Win32;
 
@@ -6,7 +9,7 @@ namespace DeviceHaven.Agent.Updates;
 
 /// <summary>
 /// Talks to the Windows Update Agent built into Windows (the same engine
-/// Settings → Windows Update uses), through its COM interface.
+/// Settings → Windows Update uses), through its COM interface (late-bound, so it works in the natively compiled agent).
 /// Only updates the admin approved are ever downloaded or installed.
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -14,37 +17,50 @@ public sealed class WindowsUpdateClient(ILogger log)
 {
     private const string Criteria = "IsInstalled=0 and IsHidden=0 and Type='Software'";
 
+    private static readonly Guid UpdateSessionClsid = new("4CB43D7F-7EEE-4906-8698-60DA1C38F2FE");
+    private static readonly Guid UpdateCollectionClsid = new("13639463-00DB-4646-803D-528026140D88");
+
     public IReadOnlyList<WindowsUpdate> Search()
     {
-        dynamic session = CreateSession();
-        dynamic searcher = session.CreateUpdateSearcher();
-        searcher.Online = true;
-        dynamic result = searcher.Search(Criteria);
+        using var com = Com.Enter();
+        using var session = CreateSession();
+        using var searcher = session.CallObject("CreateUpdateSearcher");
+        searcher.Set("Online", true);
+        using var result = searcher.CallObject("Search", Criteria);
+        using var updates = result.GetObject("Updates");
 
         var list = new List<WindowsUpdate>();
-        int count = result.Updates.Count;
+        var count = updates.Int("Count");
         for (var i = 0; i < count; i++)
         {
-            dynamic u = result.Updates.Item(i);
-            var kbs = new List<string>();
-            int kbCount = u.KBArticleIDs.Count;
-            for (var k = 0; k < kbCount; k++) kbs.Add("KB" + (string)u.KBArticleIDs.Item(k));
+            using var u = updates.GetObject("Item", i);
+            var kbs = Strings(u, "KBArticleIDs").Select(k => "KB" + k).ToList();
 
             var categories = new List<string>();
-            int catCount = u.Categories.Count;
-            for (var c = 0; c < catCount; c++) categories.Add((string)u.Categories.Item(c).Name);
+            using (var cats = u.GetObject("Categories"))
+            {
+                var n = cats.Int("Count");
+                for (var c = 0; c < n; c++)
+                {
+                    using var cat = cats.GetObject("Item", c);
+                    if (cat.Text("Name") is { } name) categories.Add(name);
+                }
+            }
 
             long? size = null;
-            try { size = Convert.ToInt64(u.MaxDownloadSize, System.Globalization.CultureInfo.InvariantCulture); } catch (Exception) { }
+            try { size = Convert.ToInt64(u.Get("MaxDownloadSize"), CultureInfo.InvariantCulture); } catch (Exception ex) when (ex is COMException or FormatException or InvalidCastException) { }
 
-            int rebootBehavior = 0;
-            try { rebootBehavior = u.InstallationBehavior.RebootBehavior; } catch (Exception) { }
+            var rebootBehavior = 0;
+            try { using var behavior = u.GetObject("InstallationBehavior"); rebootBehavior = behavior.Int("RebootBehavior"); }
+            catch (COMException) { }
 
+            using var identity = u.GetObject("Identity");
+            var severity = u.Text("MsrcSeverity");
             list.Add(new WindowsUpdate(
-                UpdateId: (string)u.Identity.UpdateID,
-                Title: (string)u.Title,
+                UpdateId: identity.Text("UpdateID") ?? "",
+                Title: u.Text("Title") ?? "",
                 Kb: kbs.FirstOrDefault(),
-                Severity: string.IsNullOrWhiteSpace((string?)u.MsrcSeverity) ? null : (string)u.MsrcSeverity,
+                Severity: string.IsNullOrWhiteSpace(severity) ? null : severity,
                 Categories: categories,
                 SizeBytes: size,
                 MayRequireRestart: rebootBehavior != 0));
@@ -55,43 +71,50 @@ public sealed class WindowsUpdateClient(ILogger log)
     /// <summary>Downloads and installs the approved updates. Returns one result per update id asked for.</summary>
     public (IReadOnlyList<ItemResult> Results, bool RebootRequired) Install(IReadOnlyList<string> updateIds)
     {
-        dynamic session = CreateSession();
-        dynamic searcher = session.CreateUpdateSearcher();
-        dynamic found = searcher.Search(Criteria);
+        using var com = Com.Enter();
+        using var session = CreateSession();
+        using var searcher = session.CallObject("CreateUpdateSearcher");
+        using var found = searcher.CallObject("Search", Criteria);
+        using var updates = found.GetObject("Updates");
+        using var collection = Dispatch.Create(UpdateCollectionClsid);
 
-        dynamic collection = Activator.CreateInstance(Type.GetTypeFromProgID("Microsoft.Update.UpdateColl", throwOnError: true)!)!;
         var wanted = new HashSet<string>(updateIds, StringComparer.OrdinalIgnoreCase);
         var titles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        int count = found.Updates.Count;
+        var count = updates.Int("Count");
         for (var i = 0; i < count; i++)
         {
-            dynamic u = found.Updates.Item(i);
-            string id = u.Identity.UpdateID;
+            using var u = updates.GetObject("Item", i);
+            using var identity = u.GetObject("Identity");
+            var id = identity.Text("UpdateID") ?? "";
             if (!wanted.Contains(id)) continue;
-            if (!(bool)u.EulaAccepted) u.AcceptEula();
-            collection.Add(u);
-            titles[id] = u.Title;
+            if (u.Get("EulaAccepted") is not true) u.Call("AcceptEula");
+            collection.Call("Add", u);
+            titles[id] = u.Text("Title") ?? id;
         }
 
         var results = new List<ItemResult>();
         foreach (var id in wanted.Where(id => !titles.ContainsKey(id)))
             results.Add(new ItemResult(id, true, "Already installed or no longer needed"));
-        if ((int)collection.Count == 0) return (results, false);
+        if (collection.Int("Count") == 0) return (results, false);
 
-        dynamic downloader = session.CreateUpdateDownloader();
-        downloader.Updates = collection;
-        downloader.Download();
+        using (var downloader = session.CallObject("CreateUpdateDownloader"))
+        {
+            downloader.Set("Updates", collection);
+            downloader.Call("Download");
+        }
 
-        dynamic installer = session.CreateUpdateInstaller();
-        installer.Updates = collection;
-        dynamic outcome = installer.Install();
+        using var installer = session.CallObject("CreateUpdateInstaller");
+        installer.Set("Updates", collection);
+        using var outcome = installer.CallObject("Install");
 
-        int n = collection.Count;
+        var n = collection.Int("Count");
         for (var i = 0; i < n; i++)
         {
-            dynamic u = collection.Item(i);
-            string id = u.Identity.UpdateID;
-            int code = outcome.GetUpdateResult(i).ResultCode;   // 2 = succeeded, 3 = succeeded with errors
+            using var u = collection.GetObject("Item", i);
+            using var identity = u.GetObject("Identity");
+            var id = identity.Text("UpdateID") ?? "";
+            using var itemResult = outcome.CallObject("GetUpdateResult", i);
+            var code = itemResult.Int("ResultCode");   // 2 = succeeded, 3 = succeeded with errors
             results.Add(new ItemResult(id, code is 2 or 3, code switch
             {
                 2 => "Installed",
@@ -101,9 +124,19 @@ public sealed class WindowsUpdateClient(ILogger log)
                 _ => $"Result code {code}",
             }));
         }
-        bool reboot = outcome.RebootRequired;
+        var reboot = outcome.Get("RebootRequired") is true;
         log.LogInformation("Installed {Count} Windows update(s); restart needed: {Reboot}", n, reboot);
         return (results, reboot);
+    }
+
+    private static List<string> Strings(Dispatch owner, string name)
+    {
+        using var list = owner.GetObject(name);
+        var n = list.Int("Count");
+        var values = new List<string>(n);
+        for (var i = 0; i < n; i++)
+            if (list.Get("Item", i)?.ToString() is { } v) values.Add(v);
+        return values;
     }
 
     /// <summary>Windows says a restart is waiting (from any update, not just ours).</summary>
@@ -114,11 +147,10 @@ public sealed class WindowsUpdateClient(ILogger log)
             || lm.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending") is not null;
     }
 
-    private static dynamic CreateSession()
+    private static Dispatch CreateSession()
     {
-        var type = Type.GetTypeFromProgID("Microsoft.Update.Session", throwOnError: true)!;
-        dynamic session = Activator.CreateInstance(type)!;
-        session.ClientApplicationID = "DeviceHaven";
+        var session = Dispatch.Create(UpdateSessionClsid);
+        session.Set("ClientApplicationID", "DeviceHaven");
         return session;
     }
 }

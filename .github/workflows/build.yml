@@ -46,13 +46,12 @@ jobs:
           -p:Version=${{ env.VERSION }}
           --output out/server
 
-      - name: Publish agent (win-x64, self-contained)
-        run: >
-          dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj
-          --configuration Release --runtime win-x64 --self-contained true
-          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
-          -p:Version=${{ env.VERSION }}
-          --output out/agent
+      - name: Publish agent (win-x64, native)
+        shell: pwsh
+        run: |
+          dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime win-x64 -p:Version=${{ env.VERSION }} --output out/agent
+          Remove-Item out/agent/*.pdb -ErrorAction SilentlyContinue
+          "Agent: {0:N1} MB" -f ((Get-Item out/agent/DeviceHaven.Agent.exe).Length / 1MB)
 
       - name: Publish tray app (win-x64, native)
         shell: pwsh
@@ -78,7 +77,8 @@ jobs:
         run: |
           $next = "0.6.$([int]$env:GITHUB_RUN_NUMBER + 10000)"
           "VERSION_NEXT=$next" >> $env:GITHUB_ENV
-          dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Version=$next --output out/agent-next
+          dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime win-x64 -p:Version=$next --output out/agent-next
+          Remove-Item out/agent-next/*.pdb -ErrorAction SilentlyContinue
           Copy-Item out/agent/DeviceHaven.Tray.exe out/agent-next/
           # --no-incremental: the first build's output would otherwise be reused as-is (same version).
           dotnet build installer/Agent/DeviceHaven.Agent.Installer.wixproj --no-incremental --configuration Release -p:Version=$next -p:AgentPublishDir="${{ github.workspace }}\out\agent-next" --output out/msi-next
@@ -192,6 +192,13 @@ jobs:
           if ($upgraded.primaryIp -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { throw "No IPv4 address: '$($upgraded.primaryIp)'" }
           "Agent upgraded to {0}, same device, IP {1}" -f $upgraded.agentVersion, $upgraded.primaryIp
 
+          # 2b. Inventory read through WMI by the natively compiled agent (it rescans after an upgrade and sends any difference)
+          $inv = (Api "devices/$($upgraded.id)").inventory
+          if ($inv.osName -notlike '*Windows*') { throw "OS name not read from WMI: '$($inv.osName)'" }
+          if (-not $inv.manufacturer -or -not $inv.cpuName -or $inv.totalMemoryBytes -lt 1GB) { throw "Hardware not read from WMI: $($inv | ConvertTo-Json -Depth 2 -Compress)" }
+          if (@($inv.drives).Count -lt 1 -or -not $inv.drives[0].name) { throw 'Drive health not read from WMI' }
+          "Inventory: {0}, {1} {2}, {3}, {4} drive(s): {5}" -f $inv.osName, $inv.manufacturer, $inv.model, $inv.cpuName, @($inv.drives).Count, (($inv.drives | ForEach-Object { "$($_.name) $($_.health)" }) -join '; ')
+
           # 3. The new features: tray app, start at sign-in, Start menu, messages, update scans
           if (-not (Test-Path "$env:ProgramFiles\DeviceHaven\Agent\DeviceHaven.Tray.exe")) { throw 'Tray app not installed' }
           $run = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run').DeviceHaven
@@ -240,7 +247,9 @@ jobs:
           "Script ran as SYSTEM: $($c.result)"
 
           $proc = Get-Process -Name DeviceHaven.Agent
-          "Agent memory: {0:N0} MB working set" -f ($proc.WorkingSet64 / 1MB)
+          $proc.Refresh()
+          "Agent memory: {0:N0} MB working set, {1:N0} MB private" -f ($proc.WorkingSet64 / 1MB), ($proc.PrivateMemorySize64 / 1MB)
+          if ($proc.WorkingSet64 -gt 40MB) { throw 'The agent is using more than 40 MB of memory' }
 
           # 3c. Self-update: give the server a newer agent; the PC must update itself with no help
           $pkg = "$env:ProgramFiles\DeviceHaven\Server\agent"

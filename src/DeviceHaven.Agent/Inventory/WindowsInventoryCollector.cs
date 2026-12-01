@@ -1,5 +1,6 @@
-using System.Management;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using DeviceHaven.Agent.Interop;
 using DeviceHaven.Shared;
 using Microsoft.Win32;
 
@@ -19,27 +20,27 @@ public sealed class WindowsInventoryCollector(ILogger<WindowsInventoryCollector>
         var cpu = QueryFirst("SELECT Name, NumberOfLogicalProcessors FROM Win32_Processor");
         var os = QueryFirst("SELECT Caption, Version, BuildNumber, TotalVisibleMemorySize FROM Win32_OperatingSystem");
 
-        var memoryKb = AsLong(os?["TotalVisibleMemorySize"]);
+        var memoryKb = os.Number("TotalVisibleMemorySize");
         // Microsoft Defender's real-time protection. Missing when another antivirus product has taken over.
         var defender = QueryFirst("SELECT RealTimeProtectionEnabled FROM MSFT_MpComputerStatus", @"root\Microsoft\Windows\Defender");
 
         return new InventorySnapshot(
             Hostname: Environment.MachineName,
-            OsName: AsString(os?["Caption"]) ?? "Windows",
-            OsVersion: AsString(os?["Version"]) ?? Environment.OSVersion.Version.ToString(),
-            OsBuild: ReadDisplayBuild() ?? AsString(os?["BuildNumber"]),
-            Manufacturer: AsString(system?["Manufacturer"]),
-            Model: AsString(system?["Model"]),
-            SerialNumber: AsString(bios?["SerialNumber"]),
-            CpuName: AsString(cpu?["Name"]),
-            CpuCores: (int)(AsLong(cpu?["NumberOfLogicalProcessors"]) ?? Environment.ProcessorCount),
+            OsName: os.Text("Caption") ?? "Windows",
+            OsVersion: os.Text("Version") ?? Environment.OSVersion.Version.ToString(),
+            OsBuild: ReadDisplayBuild() ?? os.Text("BuildNumber"),
+            Manufacturer: system.Text("Manufacturer"),
+            Model: system.Text("Model"),
+            SerialNumber: bios.Text("SerialNumber"),
+            CpuName: cpu.Text("Name"),
+            CpuCores: (int)(cpu.Number("NumberOfLogicalProcessors") ?? Environment.ProcessorCount),
             TotalMemoryBytes: memoryKb is { } kb ? kb * 1024 : GC.GetGCMemoryInfo().TotalAvailableMemoryBytes,
-            LoggedOnUser: AsString(system?["UserName"]),
+            LoggedOnUser: system.Text("UserName"),
             Disks: ReadDisks(),
             Apps: ReadInstalledApps(),
             CollectedAt: DateTimeOffset.UtcNow,
             Networks: BasicInventoryCollector.ReadNetworks(),
-            DefenderRealTimeOn: defender?["RealTimeProtectionEnabled"] is bool rt ? rt : null,
+            DefenderRealTimeOn: defender.Flag("RealTimeProtectionEnabled"),
             Drives: ReadPhysicalDrives(),
             Batteries: ReadBatteries());
     }
@@ -52,40 +53,41 @@ public sealed class WindowsInventoryCollector(ILogger<WindowsInventoryCollector>
     /// </summary>
     private List<PhysicalDrive> ReadPhysicalDrives()
     {
+        const string storage = @"root\Microsoft\Windows\Storage";
         var drives = new List<PhysicalDrive>();
         try
         {
-            using var searcher = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage",
-                "SELECT * FROM MSFT_PhysicalDisk");
-            searcher.Options.Timeout = TimeSpan.FromSeconds(20);
-            foreach (ManagementObject disk in searcher.Get())
+            foreach (var disk in Wmi.Query(storage, "SELECT FriendlyName, DeviceId, MediaType, BusType, Size, HealthStatus FROM MSFT_PhysicalDisk", TimeSpan.FromSeconds(20)))
             {
                 int? wear = null;
                 long? readErrors = null;
-                try
+                if (disk.Text("__RELPATH") is { } path)
                 {
-                    foreach (var counter in disk.GetRelated("MSFT_StorageReliabilityCounter"))
+                    try
                     {
-                        wear = (int?)AsLong(counter["Wear"]);
-                        readErrors = AsLong(counter["ReadErrorsUncorrected"]);
+                        foreach (var counter in Wmi.Query(storage, $"ASSOCIATORS OF {{{path}}} WHERE ResultClass = MSFT_StorageReliabilityCounter", TimeSpan.FromSeconds(20)))
+                        {
+                            wear = (int?)counter.Number("Wear");
+                            readErrors = counter.Number("ReadErrorsUncorrected");
+                        }
                     }
-                }
-                catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
-                {
-                    log.LogDebug(ex, "Reliability counters unavailable for {Disk}", AsString(disk["FriendlyName"]));
+                    catch (Exception ex) when (ex is COMException or TimeoutException or UnauthorizedAccessException)
+                    {
+                        log.LogDebug(ex, "Reliability counters unavailable for {Disk}", disk.Text("FriendlyName"));
+                    }
                 }
 
                 drives.Add(new PhysicalDrive(
-                    Name: AsString(disk["FriendlyName"]) ?? $"Disk {AsString(disk["DeviceId"])}",
-                    MediaType: AsLong(disk["MediaType"]) switch { 3 => "HDD", 4 => "SSD", 5 => "SCM", _ => null },
-                    BusType: AsLong(disk["BusType"]) switch { 17 => "NVMe", 11 => "SATA", 7 => "USB", 10 => "SAS", 8 => "RAID", 3 => "ATA", _ => null },
-                    SizeBytes: AsLong(disk["Size"]) ?? 0,
-                    Health: AsLong(disk["HealthStatus"]) switch { 0 => "Healthy", 1 => "Warning", 2 => "Unhealthy", _ => "Unknown" },
+                    Name: disk.Text("FriendlyName") ?? $"Disk {disk.Text("DeviceId")}",
+                    MediaType: disk.Number("MediaType") switch { 3 => "HDD", 4 => "SSD", 5 => "SCM", _ => null },
+                    BusType: disk.Number("BusType") switch { 17 => "NVMe", 11 => "SATA", 7 => "USB", 10 => "SAS", 8 => "RAID", 3 => "ATA", _ => null },
+                    SizeBytes: disk.Number("Size") ?? 0,
+                    Health: disk.Number("HealthStatus") switch { 0 => "Healthy", 1 => "Warning", 2 => "Unhealthy", _ => "Unknown" },
                     WearPercent: wear,
                     ReadErrors: readErrors));
             }
         }
-        catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        catch (Exception ex) when (ex is COMException or TimeoutException or UnauthorizedAccessException)
         {
             log.LogWarning(ex, "Could not read drive health");
         }
@@ -100,23 +102,21 @@ public sealed class WindowsInventoryCollector(ILogger<WindowsInventoryCollector>
         var full = ReadByInstance("SELECT InstanceName, FullChargedCapacity FROM BatteryFullChargedCapacity");
         var cycles = ReadByInstance("SELECT InstanceName, CycleCount FROM BatteryCycleCount");
         return design.Select(pair => new BatteryInfo(
-                Name: AsString(pair.Value["DeviceName"]) ?? "Battery",
-                DesignCapacityMwh: AsLong(pair.Value["DesignedCapacity"]),
-                FullChargeCapacityMwh: full.TryGetValue(pair.Key, out var f) ? AsLong(f["FullChargedCapacity"]) : null,
-                CycleCount: cycles.TryGetValue(pair.Key, out var c) && AsLong(c["CycleCount"]) is long n and > 0 ? (int)n : null))
+                Name: pair.Value.Text("DeviceName") ?? "Battery",
+                DesignCapacityMwh: pair.Value.Number("DesignedCapacity"),
+                FullChargeCapacityMwh: full.TryGetValue(pair.Key, out var f) ? f.Number("FullChargedCapacity") : null,
+                CycleCount: cycles.TryGetValue(pair.Key, out var c) && c.Number("CycleCount") is long n and > 0 ? (int)n : null))
             .ToList();
 
-        Dictionary<string, ManagementBaseObject> ReadByInstance(string wql)
+        Dictionary<string, Dictionary<string, object?>> ReadByInstance(string wql)
         {
-            var result = new Dictionary<string, ManagementBaseObject>(StringComparer.OrdinalIgnoreCase);
+            var result = new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                using var searcher = new ManagementObjectSearcher(@"root\wmi", wql);
-                searcher.Options.Timeout = TimeSpan.FromSeconds(10);
-                foreach (var item in searcher.Get())
-                    if (AsString(item["InstanceName"]) is { } name) result[name] = item;
+                foreach (var item in Wmi.Query(@"root\wmi", wql, TimeSpan.FromSeconds(10)))
+                    if (item.Text("InstanceName") is { } name) result[name] = item;
             }
-            catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+            catch (Exception ex) when (ex is COMException or TimeoutException or UnauthorizedAccessException)
             {
                 log.LogDebug(ex, "Battery query failed: {Query}", wql);
             }
@@ -124,15 +124,13 @@ public sealed class WindowsInventoryCollector(ILogger<WindowsInventoryCollector>
         }
     }
 
-    private ManagementBaseObject? QueryFirst(string wql, string scope = @"root\cimv2")
+    private Dictionary<string, object?>? QueryFirst(string wql, string scope = @"root\cimv2")
     {
         try
         {
-            using var searcher = new ManagementObjectSearcher(scope, wql);
-            searcher.Options.Timeout = TimeSpan.FromSeconds(20);
-            foreach (var item in searcher.Get()) return item;
+            return Wmi.Query(scope, wql, TimeSpan.FromSeconds(20)).FirstOrDefault();
         }
-        catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        catch (Exception ex) when (ex is COMException or TimeoutException or UnauthorizedAccessException)
         {
             log.LogWarning(ex, "WMI query failed: {Query}", wql);
         }
@@ -155,16 +153,14 @@ public sealed class WindowsInventoryCollector(ILogger<WindowsInventoryCollector>
         var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            using var searcher = new ManagementObjectSearcher(
-                @"root\CIMV2\Security\MicrosoftVolumeEncryption",
-                "SELECT DriveLetter, ProtectionStatus FROM Win32_EncryptableVolume");
-            foreach (var volume in searcher.Get())
+            foreach (var volume in Wmi.Query(@"root\CIMV2\Security\MicrosoftVolumeEncryption",
+                "SELECT DriveLetter, ProtectionStatus FROM Win32_EncryptableVolume", TimeSpan.FromSeconds(20)))
             {
-                if (AsString(volume["DriveLetter"]) is { } letter)
-                    result[letter] = AsLong(volume["ProtectionStatus"]) == 1;
+                if (volume.Text("DriveLetter") is { } letter)
+                    result[letter] = volume.Number("ProtectionStatus") == 1;
             }
         }
-        catch (Exception ex) when (ex is ManagementException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        catch (Exception ex) when (ex is COMException or TimeoutException or UnauthorizedAccessException)
         {
             log.LogDebug(ex, "BitLocker status unavailable");
         }
@@ -212,13 +208,4 @@ public sealed class WindowsInventoryCollector(ILogger<WindowsInventoryCollector>
         var ubr = key.GetValue("UBR") is int u ? $".{u}" : "";
         return display is null ? build : $"{display} ({build}{ubr})";
     }
-
-    private static string? AsString(object? value) => value?.ToString()?.Trim() is { Length: > 0 } s ? s : null;
-
-    private static long? AsLong(object? value) => value switch
-    {
-        null => null,
-        IConvertible c => Convert.ToInt64(c, System.Globalization.CultureInfo.InvariantCulture),
-        _ => null,
-    };
 }
