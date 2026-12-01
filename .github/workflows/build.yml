@@ -245,7 +245,8 @@ jobs:
           "Agent updated itself from {0} to {1}" -f $env:VERSION, $selfUpdated.agentVersion
 
           # 4. Fresh agent install on top (props given again) keeps working and keeps the code out of the log
-          Install "/x `"$msi\DeviceHaven-Agent.msi`" /qn /l*v `"$logs\agent-uninstall.log`""
+          # (The PC now runs the newer agent it updated itself to, so remove that one.)
+          Install "/x `"$((Resolve-Path out/msi-next).Path)\DeviceHaven-Agent.msi`" /qn /l*v `"$logs\agent-uninstall.log`""
           $code2 = Post 'enrollment-codes' '{"validHours":1,"maxUses":1}'
           Install "/i `"$msi\DeviceHaven-Agent.msi`" /qn SERVERURL=`"https://localhost:8443`" FINGERPRINT=`"$($code2.fingerprint)`" ENROLLCODE=`"$($code2.code)`" ALLOWSCRIPTS=0 /l*v `"$logs\agent-install.log`""
           if (Select-String -Path "$logs\agent-install.log" -SimpleMatch $code2.code -Quiet) { throw 'Enrolment code was written to the install log' }
