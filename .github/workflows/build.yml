@@ -80,7 +80,13 @@ jobs:
           "VERSION_NEXT=$next" >> $env:GITHUB_ENV
           dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Version=$next --output out/agent-next
           Copy-Item out/agent/DeviceHaven.Tray.exe out/agent-next/
-          dotnet build installer/Agent/DeviceHaven.Agent.Installer.wixproj --configuration Release -p:Version=$next -p:AgentPublishDir="${{ github.workspace }}\out\agent-next" --output out/msi-next
+          # --no-incremental: the first build's output would otherwise be reused as-is (same version).
+          dotnet build installer/Agent/DeviceHaven.Agent.Installer.wixproj --no-incremental --configuration Release -p:Version=$next -p:AgentPublishDir="${{ github.workspace }}\out\agent-next" --output out/msi-next
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $db = (New-Object -ComObject WindowsInstaller.Installer).OpenDatabase((Resolve-Path out/msi-next/DeviceHaven-Agent.msi).Path, 0)
+          $view = $db.OpenView("SELECT Value FROM Property WHERE Property='ProductVersion'"); $view.Execute(); $built = $view.Fetch().StringData(1)
+          if ($built -ne $next) { throw "The newer agent MSI says $built, expected $next" }
+          "Newer agent MSI: $built"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Check the MSIs
