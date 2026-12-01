@@ -38,7 +38,7 @@ public static class AgentEndpoints
             return Results.Ok(result);
         }).RequireRateLimiting(EnrollRateLimit);
 
-        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses, AgentUpdateRules updates) =>
+        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses, AgentUpdateRules updates, Security.EscrowService escrow) =>
         {
             var device = store.Authenticate(BearerToken(http));
             if (device is null)
@@ -75,12 +75,26 @@ public static class AgentEndpoints
             var updatesRequested = request.UpdatesHash is not null
                 && !string.Equals(request.UpdatesHash, updatesHash, StringComparison.OrdinalIgnoreCase);
 
+            // BitLocker keys: save them when sent; ask for them when the PC's set differs from what's saved (a restored backup, say).
+            var escrowRequested = false;
+            if (request.RecoveryKeys is { } keys) escrow.SaveRecoveryKeys(device.Id, keys, request.EscrowHash);
+            else if (request.EscrowHash is { } held && !string.Equals(held, store.GetEscrowHash(device.Id), StringComparison.OrdinalIgnoreCase)) escrowRequested = true;
+
+            // The group's settings: send them when the PC holds a different set. Only agents that report keys know about them.
+            if (request.PolicyResult is { } policyResult) store.SavePolicyResult(device.Id, policyResult);
+            PolicyPayload? policy = null;
+            if (request.EscrowHash is not null)
+            {
+                var groupPolicy = Imaging.PolicyCatalog.Resolve(store.GetDeviceGroup(device.Id).Policy);
+                if (!string.Equals(request.PolicyHash, groupPolicy.Hash, StringComparison.Ordinal)) policy = groupPolicy;
+            }
+
             store.QueueAssignedPackages(device.Id);
             var selfService = store.SelfServiceApps();
             var agentUpdate = updates.OfferFor(device.Id, request.AgentVersion);
             if (agentUpdate is null && store.AgentUpdateRequested(device.Id)) store.RequestAgentUpdate(device.Id, false);   // done (or nothing newer)
             return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id) with { ServerUrls = addresses.ForAgents() }, inventoryRequested,
-                store.TakePendingCommands(device.Id), updatesRequested, selfService, agentUpdate));
+                store.TakePendingCommands(device.Id), updatesRequested, selfService, agentUpdate, escrowRequested, policy));
         }).WithMetadata(new RequestSizeLimitAttribute(MaxCheckInBytes));
 
         // The agent installer this server carries. Enrolled PCs only; same pinned connection as check-ins.
@@ -100,6 +114,24 @@ public static class AgentEndpoints
             if (device is null) return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Device token not recognised.");
             if (store.GetPackage(id) is not { } package || !store.PackageSentTo(id, device.Id) || !File.Exists(files.PathFor(id))) return Results.NotFound();
             return Results.File(files.PathFor(id), "application/octet-stream", package.FileName, enableRangeProcessing: true);
+        });
+
+        // Managed admin password: the PC sends the new password before it sets it, then says whether setting it worked.
+        agent.MapPost("/admin-password", (AdminPasswordEscrow escrowed, HttpContext http, Store store, Security.EscrowService escrow) =>
+        {
+            var device = store.Authenticate(BearerToken(http));
+            if (device is null) return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Device token not recognised.");
+            return escrow.StageAdminPassword(device.Id, escrowed)
+                ? Results.NoContent()
+                : Error(StatusCodes.Status409Conflict, "not_requested", "This server didn't ask for that password change.");
+        });
+        agent.MapPost("/admin-password/applied", (AdminPasswordApplied applied, HttpContext http, Store store) =>
+        {
+            var device = store.Authenticate(BearerToken(http));
+            if (device is null) return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Device token not recognised.");
+            if (!store.FinishAdminPassword(device.Id, applied.RotationId, applied.Applied, applied.Message)) return Results.NotFound();
+            store.Audit($"device:{device.Hostname}", applied.Applied ? "admin_password.changed" : "admin_password.failed", device.Id.ToString(), applied.Message);
+            return Results.NoContent();
         });
 
         // Remote screen: the PC's side of a session it was asked to join (device token + one-time session token).

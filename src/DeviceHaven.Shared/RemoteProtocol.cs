@@ -70,7 +70,7 @@ public static class RemoteProtocol
 }
 
 /// <summary>Sent to the agent as a command: start a remote session.</summary>
-public sealed record RemotePayload(Guid SessionId, string Token, string Admin, bool ViewOnly, bool Unattended);
+public sealed record RemotePayload(Guid SessionId, string Token, string Admin, bool ViewOnly, bool Unattended, bool AtSignIn = false);
 
 /// <summary>Shown to the tray: someone wants to connect.</summary>
 public sealed record TrayRemoteRequest(Guid SessionId, string Admin, bool ViewOnly, bool Unattended);

@@ -187,7 +187,7 @@ public static class AdminEndpoints
             var (_, groupName, policy) = store.GetDeviceGroup(id);
             var session = relay.Create(id, detail.Device.Hostname, Actor!, request.ViewOnly);
             var payload = System.Text.Json.JsonSerializer.Serialize(
-                new RemotePayload(session.Id, session.Token, Actor!, request.ViewOnly, policy.RemoteUnattended), ProtocolJson.Default.RemotePayload);
+                new RemotePayload(session.Id, session.Token, Actor!, request.ViewOnly, policy.RemoteUnattended, policy.RemoteAtSignIn), ProtocolJson.Default.RemotePayload);
             store.CreateCommand(id, CommandKinds.RemoteStart, payload, Actor!);
             store.Audit(Actor, "remote.requested", detail.Device.Hostname,
                 $"{(request.ViewOnly ? "view only" : "view and control")}{(policy.RemoteUnattended ? $", unattended ({groupName})" : ", user asked to allow")}");
@@ -419,6 +419,7 @@ public static class AdminEndpoints
         });
 
         ImagingEndpoints.MapImagingAdmin(admin);
+        SecurityEndpoints.MapSecurityAdmin(admin);
         ImagingEndpoints.MapNetworkBootAdmin(admin);
 
         // ---------- Wake-on-LAN ----------
@@ -628,7 +629,8 @@ public static class AdminEndpoints
             var policy = (request.Policy ?? existing.Policy).Normalize();
             if (!store.UpdateGroup(id, name, policy)) return AgentEndpoints.Error(409, "exists", "There's already a group with that name.");
             store.Audit(Actor, "group.policy_changed", name,
-                $"Windows {policy.WindowsAuto} after {policy.WindowsDelayDays}d{(policy.SkipDrivers ? ", no drivers" : "")}; apps {policy.AppsAuto} after {policy.AppDelayDays}d; window {policy.Window?.Describe() ?? "any time"}");
+                $"Windows {policy.WindowsAuto} after {policy.WindowsDelayDays}d{(policy.SkipDrivers ? ", no drivers" : "")}; apps {policy.AppsAuto} after {policy.AppDelayDays}d; window {policy.Window?.Describe() ?? "any time"}; " +
+                $"settings {policy.Settings?.Count ?? 0} + {policy.Registry?.Count ?? 0} registry; admin passwords {(policy.AdminPassword is { } a ? $"on ({a.Account}, {a.RotateDays}d)" : "off")}; remote at sign-in {(policy.RemoteAtSignIn ? "on" : "off")}");
             return Results.NoContent();
         });
 

@@ -59,6 +59,7 @@ builder.Services.AddSingleton<DeviceHaven.Server.Imaging.BootHelper>();
 builder.Services.AddSingleton<DeviceHaven.Server.Imaging.NetworkBoot>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Imaging.NetworkBoot>());
 builder.Services.AddSingleton(new DeviceHaven.Server.Imaging.ImagingFiles(Path.Combine(dataDirectory, "imaging")));
+builder.Services.AddSingleton<DeviceHaven.Server.Security.EscrowService>();
 builder.Services.AddSingleton<Scheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Scheduler>());
 builder.Services.AddSingleton(new PackageFiles(Path.Combine(dataDirectory, "packages"), Math.Clamp(options.PackageMaxMB, 1, 8192) * 1024L * 1024L));

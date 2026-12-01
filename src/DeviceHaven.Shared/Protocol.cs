@@ -42,7 +42,11 @@ public sealed record CheckInRequest(
     string? UpdatesHash = null,
     UpdateReport? Updates = null,
     IReadOnlyList<SelfServiceRequest>? SelfServiceRequests = null,
-    AgentCapabilities? Capabilities = null);
+    AgentCapabilities? Capabilities = null,
+    string? EscrowHash = null,
+    IReadOnlyList<RecoveryKey>? RecoveryKeys = null,
+    string? PolicyHash = null,
+    PolicyReport? PolicyResult = null);
 
 public sealed record CheckInResponse(
     AgentSettings Settings,
@@ -50,7 +54,9 @@ public sealed record CheckInResponse(
     IReadOnlyList<AgentCommand> Commands,
     bool UpdatesRequested = false,
     IReadOnlyList<CatalogApp>? SelfService = null,
-    AgentUpdateOffer? AgentUpdate = null);
+    AgentUpdateOffer? AgentUpdate = null,
+    bool EscrowRequested = false,
+    PolicyPayload? Policy = null);
 
 /// <summary>
 /// A newer agent the PC should install. The agent downloads it from
@@ -104,18 +110,19 @@ public static class CommandKinds
     public const string UninstallPackage = "package.uninstall";
     public const string SendWake = "wake.send";
     public const string BuildImage = "image.build";
+    public const string RotateAdminPassword = "admin.rotate";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake, BuildImage,
+        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
     public static readonly IReadOnlySet<string> Tools = new HashSet<string>(StringComparer.Ordinal)
     {
-        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart, SendWake,
+        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart, SendWake, RotateAdminPassword,
     };
 }
 
@@ -305,7 +312,8 @@ public sealed record InventorySnapshot(
     IReadOnlyList<NetworkAdapter>? Networks = null,
     bool? DefenderRealTimeOn = null,
     IReadOnlyList<PhysicalDrive>? Drives = null,
-    IReadOnlyList<BatteryInfo>? Batteries = null)
+    IReadOnlyList<BatteryInfo>? Batteries = null,
+    SecurityInfo? Security = null)
 {
     /// <summary>
     /// The address people think of as "the PC's IP": the IPv4 address on the
@@ -395,4 +403,10 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(List<ServiceInfo>))]
 [JsonSerializable(typeof(List<EventInfo>))]
 [JsonSerializable(typeof(List<CommandResult>))]
+[JsonSerializable(typeof(AdminRotatePayload))]
+[JsonSerializable(typeof(AdminPasswordEscrow))]
+[JsonSerializable(typeof(AdminPasswordApplied))]
+[JsonSerializable(typeof(PolicyPayload))]
+[JsonSerializable(typeof(PolicyReport))]
+[JsonSerializable(typeof(SecurityScore))]
 public sealed partial class ProtocolJson : JsonSerializerContext;

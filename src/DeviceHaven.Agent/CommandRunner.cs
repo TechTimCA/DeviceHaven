@@ -10,7 +10,8 @@ namespace DeviceHaven.Agent;
 /// so a long Windows Update install never holds up check-ins. Results are
 /// saved until the server confirms it has them.
 /// </summary>
-public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null, PackageInstaller? packages = null, ImageBuilder? images = null)
+public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null, PackageInstaller? packages = null, ImageBuilder? images = null,
+    IPcSecurity? security = null, Func<ServerClient>? server = null)
 {
     private readonly Channel<AgentCommand> _queue = Channel.CreateUnbounded<AgentCommand>();
     private readonly HashSet<Guid> _seen = [];
@@ -306,6 +307,24 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 var payload = Parse(command, ProtocolJson.Default.WakePayload);
                 var sent = await WakeOnLan.SendAsync(payload.Macs, payload.Broadcasts, ct).ConfigureAwait(false);
                 return new CommandResult(command.Id, sent > 0, sent > 0 ? $"Wake-up sent{(payload.For is { } who ? $" to {Clip(who, 64)}" : "")}" : "No valid network card address to wake", DateTimeOffset.UtcNow);
+            }
+
+            case CommandKinds.RotateAdminPassword:
+            {
+                // The new password reaches the server before it is put on the account, so it is never lost.
+                if (security is null || server is null) return new CommandResult(command.Id, false, "Admin passwords are managed on Windows only.", now);
+                var payload = Parse(command, ProtocolJson.Default.AdminRotatePayload);
+                if (!AdminPasswords.IsAccountName(payload.Account)) return new CommandResult(command.Id, false, "That account name isn't allowed.", now);
+                var token = store.LoadToken() ?? throw new InvalidOperationException("Not enrolled.");
+                var password = AdminPasswords.Generate(payload.Length);
+                using var client = server();
+                await client.PostAsync("api/agent/admin-password", new AdminPasswordEscrow(payload.RotationId, payload.Account, password),
+                    ProtocolJson.Default.AdminPasswordEscrow, token, ct).ConfigureAwait(false);
+                var problem = security.SetAdminPassword(payload.Account, password);
+                await client.PostAsync("api/agent/admin-password/applied", new AdminPasswordApplied(payload.RotationId, problem is null, problem),
+                    ProtocolJson.Default.AdminPasswordApplied, token, ct).ConfigureAwait(false);
+                if (problem is null) log.LogInformation("New password set for the local admin account {Account}", payload.Account);
+                return new CommandResult(command.Id, problem is null, problem ?? $"New password set for {payload.Account}", DateTimeOffset.UtcNow);
             }
 
             case CommandKinds.BuildImage:

@@ -28,7 +28,11 @@ public sealed record UpdatePolicy(
     IReadOnlyList<string>? AppAllowList = null,
     int AppDelayDays = 0,
     MaintenanceWindow? Window = null,
-    bool RemoteUnattended = false)
+    bool RemoteUnattended = false,
+    bool RemoteAtSignIn = false,
+    AdminPasswordPolicy? AdminPassword = null,
+    IReadOnlyList<string>? Settings = null,
+    IReadOnlyList<RegistryValue>? Registry = null)
 {
     public static UpdatePolicy Default { get; } = new();
 
@@ -40,9 +44,27 @@ public sealed record UpdatePolicy(
         AppDelayDays = Math.Clamp(AppDelayDays, 0, 60),
         AppAllowList = (AppAllowList ?? []).Select(a => a.Trim()).Where(a => a.Length is > 0 and <= 128)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList(),
+        AdminPassword = AdminPassword is { Enabled: true } a ? a.Normalize() : null,
+        Settings = (Settings ?? []).Where(Imaging.PolicyCatalog.IsKnown).Distinct(StringComparer.Ordinal).ToList(),
+        Registry = (Registry ?? []).Where(ImageRules.IsValid).Take(100).ToList(),
         Window = Window is { Days.Count: > 0 } w
             ? new MaintenanceWindow(w.Days.Where(d => d is >= 0 and <= 6).Distinct().Order().ToList(), Math.Clamp(w.StartHour, 0, 23), Math.Clamp(w.EndHour, 0, 23))
             : null,
+    };
+}
+
+/// <summary>
+/// A unique, random password on one local admin account per PC, kept (encrypted) on your server and
+/// changed every <see cref="RotateDays"/> days, and again <see cref="AfterRevealHours"/> hours after someone looks at it.
+/// </summary>
+public sealed record AdminPasswordPolicy(bool Enabled = false, string Account = AdminPasswords.DefaultAccount, int Length = 20, int RotateDays = 30, int AfterRevealHours = 8)
+{
+    public AdminPasswordPolicy Normalize() => this with
+    {
+        Account = AdminPasswords.IsAccountName(Account?.Trim() ?? "") ? Account!.Trim() : AdminPasswords.DefaultAccount,
+        Length = Math.Clamp(Length, 14, 64),
+        RotateDays = Math.Clamp(RotateDays, 1, 365),
+        AfterRevealHours = Math.Clamp(AfterRevealHours, 1, 720),
     };
 }
 

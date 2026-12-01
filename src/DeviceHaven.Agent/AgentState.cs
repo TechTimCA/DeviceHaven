@@ -77,6 +77,18 @@ public sealed class AgentStateData
     /// <summary>The server address that last worked (home or internet). Tried first next time.</summary>
     public string? ActiveServerUrl { get; set; }
 
+    /// <summary>A fingerprint of the BitLocker recovery keys the server last confirmed (never the keys themselves).</summary>
+    public string? AcceptedEscrowHash { get; set; }
+    public string? LastEscrowHash { get; set; }
+
+    /// <summary>The group's settings, as last sent by the server, and how applying them went.</summary>
+    public PolicyPayload? Policy { get; set; }
+    public PolicyReport? PolicyResult { get; set; }
+    public bool PolicyResultSent { get; set; }
+
+    /// <summary>Machine settings a policy changed, and what they were before.</summary>
+    public Dictionary<string, PolicyBackup> PolicyBackups { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Apps people can install from the tray, as last sent by the server.</summary>
     public List<CatalogApp> SelfService { get; set; } = [];
 

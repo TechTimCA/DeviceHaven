@@ -135,6 +135,22 @@ public sealed class ServerClient : IDisposable
         using var response = await _http.SendAsync(message, ct).ConfigureAwait(false);
     }
 
+    /// <summary>Posts to the server and only checks that it said yes.</summary>
+    public async Task PostAsync<T>(string path, T body, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type, string deviceToken, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body, type) };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", deviceToken);
+        using var response = await _http.SendAsync(message, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            ApiError? error = null;
+            try { error = await response.Content.ReadFromJsonAsync(ProtocolJson.Default.ApiError, ct).ConfigureAwait(false); }
+            catch (System.Text.Json.JsonException) { }
+            catch (NotSupportedException) { }
+            throw new ServerRejectedException(response.StatusCode, error?.Code, error?.Message);
+        }
+    }
+
     public Task<CheckInResponse> CheckInAsync(string deviceToken, CheckInRequest request, CancellationToken ct) =>
         PostAsync("api/agent/checkin", request, ProtocolJson.Default.CheckInRequest, ProtocolJson.Default.CheckInResponse, deviceToken, ct);
 

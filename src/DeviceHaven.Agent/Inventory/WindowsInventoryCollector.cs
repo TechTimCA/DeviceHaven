@@ -42,7 +42,8 @@ public sealed class WindowsInventoryCollector(ILogger<WindowsInventoryCollector>
             Networks: BasicInventoryCollector.ReadNetworks(),
             DefenderRealTimeOn: defender.Flag("RealTimeProtectionEnabled"),
             Drives: ReadPhysicalDrives(),
-            Batteries: ReadBatteries());
+            Batteries: ReadBatteries(),
+            Security: SecurityFacts.Read(log));
     }
 
     /// <summary>

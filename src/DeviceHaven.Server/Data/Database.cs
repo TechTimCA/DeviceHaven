@@ -351,6 +351,39 @@ public sealed class Database
             schedules.ExecuteNonQuery();
         }
 
+        // Version 0.10: BitLocker recovery keys, managed admin passwords, group settings.
+        AddColumnIfMissing(connection, "devices", "escrow_hash", "TEXT");
+        AddColumnIfMissing(connection, "devices", "admin_rotate_due", "TEXT");
+        AddColumnIfMissing(connection, "devices", "policy_result", "TEXT");
+        using (var security = connection.CreateCommand())
+        {
+            security.CommandText = """
+                CREATE TABLE IF NOT EXISTS recovery_keys (
+                    device_id    TEXT NOT NULL,
+                    protector_id TEXT NOT NULL,
+                    volume       TEXT NOT NULL,
+                    secret       TEXT NOT NULL,      -- encrypted with Data Protection
+                    first_seen   TEXT NOT NULL,
+                    last_seen    TEXT NOT NULL,
+                    removed_at   TEXT,
+                    PRIMARY KEY (device_id, protector_id)
+                );
+                CREATE TABLE IF NOT EXISTS admin_passwords (
+                    rotation_id  TEXT PRIMARY KEY,
+                    device_id    TEXT NOT NULL,
+                    account      TEXT NOT NULL,
+                    secret       TEXT,               -- encrypted with Data Protection
+                    state        TEXT NOT NULL,      -- requested, staged, current, old, failed
+                    command_id   TEXT,
+                    message      TEXT,
+                    created_at   TEXT NOT NULL,
+                    applied_at   TEXT
+                );
+                CREATE INDEX IF NOT EXISTS admin_passwords_device ON admin_passwords (device_id, state);
+                """;
+            security.ExecuteNonQuery();
+        }
+
         // Version 0.7: your own MSI/EXE packages.
         using var packages = connection.CreateCommand();
         packages.CommandText = """

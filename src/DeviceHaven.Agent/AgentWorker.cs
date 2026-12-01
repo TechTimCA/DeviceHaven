@@ -33,8 +33,10 @@ public sealed class AgentWorker : BackgroundService
         IPendingConfigSource? installerSettings = null,
         CommandRunner? runner = null,
         ISystemActions? system = null,
-        SelfUpdater? selfUpdater = null)
+        SelfUpdater? selfUpdater = null,
+        IPcSecurity? security = null)
     {
+        _security = security;
         _selfUpdater = selfUpdater;
         _store = store;
         _collector = collector;
@@ -49,6 +51,7 @@ public sealed class AgentWorker : BackgroundService
     public CommandRunner Runner => _runner;
 
     private readonly SelfUpdater? _selfUpdater;
+    private readonly IPcSecurity? _security;
 
     /// <summary>The self-update started by the last check-in, if any (tests wait on it).</summary>
     public Task<bool>? LastSelfUpdate { get; private set; }
@@ -211,12 +214,24 @@ public sealed class AgentWorker : BackgroundService
         if (state.LastUpdateScanAt is null || DateTimeOffset.UtcNow - state.LastUpdateScanAt > TimeSpan.FromHours(settings.UpdateScanHours))
             _ = Task.Run(() => _runner.ScanUpdatesAsync(ct), ct);
 
+        // BitLocker recovery keys: read with the inventory, and again until the server has the current set.
+        var escrowHash = state.LastEscrowHash;
+        IReadOnlyList<RecoveryKey>? recoveryKeys = null;
+        if (_security is not null && (due || state.AcceptedEscrowHash is null || state.AcceptedEscrowHash != state.LastEscrowHash))
+        {
+            var read = _security.ReadRecoveryKeys();
+            escrowHash = RecoveryKeys.Hash(read);
+            if (escrowHash != state.AcceptedEscrowHash) recoveryKeys = read;
+        }
+        var policyResult = state.PolicyResultSent ? null : state.PolicyResult;
+
         var results = state.PendingResults.ToList();
         var selfService = state.SelfServiceRequests.ToList();
         var sendUpdates = state.Updates is not null && state.UpdatesHash != state.AcceptedUpdatesHash;
         var request = new CheckInRequest(AgentInfo.Version, DateTimeOffset.UtcNow, hash, inventory,
             results.Count > 0 ? results : null, state.UpdatesHash, sendUpdates ? state.Updates : null,
-            selfService.Count > 0 ? selfService : null, _runner.Capabilities());
+            selfService.Count > 0 ? selfService : null, _runner.Capabilities(),
+            _security is null ? null : escrowHash, recoveryKeys, _security is null ? null : state.Policy?.Hash, policyResult);
 
         var response = await CheckInRoamingAsync(config, state, token, request, ct).ConfigureAwait(false);
 
@@ -235,7 +250,35 @@ public sealed class AgentWorker : BackgroundService
             s.LastCheckInAt = DateTimeOffset.UtcNow;
             if (sendUpdates) s.AcceptedUpdatesHash = request.UpdatesHash;
             if (response.UpdatesRequested) s.AcceptedUpdatesHash = null;   // send the full list next time
+            s.LastEscrowHash = escrowHash;
+            if (recoveryKeys is not null) s.AcceptedEscrowHash = escrowHash;
+            if (response.EscrowRequested) s.AcceptedEscrowHash = null;
+            if (policyResult is not null && s.PolicyResult == policyResult) s.PolicyResultSent = true;
+            if (response.Policy is { } policy) s.Policy = policy;
         });
+
+        // The group's settings: put them on now if they changed, and check them again every few minutes.
+        if (_security is not null && state.Policy is { } wanted
+            && (response.Policy is not null || state.PolicyResult is null || state.PolicyResult.Hash != wanted.Hash
+                || DateTimeOffset.UtcNow - state.PolicyResult.At > IPcSecurity.PolicyRecheck))
+        {
+            try
+            {
+                var report = _security.ApplyPolicy(wanted);
+                var previous = state.PolicyResult;
+                var changed = previous is null || previous.Hash != report.Hash || previous.Applied != report.Applied || previous.Failed != report.Failed;
+                state = _store.Update(s =>
+                {
+                    s.PolicyResult = report;
+                    if (changed) s.PolicyResultSent = false;
+                });
+                if (changed) Wake();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogError(ex, "Applying the group's settings failed");
+            }
+        }
 
         foreach (var command in response.Commands) _runner.Enqueue(command);
 

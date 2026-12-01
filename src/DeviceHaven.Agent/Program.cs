@@ -56,6 +56,16 @@ if (OperatingSystem.IsWindows())
             return new ServerClient(store.ReadState().ActiveServerUrl ?? config.ServerUrl!, config.Fingerprint!, timeout: Timeout.InfiniteTimeSpan);
         }, sp.GetRequiredService<ILogger<ImageBuilder>>());
     });
+    builder.Services.AddSingleton<IPcSecurity, WindowsPcSecurity>();
+    builder.Services.AddSingleton<Func<ServerClient>>(sp =>
+    {
+        var store = sp.GetRequiredService<AgentStore>();
+        return () =>
+        {
+            var config = store.LoadConfig();
+            return new ServerClient(store.ReadState().ActiveServerUrl ?? config.ServerUrl!, config.Fingerprint!);
+        };
+    });
     builder.Services.AddSingleton<IRemoteTools>(sp => new WindowsRemoteTools(
         sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<WindowsRemoteTools>>()));
 }
@@ -69,7 +79,8 @@ builder.Services.AddHostedService(sp => new AgentWorker(
     system: sp.GetRequiredService<ISystemActions>(),
     selfUpdater: new SelfUpdater(sp.GetRequiredService<AgentStore>(),
         OperatingSystem.IsWindows() ? new MsiAgentInstaller() : null,
-        sp.GetRequiredService<ILogger<SelfUpdater>>())));
+        sp.GetRequiredService<ILogger<SelfUpdater>>()),
+    security: sp.GetService<IPcSecurity>()));
 if (OperatingSystem.IsWindows()) builder.Services.AddHostedService<TrayPipeServer>();
 
 builder.Build().Run();

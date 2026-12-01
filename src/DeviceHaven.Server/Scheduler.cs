@@ -10,7 +10,7 @@ namespace DeviceHaven.Server;
 /// come back, within the job's catch-up time; after that it's dropped rather than run late.
 /// A run the server missed by more than an hour (it was off) is skipped, not run late.
 /// </summary>
-public sealed class Scheduler(Store store, WakeService wake, PackageFiles files, TimeProvider time, ILogger<Scheduler> log) : BackgroundService
+public sealed class Scheduler(Store store, WakeService wake, PackageFiles files, TimeProvider time, ILogger<Scheduler> log, Security.EscrowService? escrow = null) : BackgroundService
 {
     public static readonly TimeSpan WakeAhead = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan MissedLimit = TimeSpan.FromHours(1);
@@ -21,6 +21,8 @@ public sealed class Scheduler(Store store, WakeService wake, PackageFiles files,
         {
             try { await RunDueAsync(stoppingToken); }
             catch (Exception ex) when (ex is not OperationCanceledException) { log.LogError(ex, "Scheduled jobs check failed"); }
+            try { escrow?.QueueDueRotations(); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { log.LogError(ex, "Admin password check failed"); }
             try { await Task.Delay(TimeSpan.FromSeconds(30), time, stoppingToken); }
             catch (OperationCanceledException) { return; }
         }
