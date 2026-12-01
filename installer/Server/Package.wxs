@@ -44,6 +44,7 @@
       <Directory Id="CompanyFolder" Name="DeviceHaven">
         <Directory Id="INSTALLFOLDER" Name="Server">
           <Directory Id="WWWROOT" Name="wwwroot" />
+          <Directory Id="AGENTPACKAGE" Name="agent" />
         </Directory>
       </Directory>
     </StandardDirectory>
@@ -60,6 +61,7 @@
     <Feature Id="Main" Title="DeviceHaven Server" Level="1">
       <ComponentGroupRef Id="ServerComponents" />
       <ComponentGroupRef Id="ConsoleFiles" />
+      <ComponentGroupRef Id="AgentPackageFiles" />
     </Feature>
 
     <WixVariable Id="WixUIBannerBmp" Value="$(var.AssetsDir)\installer\banner.bmp" />
@@ -140,6 +142,11 @@
         <RegistryValue Root="HKLM" Key="SOFTWARE\DeviceHaven\Server" Name="ConsoleShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
 
+    </ComponentGroup>
+
+    <!-- The matching agent installer, handed to PCs so they update themselves. -->
+    <ComponentGroup Id="AgentPackageFiles" Directory="AGENTPACKAGE">
+      <Files Include="$(var.ServerDir)\agent\**" />
     </ComponentGroup>
 
     <ComponentGroup Id="ConsoleFiles" Directory="WWWROOT">

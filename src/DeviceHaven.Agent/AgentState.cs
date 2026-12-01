@@ -55,6 +55,15 @@ public sealed class AgentStateData
     public string? AcceptedUpdatesHash { get; set; }
     public DateTimeOffset? LastUpdateScanAt { get; set; }
 
+    /// <summary>Self-update: which version was last tried, how often, and whether an install is running now.</summary>
+    public string? AgentUpdateVersion { get; set; }
+    public int AgentUpdateAttempts { get; set; }
+    public DateTimeOffset? AgentUpdateAt { get; set; }
+    public bool AgentUpdating { get; set; }
+
+    /// <summary>The agent version that ran last; a change means it was just updated.</summary>
+    public string? LastRunVersion { get; set; }
+
     /// <summary>The server address that last worked (home or internet). Tried first next time.</summary>
     public string? ActiveServerUrl { get; set; }
 

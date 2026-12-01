@@ -47,7 +47,8 @@ public sealed record TrayStatus(
     IReadOnlyList<TrayNotification> Notifications,
     bool RestartReminders = true,
     IReadOnlyList<CatalogApp>? SelfService = null,
-    IReadOnlyList<string>? AppsInProgress = null);
+    IReadOnlyList<string>? AppsInProgress = null,
+    bool Updating = false);
 
 public sealed record TrayReply(bool Ok, string? Message, TrayStatus? Status);
 

@@ -25,6 +25,9 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
     public FakeTimeProvider Time { get; } = new(new DateTimeOffset(2026, 11, 25, 18, 0, 0, TimeSpan.Zero));
     public FakeAlertSender Alerts { get; } = new();
 
+    /// <summary>Where tests put a fake agent installer (empty means the server carries none).</summary>
+    public string AgentPackageFolder => Path.Combine(DataDirectory, "agent-package");
+
     /// <summary>Records alerts instead of sending them.</summary>
     public sealed class FakeAlertSender : IAlertSender
     {
@@ -47,6 +50,7 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
         builder.UseSetting("DeviceHaven:EnrollPerMinute", "1000");
         builder.UseSetting("DeviceHaven:LoginPerMinute", "1000");
         builder.UseSetting("DeviceHaven:AlertMonitor", "false");
+        builder.UseSetting("DeviceHaven:AgentPackageFolder", AgentPackageFolder);
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<TimeProvider>();

@@ -119,7 +119,7 @@
     $('title').textContent = titles[view][0];
     $('subtitle').textContent = titles[view][1];
     if (view === 'audit') loadAudit();
-    if (view === 'settings') fillSettings();
+    if (view === 'settings') { fillSettings(); loadAgentUpdates().catch(() => {}); }
     if (view === 'updates') loadUpdates();
     if (view === 'messages') fillTargets();
     if (view === 'people') loadPeople();
@@ -140,9 +140,19 @@
         await Promise.all([api('devices'), api('settings/agent'), api('server'), api('updates')]);
       state.groups = await api('groups');
       state.alerts = await api('alerts');
+      state.agentUpdates = await api('agent-updates');
     } catch { return; }
     $('version').textContent = `v${state.server.version}`;
     renderDevices();
+  }
+
+  /** Is a newer agent available for this PC? */
+  function outdated(d) {
+    const v = state.agentUpdates?.available?.version;
+    if (!v || !d.agentVersion) return false;
+    const a = v.split('.').map(Number), b = d.agentVersion.split('.').map(Number);
+    for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); }
+    return false;
   }
 
   function renderDevices() {
@@ -174,7 +184,7 @@
           d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null),
         el('td', {}, d.groupName ?? 'Everyone'),
         el('td', {}, d.osName),
-        el('td', {}, d.agentVersion),
+        el('td', {}, d.agentVersion, outdated(d) ? el('span', { class: 'pill', title: `Agent ${state.agentUpdates.available.version} is available` }, 'Update') : null),
         el('td', {}, ago(d.lastSeen)),
         el('td', {}, d.primaryIp ?? d.lastIp ?? '–'),
         el('td', {}, el('button', { type: 'button', class: 'btn small', onclick: () => openDevice(d.id) }, 'Details')));
@@ -884,6 +894,10 @@
     });
     parts.push(el('div', { class: 'inline-form' }, el('span', {}, 'Group'), groupSelect, groupNote));
     parts.push(el('div', { class: 'actions' },
+      outdated(d) && state.me?.role === 'admin' ? el('button', { type: 'button', class: 'btn small primary', onclick: async () => {
+        await api(`devices/${id}/update-agent`, { method: 'POST' });
+        showNotice(`${d.hostname} will update its agent to ${state.agentUpdates.available.version} at its next check-in.`);
+      } }, `Update agent to ${state.agentUpdates.available.version}`) : null,
       el('button', { type: 'button', class: 'btn small', onclick: async () => {
         await api(`devices/${id}/commands`, { method: 'POST', body: JSON.stringify({ kind: 'inventory.scan' }) });
         sendCommand(id, { kind: 'updates.scan' }, `${d.hostname} will rescan at its next check-in (within ${state.settings.checkInSeconds} seconds).`);
@@ -1020,6 +1034,23 @@
       $('copy-cmd-net').textContent = 'Copied';
       setTimeout(() => { $('copy-cmd-net').textContent = 'Copy command'; }, 2000);
     } catch { /* clipboard blocked */ }
+  });
+
+  async function loadAgentUpdates() {
+    const u = state.agentUpdates = await api('agent-updates');
+    $('au-version').textContent = u.available ? `Agent ${u.available.version}` : 'None (this server carries no agent installer)';
+    $('au-outdated').textContent = u.available ? `${u.outdated} of ${u.total}` : '–';
+    document.querySelectorAll('input[name=au-mode]').forEach((r) => { r.checked = r.value === u.mode; r.disabled = state.me?.role !== 'admin'; });
+  }
+
+  $('agent-update-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const mode = document.querySelector('input[name=au-mode]:checked')?.value;
+    if (!mode) return;
+    await api('agent-updates', { method: 'PUT', body: JSON.stringify({ mode }) });
+    $('au-saved').hidden = false;
+    setTimeout(() => { $('au-saved').hidden = true; }, 3000);
+    loadAgentUpdates();
   });
 
   $('address-form').addEventListener('submit', async (e) => {

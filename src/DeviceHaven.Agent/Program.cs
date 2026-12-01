@@ -27,7 +27,10 @@ builder.Services.AddHostedService(sp => new AgentWorker(
     sp.GetRequiredService<ILogger<AgentWorker>>(),
     installerSettings: OperatingSystem.IsWindows() ? new RegistryPendingConfigSource() : null,
     runner: sp.GetRequiredService<CommandRunner>(),
-    system: sp.GetRequiredService<ISystemActions>()));
+    system: sp.GetRequiredService<ISystemActions>(),
+    selfUpdater: new SelfUpdater(sp.GetRequiredService<AgentStore>(),
+        OperatingSystem.IsWindows() ? new MsiAgentInstaller() : null,
+        sp.GetRequiredService<ILogger<SelfUpdater>>())));
 if (OperatingSystem.IsWindows()) builder.Services.AddHostedService<TrayPipeServer>();
 
 builder.Build().Run();

@@ -141,6 +141,20 @@ internal sealed unsafe class TrayApp
     {
         var reply = AgentPipeClient.Send(new TrayRequest(TrayActions.Status));
         _status = reply?.Status;
+
+        // The agent is updating itself: get out of the way so the installer can replace this
+        // program. The new agent starts the new tray app again a few seconds later.
+        if (_status is { Updating: true })
+        {
+            if (_iconShown)
+            {
+                var data = NewIconData();
+                Shell_NotifyIcon(NIM_DELETE, &data);
+                _iconShown = false;
+            }
+            PostQuitMessage(0);
+            return;
+        }
         UpdateIcon();
         if (_status is null) return;
 

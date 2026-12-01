@@ -32,8 +32,10 @@ public sealed class AgentWorker : BackgroundService
         Func<AgentConfig, ServerClient>? clientFactory = null,
         IPendingConfigSource? installerSettings = null,
         CommandRunner? runner = null,
-        ISystemActions? system = null)
+        ISystemActions? system = null,
+        SelfUpdater? selfUpdater = null)
     {
+        _selfUpdater = selfUpdater;
         _store = store;
         _collector = collector;
         _log = log;
@@ -45,6 +47,11 @@ public sealed class AgentWorker : BackgroundService
     }
 
     public CommandRunner Runner => _runner;
+
+    private readonly SelfUpdater? _selfUpdater;
+
+    /// <summary>The self-update started by the last check-in, if any (tests wait on it).</summary>
+    public Task<bool>? LastSelfUpdate { get; private set; }
 
     /// <summary>Lets the tray (or anything else) ask for a check-in now.</summary>
     public void CheckInSoon() => Wake();
@@ -61,6 +68,16 @@ public sealed class AgentWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         LowerPriority();
+        var justUpdated = _selfUpdater?.NoteStartup() ?? false;
+        // After an update the old tray app has closed: start it again for whoever is signed in.
+        if (OperatingSystem.IsWindows())
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(justUpdated ? 5 : 60), stoppingToken).ConfigureAwait(false);
+                TrayLauncher.EnsureRunning(_log);
+            }, stoppingToken);
+        }
         var jobs = Task.Run(() => _runner.RunAsync(stoppingToken), stoppingToken);
         var live = Task.Run(() => new LiveLink(_store, Wake, _log).RunAsync(stoppingToken), stoppingToken);
         var failures = 0;
@@ -202,6 +219,18 @@ public sealed class AgentWorker : BackgroundService
         });
 
         foreach (var command in response.Commands) _runner.Enqueue(command);
+
+        // A newer agent is available from the server: update in the background.
+        if (response.AgentUpdate is { } offer && _selfUpdater is not null && AgentUpdateOffer.IsNewer(offer.Version, AgentInfo.Version))
+        {
+            var url = _store.ReadState().ActiveServerUrl ?? config.ServerUrl!;
+            var fingerprint = config.Fingerprint;
+            LastSelfUpdate = Task.Run(async () =>
+            {
+                using var updateClient = _clientFactory(new AgentConfig { ServerUrl = url, Fingerprint = fingerprint });
+                return await _selfUpdater.TryUpdateAsync(offer, updateClient, token, ct).ConfigureAwait(false);
+            }, ct);
+        }
 
         return state.Settings!.NextCheckInDelay(_random);
     }

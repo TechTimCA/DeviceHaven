@@ -487,6 +487,16 @@
         <button type="submit" class="btn primary admin-only">Save address</button>
         <span id="sa-saved" class="ok" hidden>Saved. PCs pick it up at their next check-in.</span>
       </form>
+      <form class="card pad narrow" id="agent-update-form">
+        <h2>Agent updates</h2>
+        <p class="muted">This server carries the agent installer that matches it. PCs download it from here (never from the internet), check it, and update quietly with no restart. The tray app comes back on its own.</p>
+        <div class="kv"><span>Available</span><span id="au-version">–</span></div>
+        <div class="kv"><span>PCs on an older agent</span><span id="au-outdated">–</span></div>
+        <label class="check"><input type="radio" name="au-mode" value="auto"> Update every PC automatically</label>
+        <label class="check"><input type="radio" name="au-mode" value="manual"> Only when I choose "Update agent" on a PC</label>
+        <button type="submit" class="btn primary admin-only">Save</button>
+        <span id="au-saved" class="ok" hidden>Saved</span>
+      </form>
       <form class="card pad narrow" id="settings-form">
         <h2>Agent settings</h2>
         <p class="muted">These apply to every device. Agents pick up changes at their next check-in.</p>

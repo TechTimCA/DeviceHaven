@@ -257,6 +257,7 @@ public sealed class Database
         AddColumnIfMissing(connection, "devices", "updates_at", "TEXT");
         AddColumnIfMissing(connection, "devices", "group_id", "INTEGER");
         AddColumnIfMissing(connection, "devices", "caps_scripts", "INTEGER");
+        AddColumnIfMissing(connection, "devices", "agent_update_requested", "INTEGER");
         AddColumnIfMissing(connection, "commands", "output", "TEXT");
         AddColumnIfMissing(connection, "device_updates", "categories", "TEXT");
         AddColumnIfMissing(connection, "devices", "reboot_pending", "INTEGER NOT NULL DEFAULT 0");

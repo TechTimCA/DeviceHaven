@@ -134,6 +134,7 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             state.Notifications.TakeLast(20).ToList(),
             settings.NotifyRestart,
             state.SelfService,
-            state.AppsInProgress.ToList());
+            state.AppsInProgress.ToList(),
+            state.AgentUpdating);
     }
 }

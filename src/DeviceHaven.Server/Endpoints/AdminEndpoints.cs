@@ -26,6 +26,7 @@ public sealed record ApproveRequest(IReadOnlyList<ApprovalItem> Items);
 public sealed record ServerInfo(string Version, string ServerUrl, string Fingerprint, int DeviceCount,
     string? InternetUrl = null, int AgentPort = 0, string? ConsoleNetworks = null);
 public sealed record InternetAddressRequest(string? Url);
+public sealed record AgentUpdateModeRequest(string? Mode);
 
 public sealed record NewUserRequest(string? Username, string? Password, string? Role);
 public sealed record RoleRequest(string? Role);
@@ -162,6 +163,38 @@ public static class AdminEndpoints
                 Fingerprint.Display(certs.Fingerprint),
                 store.ListDevices().Count(d => !d.Revoked),
                 addresses.InternetUrl, options.Value.AgentPort, gate.ConsoleNetworksText));
+
+        // ---------- Agent updates ----------
+
+        admin.MapGet("/agent-updates", (Store store, AgentPackage package) =>
+        {
+            var current = package.Current;
+            var devices = store.ListDevices().Where(d => !d.Revoked).ToList();
+            return new
+            {
+                mode = store.GetAgentUpdateMode(),
+                available = current,
+                outdated = current is null ? 0 : devices.Count(d => AgentUpdateOffer.IsNewer(current.Version, d.AgentVersion)),
+                total = devices.Count,
+            };
+        });
+
+        admin.MapPut("/agent-updates", (AgentUpdateModeRequest request, Store store) =>
+        {
+            if (request.Mode is not (AgentUpdateModes.Automatic or AgentUpdateModes.Manual))
+                return AgentEndpoints.Error(400, "invalid_mode", "Choose auto or manual.");
+            store.SetAgentUpdateMode(request.Mode);
+            store.Audit(Actor, "agent_updates.mode", request.Mode);
+            return Results.NoContent();
+        });
+
+        admin.MapPost("/devices/{id:guid}/update-agent", (Guid id, Store store, AgentPackage package) =>
+        {
+            if (package.Current is null) return AgentEndpoints.Error(409, "no_package", "This server doesn't carry an agent installer.");
+            if (!store.RequestAgentUpdate(id, true)) return Results.NotFound();
+            store.Audit(Actor, "agent_update.requested", id.ToString(), package.Current.Version);
+            return Results.NoContent();
+        });
 
         // The address PCs away from home use (forwarded on your router to the agent port).
         admin.MapPut("/server/internet-address", (InternetAddressRequest request, Store store) =>

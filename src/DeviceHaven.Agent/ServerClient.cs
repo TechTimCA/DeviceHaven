@@ -52,6 +52,27 @@ public sealed class ServerClient : IDisposable
     public Task<EnrollResponse> EnrollAsync(EnrollRequest request, CancellationToken ct) =>
         PostAsync("api/agent/enroll", request, ProtocolJson.Default.EnrollRequest, ProtocolJson.Default.EnrollResponse, null, ct);
 
+    /// <summary>Downloads a file from the server to <paramref name="destination"/>. Returns the bytes written.</summary>
+    public async Task<long> DownloadAsync(string path, string deviceToken, string destination, long maxBytes, CancellationToken ct)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Get, path);
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", deviceToken);
+        using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) throw new ServerRejectedException(response.StatusCode, null, "Download refused");
+        await using var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var target = File.Create(destination);
+        var buffer = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = await source.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            total += read;
+            if (total > maxBytes) throw new InvalidOperationException("The download is bigger than the server said it would be.");
+            await target.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+        }
+        return total;
+    }
+
     public Task<CheckInResponse> CheckInAsync(string deviceToken, CheckInRequest request, CancellationToken ct) =>
         PostAsync("api/agent/checkin", request, ProtocolJson.Default.CheckInRequest, ProtocolJson.Default.CheckInResponse, deviceToken, ct);
 

@@ -38,7 +38,7 @@ public static class AgentEndpoints
             return Results.Ok(result);
         }).RequireRateLimiting(EnrollRateLimit);
 
-        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses) =>
+        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses, AgentUpdateRules updates) =>
         {
             var device = store.Authenticate(BearerToken(http));
             if (device is null)
@@ -76,9 +76,19 @@ public static class AgentEndpoints
                 && !string.Equals(request.UpdatesHash, updatesHash, StringComparison.OrdinalIgnoreCase);
 
             var selfService = store.SelfServiceApps();
+            var agentUpdate = updates.OfferFor(device.Id, request.AgentVersion);
+            if (agentUpdate is null && store.AgentUpdateRequested(device.Id)) store.RequestAgentUpdate(device.Id, false);   // done (or nothing newer)
             return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id) with { ServerUrls = addresses.ForAgents() }, inventoryRequested,
-                store.TakePendingCommands(device.Id), updatesRequested, selfService));
+                store.TakePendingCommands(device.Id), updatesRequested, selfService, agentUpdate));
         }).WithMetadata(new RequestSizeLimitAttribute(MaxCheckInBytes));
+
+        // The agent installer this server carries. Enrolled PCs only; same pinned connection as check-ins.
+        agent.MapGet("/update/{version}", (string version, HttpContext http, Store store, AgentPackage package) =>
+        {
+            if (store.Authenticate(BearerToken(http)) is null) return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Device token not recognised.");
+            if (package.Current is not { } offer || offer.Version != version) return Results.NotFound();
+            return Results.File(package.FilePath, "application/x-msi", AgentPackage.FileName);
+        });
 
         // Live connection: a WebSocket the server uses to say "check in now". Same device token as check-ins.
         agent.Map("/live", async (HttpContext http, Store store, LiveHub hub) =>

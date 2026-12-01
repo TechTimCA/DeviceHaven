@@ -49,7 +49,20 @@ public sealed record CheckInResponse(
     bool InventoryRequested,
     IReadOnlyList<AgentCommand> Commands,
     bool UpdatesRequested = false,
-    IReadOnlyList<CatalogApp>? SelfService = null);
+    IReadOnlyList<CatalogApp>? SelfService = null,
+    AgentUpdateOffer? AgentUpdate = null);
+
+/// <summary>
+/// A newer agent the PC should install. The agent downloads it from
+/// api/agent/update/{Version} on the same (pinned) server and refuses it
+/// unless its SHA-256 and size match exactly.
+/// </summary>
+public sealed record AgentUpdateOffer(string Version, string Sha256, long SizeBytes)
+{
+    /// <summary>True if <paramref name="offered"/> is a higher version than <paramref name="current"/>.</summary>
+    public static bool IsNewer(string offered, string current) =>
+        System.Version.TryParse(offered, out var o) && System.Version.TryParse(current, out var c) && o > c;
+}
 
 /// <summary>An app people can install themselves from the tray menu.</summary>
 public sealed record CatalogApp(string Id, string Name);

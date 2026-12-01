@@ -10,7 +10,7 @@ permissions:
   contents: write   # needed to publish the installers on the Releases page
 
 env:
-  VERSION: 0.4.${{ github.run_number }}
+  VERSION: 0.5.${{ github.run_number }}
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 40
     env:
       # The release the upgrade test starts from: what people have installed today.
-      UPGRADE_FROM: v0.3.20
+      UPGRADE_FROM: v0.4.24
 
     steps:
       - uses: actions/checkout@v4
@@ -62,9 +62,26 @@ jobs:
           "Tray app: {0:N1} MB" -f ((Get-Item out/agent/DeviceHaven.Tray.exe).Length / 1MB)
 
       - name: Build installers (MSI)
+        shell: pwsh
         run: |
-          dotnet build installer/Server/DeviceHaven.Server.Installer.wixproj --configuration Release -p:Version=${{ env.VERSION }} -p:ServerPublishDir="${{ github.workspace }}\out\server" --output out/msi
           dotnet build installer/Agent/DeviceHaven.Agent.Installer.wixproj --configuration Release -p:Version=${{ env.VERSION }} -p:AgentPublishDir="${{ github.workspace }}\out\agent" --output out/msi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The server carries the matching agent installer, so PCs update themselves from it.
+          New-Item -ItemType Directory -Force out/server/agent | Out-Null
+          Copy-Item out/msi/DeviceHaven-Agent.msi out/server/agent/
+          Set-Content out/server/agent/version.txt $env:VERSION -NoNewline
+          dotnet build installer/Server/DeviceHaven.Server.Installer.wixproj --configuration Release -p:Version=${{ env.VERSION }} -p:ServerPublishDir="${{ github.workspace }}\out\server" --output out/msi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Build a newer agent (for the self-update test)
+        shell: pwsh
+        run: |
+          $next = "0.5.$([int]$env:GITHUB_RUN_NUMBER + 10000)"
+          "VERSION_NEXT=$next" >> $env:GITHUB_ENV
+          dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Version=$next --output out/agent-next
+          Copy-Item out/agent/DeviceHaven.Tray.exe out/agent-next/
+          dotnet build installer/Agent/DeviceHaven.Agent.Installer.wixproj --configuration Release -p:Version=$next -p:AgentPublishDir="${{ github.workspace }}\out\agent-next" --output out/msi-next
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Check the MSIs
         shell: pwsh
@@ -200,6 +217,19 @@ jobs:
           $proc = Get-Process -Name DeviceHaven.Agent
           "Agent memory: {0:N0} MB working set" -f ($proc.WorkingSet64 / 1MB)
 
+          # 3c. Self-update: give the server a newer agent; the PC must update itself with no help
+          $pkg = "$env:ProgramFiles\DeviceHaven\Server\agent"
+          if ((Get-Content "$pkg\version.txt") -ne $env:VERSION) { throw 'The server MSI does not carry the matching agent' }
+          Copy-Item "$((Resolve-Path out/msi-next).Path)\DeviceHaven-Agent.msi" "$pkg\DeviceHaven-Agent.msi" -Force
+          Set-Content "$pkg\version.txt" $env:VERSION_NEXT -NoNewline
+          Restart-Service DeviceHavenServer
+          WaitFor { Invoke-RestMethod https://localhost:8443/api/health } 90 'server after adding the newer agent' | Out-Null
+          $u = Api 'agent-updates'
+          if ($u.available.version -ne $env:VERSION_NEXT -or $u.outdated -lt 1) { throw "Server isn't offering the newer agent: $($u | ConvertTo-Json -Compress)" }
+          $selfUpdated = WaitFor { $d = @(Api 'devices') | Where-Object { $_.id -eq $id }; if ($d.agentVersion -eq $env:VERSION_NEXT) { $d } } 300 'agent updating itself'
+          if ((Get-Service DeviceHavenAgent).Status -ne 'Running') { throw 'Agent service not running after self-update' }
+          "Agent updated itself from {0} to {1}" -f $env:VERSION, $selfUpdated.agentVersion
+
           # 4. Fresh agent install on top (props given again) keeps working and keeps the code out of the log
           Install "/x `"$msi\DeviceHaven-Agent.msi`" /qn /l*v `"$logs\agent-uninstall.log`""
           $code2 = Post 'enrollment-codes' '{"validHours":1,"maxUses":1}'
@@ -246,6 +276,7 @@ jobs:
 
   linux:
     # The server as a .deb for Debian/Ubuntu (a Proxmox LXC), installed for real under systemd.
+    needs: windows   # for the agent installer the server carries
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -263,8 +294,17 @@ jobs:
           -p:Version=${{ env.VERSION }}
           --output out/server-linux
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: DeviceHaven-Installers-${{ env.VERSION }}
+          path: out/msi
+
       - name: Build the .deb
-        run: installer/Linux/build-deb.sh out/server-linux "${{ env.VERSION }}" amd64 out/deb
+        run: |
+          mkdir -p out/server-linux/agent
+          cp out/msi/DeviceHaven-Agent.msi out/server-linux/agent/
+          printf '%s' "${{ env.VERSION }}" > out/server-linux/agent/version.txt
+          installer/Linux/build-deb.sh out/server-linux "${{ env.VERSION }}" amd64 out/deb
 
       - name: Install test (install, first admin with the setup code, reinstall, remove, purge)
         run: |
@@ -283,6 +323,7 @@ jobs:
           [ "$(code https://localhost:8444/api/auth/status)" = 404 ] || { echo "Agent port shows sign-in"; exit 1; }
           [ "$(code https://localhost:8444/api/health)" = 200 ] || { echo "Agent port not answering"; exit 1; }
           [ "$(code -X POST https://localhost:8444/api/agent/checkin -H 'Authorization: Bearer x.y' -H 'Content-Type: application/json' -d '{}')" = 401 ] || exit 1
+          [ "$(cat /opt/devicehaven/server/agent/version.txt)" = "$VERSION" ] || { echo "The .deb doesn't carry the matching agent"; exit 1; }
           echo "Agent-only port OK"
 
           # Locked down

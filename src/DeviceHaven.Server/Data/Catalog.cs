@@ -195,3 +195,34 @@ public sealed partial class Store
         else Execute("INSERT INTO settings (key, value) VALUES ($k, $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value", ("$k", InternetUrlKey), ("$v", url));
     }
 }
+
+public sealed partial class Store
+{
+    private const string AgentUpdateModeKey = "agent.update_mode";
+
+    public string GetAgentUpdateMode()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT value FROM settings WHERE key = $k";
+        cmd.Parameters.AddWithValue("$k", AgentUpdateModeKey);
+        return cmd.ExecuteScalar() as string == "manual" ? "manual" : "auto";
+    }
+
+    public void SetAgentUpdateMode(string mode) =>
+        Execute("INSERT INTO settings (key, value) VALUES ($k, $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ("$k", AgentUpdateModeKey), ("$v", mode == "manual" ? "manual" : "auto"));
+
+    public bool AgentUpdateRequested(Guid deviceId)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT agent_update_requested FROM devices WHERE id = $d";
+        cmd.Parameters.AddWithValue("$d", deviceId.ToString());
+        return cmd.ExecuteScalar() is long v && v != 0;
+    }
+
+    public bool RequestAgentUpdate(Guid deviceId, bool requested) =>
+        Execute("UPDATE devices SET agent_update_requested = $r WHERE id = $d AND revoked = 0",
+            ("$d", deviceId.ToString()), ("$r", requested ? 1 : 0)) == 1;
+}
