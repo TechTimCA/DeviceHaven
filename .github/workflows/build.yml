@@ -392,7 +392,9 @@ jobs:
           "Network boot checked: Windows PE starts the installer; TFTP on port 69 serves the boot manager"
 
           # 3f. Security: group settings kept on the PC, a managed admin password, the score
-          $everyone = @(Api 'groups') | Where-Object isDefault
+          $groupsJson = (Invoke-WebRequest https://localhost:8443/api/admin/groups -Headers $script:auth).Content
+          $everyone = ($groupsJson | ConvertFrom-Json) | ForEach-Object { $_ } | Where-Object { $_.id -eq 1 } | Select-Object -First 1
+          if (-not $everyone -or -not $everyone.policy) { throw "Couldn't read the Everyone group: $groupsJson" }
           $autorunBefore = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' -ErrorAction SilentlyContinue).NoDriveTypeAutoRun
           function SetPolicy($settings, $registry) {
             $p = $everyone.policy
