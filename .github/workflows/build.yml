@@ -10,7 +10,7 @@ permissions:
   contents: write   # needed to publish the installers on the Releases page
 
 env:
-  VERSION: 0.6.${{ github.run_number }}
+  VERSION: 0.7.${{ github.run_number }}
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 40
     env:
       # The release the upgrade test starts from: what people have installed today.
-      UPGRADE_FROM: v0.5.34
+      UPGRADE_FROM: v0.6.38
 
     steps:
       - uses: actions/checkout@v4
@@ -71,11 +71,14 @@ jobs:
           Set-Content out/server/agent/version.txt $env:VERSION -NoNewline
           dotnet build installer/Server/DeviceHaven.Server.Installer.wixproj --configuration Release -p:Version=${{ env.VERSION }} -p:ServerPublishDir="${{ github.workspace }}\out\server" --output out/msi
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # A tiny MSI to send as "your own package" in the install test.
+          dotnet build tests/CiTestPackage/CiTestApp.wixproj --configuration Release -p:Version=1.0.0 --output out/citest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Build a newer agent (for the self-update test)
         shell: pwsh
         run: |
-          $next = "0.6.$([int]$env:GITHUB_RUN_NUMBER + 10000)"
+          $next = "0.7.$([int]$env:GITHUB_RUN_NUMBER + 10000)"
           "VERSION_NEXT=$next" >> $env:GITHUB_ENV
           dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime win-x64 -p:Version=$next --output out/agent-next
           Remove-Item out/agent-next/*.pdb -ErrorAction SilentlyContinue
@@ -246,8 +249,23 @@ jobs:
           if ($c.output -notmatch 'Hello from' -or $c.output -notmatch 'nt authority\\system' -or $c.output -notmatch 'ERROR: .*a test error') { throw "Unexpected script output: $($c.output)" }
           "Script ran as SYSTEM: $($c.result)"
 
+          Start-Sleep -Seconds 20   # let the agent go idle after the jobs above
+          # 3d. Your own package: upload an MSI, install it on this PC, then remove it
+          $ciMsi = (Resolve-Path out/citest/CiTestApp.msi).Path
+          $q = 'fileName=CiTestApp.msi&name=CI%20Test%20App&version=1.0.0&detectName=DeviceHaven%20CI%20Test%20App'
+          $pkg = Invoke-RestMethod -Method Post "https://localhost:8443/api/admin/packages?$q" -Headers $script:auth -ContentType 'application/octet-stream' -InFile $ciMsi
+          if ($pkg.sha256 -ne (Get-FileHash $ciMsi -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Uploaded package fingerprint does not match the file' }
+          Post "packages/$($pkg.id)/jobs" (@{ deviceIds = @($id) } | ConvertTo-Json) | Out-Null
+          $row = WaitFor { $d = (Api "packages/$($pkg.id)").devices | Where-Object { $_.status -in 'done','failed' }; $d } 300 'package install'
+          if ($row.status -ne 'done') { throw "Package install failed: $($row.message)" }
+          if (-not (Test-Path "$env:ProgramFiles\DeviceHaven CI Test App\readme.txt")) { throw 'The package said it installed, but its file is not there' }
+          "Package installed: $($row.message)"
+          Post "packages/$($pkg.id)/jobs" (@{ deviceIds = @($id); uninstall = $true } | ConvertTo-Json) | Out-Null
+          $row = WaitFor { $d = (Api "packages/$($pkg.id)").devices | Where-Object { $_.action -eq 'uninstall' -and $_.status -in 'done','failed' }; $d } 300 'package removal'
+          if ($row.status -ne 'done' -or (Test-Path "$env:ProgramFiles\DeviceHaven CI Test App\readme.txt")) { throw "Package removal failed: $($row.message)" }
+          "Package removed: $($row.message)"
+
           $proc = Get-Process -Name DeviceHaven.Agent
-          $proc.Refresh()
           "Agent memory: {0:N0} MB working set, {1:N0} MB private" -f ($proc.WorkingSet64 / 1MB), ($proc.PrivateMemorySize64 / 1MB)
           if ($proc.WorkingSet64 -gt 40MB) { throw 'The agent is using more than 40 MB of memory' }
 

@@ -100,11 +100,14 @@ public static class CommandKinds
     public const string ControlService = "system.service";
     public const string ReadEventLog = "system.events";
     public const string RemoteStart = "remote.start";
+    public const string InstallPackage = "package.install";
+    public const string UninstallPackage = "package.uninstall";
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
+        InstallPackage, UninstallPackage,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
@@ -122,6 +125,23 @@ public sealed record AppsPayload(IReadOnlyList<CatalogApp> Apps, string? Request
 public sealed record ScriptPayload(string Name, string Body, int TimeoutSeconds = 300);
 public sealed record ProcessPayload(int Pid, string? Name);
 public sealed record ServicePayload(string Name, string Action);   // start, stop, restart
+/// <summary>
+/// One of your own MSI/EXE packages. The agent downloads it from the server, checks its exact
+/// size and SHA-256, then runs it. <see cref="DetectName"/> is how it shows in Windows' Programs list.
+/// </summary>
+public sealed record PackagePayload(
+    Guid PackageId,
+    string Name,
+    string Version,
+    string FileName,
+    string Kind,
+    string Sha256,
+    long SizeBytes,
+    string? InstallArgs,
+    string? UninstallArgs,
+    string? DetectName,
+    int TimeoutMinutes = 60);
+
 public sealed record EventLogPayload(string Log = "System", int Hours = 24, int MaxEvents = 200, bool ErrorsOnly = true);
 
 /// <summary>Results of the remote tools, sent back as JSON in <see cref="CommandResult.Output"/>.</summary>
@@ -348,6 +368,7 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(RestartPayload))]
 [JsonSerializable(typeof(CommandResult))]
 [JsonSerializable(typeof(AppsPayload))]
+[JsonSerializable(typeof(PackagePayload))]
 [JsonSerializable(typeof(RemotePayload))]
 [JsonSerializable(typeof(ScriptPayload))]
 [JsonSerializable(typeof(ProcessPayload))]

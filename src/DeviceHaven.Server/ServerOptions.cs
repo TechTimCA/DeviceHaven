@@ -25,6 +25,9 @@ public sealed class ServerOptions
     /// <summary>Folder holding DeviceHaven-Agent.msi and version.txt. Defaults to "agent" next to the server.</summary>
     public string? AgentPackageFolder { get; set; }
 
+    /// <summary>Largest MSI/EXE you can upload as a package, in MB.</summary>
+    public int PackageMaxMB { get; set; } = 2048;
+
     /// <summary>
     /// Where the database, certificate and keys live. Defaults to
     /// %ProgramData%\DeviceHaven\Server on Windows.

@@ -75,6 +75,7 @@ public static class AgentEndpoints
             var updatesRequested = request.UpdatesHash is not null
                 && !string.Equals(request.UpdatesHash, updatesHash, StringComparison.OrdinalIgnoreCase);
 
+            store.QueueAssignedPackages(device.Id);
             var selfService = store.SelfServiceApps();
             var agentUpdate = updates.OfferFor(device.Id, request.AgentVersion);
             if (agentUpdate is null && store.AgentUpdateRequested(device.Id)) store.RequestAgentUpdate(device.Id, false);   // done (or nothing newer)
@@ -88,6 +89,15 @@ public static class AgentEndpoints
             if (store.Authenticate(BearerToken(http)) is null) return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Device token not recognised.");
             if (package.Current is not { } offer || offer.Version != version) return Results.NotFound();
             return Results.File(package.FilePath, "application/x-msi", AgentPackage.FileName);
+        });
+
+        // Your own packages: only PCs that were sent the package may download it.
+        agent.MapGet("/packages/{id:guid}/file", (Guid id, HttpContext http, Store store, PackageFiles files) =>
+        {
+            var device = store.Authenticate(BearerToken(http));
+            if (device is null) return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Device token not recognised.");
+            if (store.GetPackage(id) is not { } package || !store.PackageSentTo(id, device.Id) || !File.Exists(files.PathFor(id))) return Results.NotFound();
+            return Results.File(files.PathFor(id), "application/octet-stream", package.FileName, enableRangeProcessing: true);
         });
 
         // Remote screen: the PC's side of a session it was asked to join (device token + one-time session token).

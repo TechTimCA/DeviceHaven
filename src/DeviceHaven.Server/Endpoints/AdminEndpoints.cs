@@ -40,6 +40,8 @@ public sealed record DestinationUpdate(bool Enabled);
 public sealed record CatalogAddRequest(string? Id, string? Name, string? Publisher, bool SelfService);
 public sealed record CatalogUpdate(bool SelfService);
 public sealed record AppJobRequest(IReadOnlyList<string>? AppIds, IReadOnlyList<Guid>? DeviceIds, bool Uninstall = false);
+public sealed record PackageSettingsRequest(string? Name, string? Version, string? InstallArgs, string? UninstallArgs, string? DetectName, int? TimeoutMinutes, IReadOnlyList<long>? GroupIds);
+public sealed record PackageJobRequest(IReadOnlyList<Guid>? DeviceIds, bool Uninstall = false);
 public sealed record ScriptSaveRequest(string? Name, string? Description, string? Body, int TimeoutSeconds = 300);
 public sealed record ScriptRunRequest(long? ScriptId, string? Name, string? Body, int TimeoutSeconds, IReadOnlyList<Guid>? DeviceIds);
 public sealed record ToolRequest(string? Kind, int? Pid, string? Name, string? Action, string? Log, int? Hours, bool? ErrorsOnly);
@@ -331,6 +333,89 @@ public static class AdminEndpoints
             return Results.Ok(new { devices = count });
         });
 
+        // ---------- Your own packages (MSI/EXE) ----------
+
+        admin.MapGet("/packages", (Store store, PackageFiles files) => new { packages = store.ListPackages(), maxMB = files.MaxBytes / (1024 * 1024) });
+
+        admin.MapGet("/packages/{id:guid}", (Guid id, Store store) =>
+            store.GetPackage(id) is { } package ? Results.Ok(new { package, devices = store.ListDeployments(id) }) : Results.NotFound());
+
+        // The file is the request body; its name and the settings come in the query string.
+        admin.MapPost("/packages", async (HttpContext http, Store store, PackageFiles files) =>
+        {
+            var q = http.Request.Query;
+            var fileName = Path.GetFileName(q["fileName"].ToString());
+            if (PackageKinds.FromFileName(fileName) is not { } kind)
+                return AgentEndpoints.Error(400, "file_type", "Upload an .msi or .exe file.");
+            var settings = PackageSettingsFrom(q, Path.GetFileNameWithoutExtension(fileName));
+            if (CheckPackageSettings(settings, kind) is { } problem) return problem;
+
+            AllowBigBody(http, files);
+            var (saved, error) = await files.ReceiveAsync(http.Request.Body, kind, http.RequestAborted);
+            if (saved is null) return AgentEndpoints.Error(400, "bad_file", error!);
+            var id = Guid.NewGuid();
+            files.Keep(saved, id);
+            store.AddPackage(id, fileName, kind, saved.Sha256, saved.SizeBytes, settings, Actor);
+            store.Audit(Actor, "package.added", settings.Name, $"{fileName}, {settings.Version}, SHA-256 {saved.Sha256}");
+            return Results.Ok(store.GetPackage(id));
+        });
+
+        // A newer version: replaces the file. PCs in assigned groups get it at their next check-in.
+        admin.MapPost("/packages/{id:guid}/file", async (Guid id, HttpContext http, Store store, PackageFiles files) =>
+        {
+            if (store.GetPackage(id) is not { } package) return Results.NotFound();
+            var fileName = Path.GetFileName(http.Request.Query["fileName"].ToString());
+            if (PackageKinds.FromFileName(fileName) is not { } kind)
+                return AgentEndpoints.Error(400, "file_type", "Upload an .msi or .exe file.");
+            var version = Clip(http.Request.Query["version"].ToString().Trim(), 50);
+            if (string.IsNullOrEmpty(version)) return AgentEndpoints.Error(400, "version", "Give the new version number.");
+            if (version == package.Version) return AgentEndpoints.Error(400, "version", "That's the version already uploaded. Give the new version number.");
+            if (kind == PackageKinds.Exe && string.IsNullOrWhiteSpace(package.InstallArgs))
+                return AgentEndpoints.Error(400, "install_args", "Set the silent install switches for this package first.");
+
+            AllowBigBody(http, files);
+            var (saved, error) = await files.ReceiveAsync(http.Request.Body, kind, http.RequestAborted);
+            if (saved is null) return AgentEndpoints.Error(400, "bad_file", error!);
+            files.Keep(saved, id);
+            store.ReplacePackageFile(id, fileName, kind, saved.Sha256, saved.SizeBytes, version);
+            store.Audit(Actor, "package.new_version", package.Name, $"{package.Version} → {version}, SHA-256 {saved.Sha256}");
+            return Results.Ok(store.GetPackage(id));
+        });
+
+        admin.MapPut("/packages/{id:guid}", (Guid id, PackageSettingsRequest request, Store store) =>
+        {
+            if (store.GetPackage(id) is not { } package) return Results.NotFound();
+            var settings = new PackageSettings(
+                (request.Name ?? package.Name).Trim(), (request.Version ?? package.Version).Trim(),
+                Blank(request.InstallArgs), Blank(request.UninstallArgs), Blank(request.DetectName),
+                request.TimeoutMinutes ?? package.TimeoutMinutes, request.GroupIds ?? package.GroupIds);
+            if (CheckPackageSettings(settings, package.Kind) is { } problem) return problem;
+            store.UpdatePackage(id, settings);
+            store.Audit(Actor, "package.updated", settings.Name,
+                settings.GroupIds.Count > 0 ? $"assigned to group(s) {string.Join(", ", settings.GroupIds)}" : "not assigned to any group");
+            return Results.Ok(store.GetPackage(id));
+        });
+
+        admin.MapDelete("/packages/{id:guid}", (Guid id, Store store, PackageFiles files) =>
+        {
+            if (store.GetPackage(id) is not { } package) return Results.NotFound();
+            store.DeletePackage(id);
+            files.Remove(id);
+            store.Audit(Actor, "package.deleted", package.Name, package.Version);
+            return Results.NoContent();
+        });
+
+        admin.MapPost("/packages/{id:guid}/jobs", (Guid id, PackageJobRequest request, Store store) =>
+        {
+            if (store.GetPackage(id) is not { } package) return Results.NotFound();
+            if (!request.Uninstall && package.Kind == PackageKinds.Exe && string.IsNullOrWhiteSpace(package.InstallArgs))
+                return AgentEndpoints.Error(400, "install_args", "Set the silent install switches for this package first.");
+            var devices = Targets(store, request.DeviceIds);
+            var count = store.QueuePackageJob(package, !request.Uninstall, devices, Actor);
+            store.Audit(Actor, request.Uninstall ? "package.uninstall_sent" : "package.install_sent", package.Name, $"{package.Version} to {count} PC(s)");
+            return Results.Ok(new { devices = count });
+        });
+
         // ---------- Scripts ----------
 
         admin.MapGet("/scripts", (Store store) => store.ListScripts());
@@ -573,6 +658,38 @@ public static class AdminEndpoints
     {
         var active = store.ListDevices().Where(d => !d.Revoked).Select(d => d.Id).ToList();
         return chosen is { Count: > 0 } ? active.Where(chosen.Contains).ToList() : active;
+    }
+
+    private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+
+    private static PackageSettings PackageSettingsFrom(IQueryCollection q, string defaultName)
+    {
+        var groups = q["groups"].ToString().Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(g => long.TryParse(g, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0)
+            .Where(n => n > 0).ToList();
+        return new PackageSettings(
+            Blank(q["name"]) ?? defaultName, Blank(q["version"]) ?? "1.0",
+            Blank(q["installArgs"]), Blank(q["uninstallArgs"]), Blank(q["detectName"]),
+            int.TryParse(q["timeoutMinutes"], System.Globalization.CultureInfo.InvariantCulture, out var t) ? t : 60, groups);
+    }
+
+    private static IResult? CheckPackageSettings(PackageSettings s, string kind)
+    {
+        if (string.IsNullOrWhiteSpace(s.Name) || s.Name.Length > 100) return AgentEndpoints.Error(400, "name", "Give the package a name (up to 100 characters).");
+        if (string.IsNullOrWhiteSpace(s.Version) || s.Version.Length > 50) return AgentEndpoints.Error(400, "version", "Give a version (up to 50 characters).");
+        foreach (var text in new[] { s.InstallArgs, s.UninstallArgs, s.DetectName })
+            if (text is not null && (text.Length > 1000 || text.Any(char.IsControl)))
+                return AgentEndpoints.Error(400, "args", "Switches must be one line of up to 1,000 characters.");
+        if (kind == PackageKinds.Exe && s.InstallArgs is null)
+            return AgentEndpoints.Error(400, "install_args", "Give the silent install switches for this EXE (for example /S, /quiet or /verysilent). Without them it would wait for someone to click through it.");
+        if (s.TimeoutMinutes is < 5 or > 240) return AgentEndpoints.Error(400, "timeout", "The time limit must be 5–240 minutes.");
+        return null;
+    }
+
+    private static void AllowBigBody(HttpContext http, PackageFiles files)
+    {
+        if (http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+            limit.MaxRequestBodySize = files.MaxBytes + 1;
     }
 
     private static string? Clip(string? s, int max) => s is null ? null : s.Length <= max ? s : s[..max];

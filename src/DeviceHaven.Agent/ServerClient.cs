@@ -64,8 +64,13 @@ public sealed class ServerClient : IDisposable
         var buffer = new byte[81920];
         long total = 0;
         int read;
-        while ((read = await source.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        using var stalled = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        while (true)
         {
+            stalled.CancelAfter(TimeSpan.FromMinutes(2));   // a download that stops moving for 2 minutes is given up
+            try { read = await source.ReadAsync(buffer, stalled.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new IOException("The download stopped moving for 2 minutes."); }
+            if (read == 0) break;
             total += read;
             if (total > maxBytes) throw new InvalidOperationException("The download is bigger than the server said it would be.");
             await target.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);

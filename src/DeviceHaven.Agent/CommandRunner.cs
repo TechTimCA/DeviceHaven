@@ -10,7 +10,7 @@ namespace DeviceHaven.Agent;
 /// so a long Windows Update install never holds up check-ins. Results are
 /// saved until the server confirms it has them.
 /// </summary>
-public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null)
+public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null, PackageInstaller? packages = null)
 {
     private readonly Channel<AgentCommand> _queue = Channel.CreateUnbounded<AgentCommand>();
     private readonly HashSet<Guid> _seen = [];
@@ -18,6 +18,11 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
 
     /// <summary>Raised when there's something new to send to the server.</summary>
     public event Action? WorkFinished;
+
+    private int _running;
+
+    /// <summary>No command is running or waiting.</summary>
+    public bool Idle => Volatile.Read(ref _running) == 0 && _queue.Reader.Count == 0;
 
     public void Enqueue(AgentCommand command)
     {
@@ -82,6 +87,7 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
     private async Task ExecuteAsync(AgentCommand command, CancellationToken ct)
     {
         CommandResult result;
+        Interlocked.Increment(ref _running);
         try
         {
             result = await RunCommandAsync(command, ct).ConfigureAwait(false);
@@ -94,6 +100,10 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
         {
             log.LogError(ex, "Command {Kind} failed", command.Kind);
             result = new CommandResult(command.Id, false, ex.Message, DateTimeOffset.UtcNow);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _running);
         }
 
         store.Update(s => s.PendingResults.Add(result));
@@ -247,6 +257,47 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 if (p.Action is not ("start" or "stop" or "restart")) return new CommandResult(command.Id, false, "Unknown service action.", now);
                 var message = await tools!.ControlServiceAsync(p.Name, p.Action, ct).ConfigureAwait(false);
                 return new CommandResult(command.Id, message.Contains(" is now ", StringComparison.Ordinal), message, DateTimeOffset.UtcNow);
+            }
+
+            case CommandKinds.InstallPackage:
+            case CommandKinds.UninstallPackage:
+            {
+                if (packages is null) return new CommandResult(command.Id, false, "Packages aren't available on this operating system.", now);
+                var install = command.Kind == CommandKinds.InstallPackage;
+                var payload = Parse(command, ProtocolJson.Default.PackagePayload);
+                var name = Clip(payload.Name, 80);
+                store.Update(s =>
+                {
+                    s.AppsInProgress.Add(name);
+                    s.Notify(NotificationKinds.UpdatesInstalling, install ? "Installing an app" : "Removing an app",
+                        install ? $"{name} is being installed. You'll be told when it's ready." : $"{name} is being removed.");
+                });
+                PackageInstaller.Outcome outcome;
+                try
+                {
+                    outcome = install
+                        ? await packages.InstallAsync(payload, ct).ConfigureAwait(false)
+                        : await packages.UninstallAsync(payload, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    store.Update(s => s.AppsInProgress.Remove(name));
+                }
+                if (outcome.Success)
+                {
+                    store.Update(s =>
+                    {
+                        s.ForceInventory = true;
+                        if (outcome.Message.StartsWith("Installed", StringComparison.Ordinal) || outcome.Message.StartsWith("Removed", StringComparison.Ordinal))
+                            s.Notify(NotificationKinds.UpdatesInstalled, install ? "App installed" : "App removed", install ? $"{name} is ready to use." : $"{name} was removed.");
+                    });
+                }
+                if (outcome.RestartNeeded)
+                {
+                    var hours = (store.ReadState().Settings ?? AgentSettings.Default).Normalize().RestartDeadlineHours;
+                    RequestRestart(TimeSpan.FromHours(hours), $"{name} was {(install ? "installed" : "removed")} and needs a restart to finish.");
+                }
+                return new CommandResult(command.Id, outcome.Success, outcome.Message, DateTimeOffset.UtcNow);
             }
 
             case CommandKinds.RemoteStart:

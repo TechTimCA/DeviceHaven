@@ -262,6 +262,42 @@ public sealed class Database
         AddColumnIfMissing(connection, "device_updates", "categories", "TEXT");
         AddColumnIfMissing(connection, "devices", "reboot_pending", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(connection, "devices", "updates_error", "TEXT");
+
+        // Version 0.7: your own MSI/EXE packages.
+        using var packages = connection.CreateCommand();
+        packages.CommandText = """
+            CREATE TABLE IF NOT EXISTS software_packages (
+                id              TEXT PRIMARY KEY,
+                name            TEXT NOT NULL,
+                version         TEXT NOT NULL,
+                file_name       TEXT NOT NULL,
+                kind            TEXT NOT NULL,
+                sha256          TEXT NOT NULL,
+                size            INTEGER NOT NULL,
+                install_args    TEXT,
+                uninstall_args  TEXT,
+                detect_name     TEXT,
+                timeout_minutes INTEGER NOT NULL DEFAULT 60,
+                added_at        TEXT NOT NULL,
+                added_by        TEXT NOT NULL,
+                updated_at      TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS package_assignments (
+                package_id TEXT NOT NULL,
+                group_id   INTEGER NOT NULL,
+                PRIMARY KEY (package_id, group_id)
+            );
+            CREATE TABLE IF NOT EXISTS package_deployments (
+                package_id TEXT NOT NULL,
+                device_id  TEXT NOT NULL,
+                action     TEXT NOT NULL,
+                version    TEXT NOT NULL,
+                command_id TEXT NOT NULL,
+                at         TEXT NOT NULL,
+                PRIMARY KEY (package_id, device_id)
+            );
+            """;
+        packages.ExecuteNonQuery();
     }
 
     private static void AddColumnIfMissing(Microsoft.Data.Sqlite.SqliteConnection connection, string table, string column, string type)

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="DeviceHaven CI Test App" Manufacturer="DeviceHaven" Version="$(var.ProductVersion)"
+           UpgradeCode="5B0D2C77-3E1A-4F6B-9C28-7A41E6D3B0F5" Scope="perMachine" Compressed="yes" InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="DeviceHaven CI Test App">
+        <Component Id="Readme">
+          <File Id="ReadmeFile" Source="readme.txt" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Main">
+      <ComponentRef Id="Readme" />
+    </Feature>
+  </Package>
+</Wix>

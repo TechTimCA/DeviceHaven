@@ -111,6 +111,7 @@ public sealed class AgentWorker : BackgroundService
                 // Sleep until the next check-in, or until a job finishes (whichever is first),
                 // but never more often than every 5 seconds.
                 await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken).ConfigureAwait(false);
+                if (_runner.Idle) MemoryTrim.WhenIdle();
                 await _wake.WaitAsync(wait - TimeSpan.FromSeconds(5) > TimeSpan.Zero ? wait - TimeSpan.FromSeconds(5) : TimeSpan.Zero, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { break; }
