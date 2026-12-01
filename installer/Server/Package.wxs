@@ -17,6 +17,7 @@
   <Package Name="DeviceHaven Server"
            Manufacturer="DeviceHaven"
            Version="$(var.ProductVersion)"
+           ProductCode="$(var.ProductCode)"
            UpgradeCode="2F7D9B14-8A3C-4E62-B5D1-0C9E6A4F7B23"
            Scope="perMachine"
            Compressed="yes"

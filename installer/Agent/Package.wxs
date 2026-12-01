@@ -20,6 +20,7 @@
   <Package Name="DeviceHaven Agent"
            Manufacturer="DeviceHaven"
            Version="$(var.ProductVersion)"
+           ProductCode="$(var.ProductCode)"
            UpgradeCode="8E3C1F52-6B2E-4C7A-9D41-3A5F0B7C2E91"
            Scope="perMachine"
            Compressed="yes"
