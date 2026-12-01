@@ -27,6 +27,8 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Live connection**: jobs reach a PC within seconds instead of at its next check-in.
 - **Alerts** to Discord, Microsoft Teams, email, or any webhook (Home Assistant, ntfy, n8n): low disk, failing drives, virus protection off, worn batteries, failed updates, overdue restarts and offline PCs.
 - **Reports**: patch status, health, hardware and installed software, with CSV export and print to PDF.
+- **Works over the internet**: an agents-only port to forward on your router (the console stays private), and agents that switch between home and internet addresses on their own.
+- **Server on Windows or Linux**: an MSI for Windows, or a `.deb` for Debian/Ubuntu and Proxmox LXC containers.
 - **Audit log** that can only be added to, never edited or deleted.
 
 ## Install
@@ -46,6 +48,14 @@ msiexec /i DeviceHaven-Server.msi /qn
 |---|---|---|
 | `PORT` | `8443` | HTTPS port for the console and agents. Opened in Windows Firewall for domain and private networks only. |
 | `PUBLICURL` | `https://<this PC's name>:8443` | The address agents use, if they reach the server by another name. |
+
+**Linux server (Debian/Ubuntu, or a Proxmox LXC):** install `devicehaven-server_<version>_amd64.deb`
+from the Releases page with `apt install ./devicehaven-server_<version>_amd64.deb`. Then open
+`https://<server>:8443` from a PC on your network and enter the one-time code from
+`devicehaven-server setup-code`.
+
+**PCs at other homes:** forward one port and set an internet address, and every PC reports in
+from anywhere. See [Running DeviceHaven over the internet](docs/INTERNET.md).
 
 ### 2. Agents
 
