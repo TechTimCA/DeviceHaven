@@ -784,3 +784,7 @@ a.name { white-space: nowrap; }
 .step-body p { margin: 0; }
 .step-row > .btn { margin-top: 4px; }
 td.nowrap { white-space: nowrap; }
+.managed-switch { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--surface); }
+.managed-switch .warn-text { margin: 4px 0 0; }
+.policy-item.overruled { opacity: .55; }
+.policy-item.overruled .policy-title::after { content: " (overruled: only DeviceHaven installs updates)"; font-weight: 400; color: var(--muted); }

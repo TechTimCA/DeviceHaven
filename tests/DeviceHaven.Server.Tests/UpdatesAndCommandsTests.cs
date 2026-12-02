@@ -326,6 +326,44 @@ public sealed class UpdatesAndCommandsTests : IDisposable
     }
 
     [Fact]
+    public async Task Only_DeviceHaven_installs_windows_updates_when_the_group_says_so()
+    {
+        const string definitions = "77777777-2222-3333-4444-555555555555";
+        var (worker, _, updates, _, deviceId) = await EnrolledAgentAsync();
+        updates.Windows.Add(new(definitions, "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602", "KB2267602", null, ["Definition Updates"], 100_000_000, true));
+        var locked = await CreateGroupAsync("Locked down", new { settings = new[] { "wu-auto-mode=4" } });
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PutAsJsonAsync($"/api/admin/groups/{locked}",
+            new { policy = new { windowsManaged = true, settings = new[] { "wu-auto-mode=4" } } })).StatusCode);
+        Assert.Contains("only through DeviceHaven", await _admin.GetStringAsync("/api/admin/audit"), StringComparison.Ordinal);
+        await MoveAsync(deviceId, locked);
+
+        await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
+        await worker.RunOnceAsync(CancellationToken.None);
+        var state = await UpdatesFor(deviceId);
+        Assert.True(state.WindowsManaged);
+        Assert.Equal("approved", state.Updates.Single(u => u.Key == definitions).ApprovalStatus);   // virus definitions don't wait
+        Assert.Null(state.Updates.Single(u => u.Key == CumulativeUpdate).ApprovalStatus);          // everything else waits for you
+
+        await CycleAsync(worker);
+        Assert.Equal([definitions], updates.InstalledWindows);
+
+        // What the PCs are told: Windows doesn't install on its own and Settings can't either, whatever else the group says.
+        var store = _factory.Services.GetRequiredService<Store>();
+        IReadOnlyList<RegistryValue> Values() => Server.Imaging.PolicyCatalog.Resolve(store.ListGroups().First(g => g.Id == locked).Policy).Values;
+        Assert.Equal("1", Values().Single(v => v.Name == "NoAutoUpdate").Value);
+        Assert.Equal("1", Values().Single(v => v.Name == "SetDisableUXWUAccess").Value);
+        Assert.Equal("0", Values().Single(v => v.Name == "AllowOptionalContent").Value);
+        Assert.Equal("1", Values().Single(v => v.Name == "SetAllowOptionalContent").Value);
+
+        // Switched off: back to the group's own Windows Update settings.
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PutAsJsonAsync($"/api/admin/groups/{locked}",
+            new { policy = new { windowsManaged = false, settings = new[] { "wu-auto-mode=4" } } })).StatusCode);
+        Assert.Equal("0", Values().Single(v => v.Name == "NoAutoUpdate").Value);
+        Assert.DoesNotContain(Values(), v => v.Name == "SetDisableUXWUAccess");
+        Assert.False((await UpdatesFor(deviceId)).WindowsManaged);
+    }
+
+    [Fact]
     public async Task Ring_delays_hold_updates_until_they_have_been_out_long_enough()
     {
         var (worker, _, updates, _, deviceId) = await EnrolledAgentAsync();

@@ -167,6 +167,35 @@ public sealed class GroupItemsTests : IDisposable
     }
 
     [Fact]
+    public void On_windows_locking_windows_update_still_lets_the_agent_search()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+#pragma warning disable CA1416 // Windows only, checked above
+        var dir = Path.Combine(Path.GetTempPath(), "dh-wu-" + Guid.NewGuid().ToString("N"));
+        const string wu = @"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
+        try
+        {
+            var engine = new DeviceHaven.Agent.PolicyEngine(new DeviceHaven.Agent.AgentStore(dir), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+            var report = engine.Apply(new PolicyPayload("locked", [.. PolicyCatalog.ManagedWindowsUpdate]));
+            Assert.True(report.Failed == 0, string.Join("\n", report.Errors ?? []));
+            using (var au = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(wu + @"\AU"))
+                Assert.Equal(1, au?.GetValue("NoAutoUpdate"));
+            using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(wu))
+                Assert.Equal(1, key?.GetValue("SetDisableUXWUAccess"));
+
+            // Windows no longer updates itself, but DeviceHaven's own search (the Windows Update API) still works.
+            var found = new DeviceHaven.Agent.Updates.WindowsUpdateClient(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance).Search();
+            Assert.NotNull(found);
+
+            engine.Apply(new PolicyPayload("open", []));
+            using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(wu))
+                Assert.Null(key?.GetValue("SetDisableUXWUAccess"));
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+#pragma warning restore CA1416
+    }
+
+    [Fact]
     public void Fingerprint_only_changes_when_printers_wifi_or_certificates_are_added()
     {
         var plain = new UpdatePolicy(Settings: ["lock-idle=10"]);

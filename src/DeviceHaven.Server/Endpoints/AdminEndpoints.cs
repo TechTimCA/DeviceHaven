@@ -666,7 +666,7 @@ public static class AdminEndpoints
             policy = policy.Normalize();
             if (!store.UpdateGroup(id, name, policy)) return AgentEndpoints.Error(409, "exists", "There's already a group with that name.");
             store.Audit(Actor, "group.policy_changed", name,
-                $"Windows {policy.WindowsAuto} after {policy.WindowsDelayDays}d{(policy.SkipDrivers ? ", no drivers" : "")}; apps {policy.AppsAuto} after {policy.AppDelayDays}d; window {policy.Window?.Describe() ?? "any time"}; " +
+                $"Windows {(policy.WindowsManaged ? "only through DeviceHaven, " : "")}{policy.WindowsAuto} after {policy.WindowsDelayDays}d{(policy.SkipDrivers ? ", no drivers" : "")}; apps {policy.AppsAuto} after {policy.AppDelayDays}d; window {policy.Window?.Describe() ?? "any time"}; " +
                 $"settings {policy.Settings?.Count ?? 0} + {policy.Registry?.Count ?? 0} registry; blocked programs {string.Join(", ", policy.BlockedApps ?? [])}; printers {policy.Printers?.Count ?? 0}; Wi-Fi {string.Join(", ", (policy.Wifi ?? []).Select(w => w.Ssid))}; " +
                 $"certificates {string.Join(", ", (policy.Certificates ?? []).Select(c => $"{c.Subject} ({c.Store}, {c.Thumbprint[..8]})"))}; admin passwords {(policy.AdminPassword is { } a ? $"on ({a.Account}, {a.RotateDays}d)" : "off")}; remote at sign-in {(policy.RemoteAtSignIn ? "on" : "off")}");
             return Results.NoContent();

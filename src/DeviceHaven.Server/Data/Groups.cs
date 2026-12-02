@@ -36,7 +36,8 @@ public sealed record UpdatePolicy(
     IReadOnlyList<PrinterSetting>? Printers = null,
     IReadOnlyList<WifiNetwork>? Wifi = null,
     IReadOnlyList<CertificateSetting>? Certificates = null,
-    IReadOnlyList<string>? BlockedApps = null)
+    IReadOnlyList<string>? BlockedApps = null,
+    bool WindowsManaged = false)
 {
     public static UpdatePolicy Default { get; } = new();
 
@@ -195,7 +196,7 @@ public sealed partial class Store
     public int AutoApprove(Guid deviceId)
     {
         var (_, groupName, policy) = GetDeviceGroup(deviceId);
-        if (policy.WindowsAuto == AutoModes.Off && policy.AppsAuto == AutoModes.Off) return 0;
+        if (policy.WindowsAuto == AutoModes.Off && policy.AppsAuto == AutoModes.Off && !policy.WindowsManaged) return 0;
 
         var now = Time.GetUtcNow();
         var items = new List<ApprovalItem>();
@@ -246,6 +247,9 @@ public sealed partial class Store
 
     private static bool Allows(UpdatePolicy policy, string? severity, string[] categories, TimeSpan age)
     {
+        // When only DeviceHaven installs updates, Windows no longer fetches virus definitions on its own schedule
+        // through Windows Update, so they're approved as they arrive (Defender also updates them itself).
+        if (policy.WindowsManaged && categories.Any(c => c.Contains("Definition", StringComparison.OrdinalIgnoreCase))) return true;
         if (policy.WindowsAuto == AutoModes.Off) return false;
         if (policy.SkipDrivers && IsDriver(categories)) return false;
         if (policy.WindowsAuto == AutoModes.Security && !IsSecurity(severity, categories)) return false;

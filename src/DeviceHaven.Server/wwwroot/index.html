@@ -425,6 +425,11 @@
           <label>Name <input id="gf-name" required maxlength="64"></label>
           <fieldset class="toggles">
             <legend>Windows updates</legend>
+            <div class="managed-switch">
+              <label class="check"><input type="checkbox" id="gf-managed"> <strong>Only DeviceHaven installs Windows updates</strong></label>
+              <small>Windows stops downloading and installing updates on its own, and the update buttons in Settings are turned off for everyone on these PCs. Updates go in only once you approve them (on the Updates page, or with the rule below), in the maintenance window if there is one. Virus definitions keep updating. Microsoft supports this on Windows Pro, Enterprise and Education; Windows Home usually follows it too, but without a guarantee.</small>
+              <p id="gf-managed-home" class="warn-text" hidden></p>
+            </div>
             <label>Approve automatically
               <select id="gf-win">
                 <option value="off">No, I'll approve them</option>

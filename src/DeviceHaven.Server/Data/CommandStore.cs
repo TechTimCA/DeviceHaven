@@ -34,7 +34,8 @@ public sealed record DeviceUpdateState(
     DateTimeOffset? ScannedAt,
     bool RebootPending,
     string? Error,
-    IReadOnlyList<DeviceUpdateRow> Updates);
+    IReadOnlyList<DeviceUpdateRow> Updates,
+    bool WindowsManaged = false);
 
 /// <summary>One update across every PC that needs it, for the Updates page.</summary>
 public sealed record UpdateGroup(
@@ -339,7 +340,7 @@ public sealed partial class Store
                 rows.IsDBNull(7) ? null : rows.GetInt64(7), rows.GetInt64(8) != 0,
                 rows.IsDBNull(9) ? null : rows.GetString(9), rows.IsDBNull(10) ? null : rows.GetString(10)));
         }
-        return new DeviceUpdateState(scanned, reboot, error, list);
+        return new DeviceUpdateState(scanned, reboot, error, list, GetDeviceGroup(deviceId).Policy.WindowsManaged);
     }
 
     /// <summary>Every waiting update, grouped across the PCs that need it.</summary>

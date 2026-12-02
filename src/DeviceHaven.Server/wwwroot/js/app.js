@@ -729,9 +729,10 @@
   const hourName = (h) => (h % 24 === 0 ? 'Midnight' : h === 12 ? 'Noon' : h < 12 ? `${h} am` : `${h - 12} pm`);
 
   function windowsText(p) {
-    if (p.windowsAuto === 'off') return 'You approve';
+    const only = p.windowsManaged ? 'Only through DeviceHaven: ' : '';
+    if (p.windowsAuto === 'off') return `${only}${only ? 'you' : 'You'} approve`;
     const what = p.windowsAuto === 'security' ? 'Security' : 'All';
-    return `${what}, after ${p.windowsDelayDays} day${p.windowsDelayDays === 1 ? '' : 's'}${p.skipDrivers ? ', no drivers' : ''}`;
+    return `${only}${only ? what.toLowerCase() : what}, after ${p.windowsDelayDays} day${p.windowsDelayDays === 1 ? '' : 's'}${p.skipDrivers ? ', no drivers' : ''}`;
   }
   function appsText(p) {
     if (p.appsAuto === 'off') return 'You approve';
@@ -794,8 +795,27 @@
     $('gf-drivers').disabled = readOnly || $('gf-win').value === 'off';
     $('gf-app-days').disabled = readOnly || $('gf-apps').value === 'off';
     $('gf-laps-wrap').hidden = !$('gf-laps').checked;
+    syncManagedUpdates();
   }
-  for (const id of ['gf-window-on', 'gf-apps', 'gf-win', 'gf-laps']) $(id).addEventListener('change', syncGroupForm);
+  for (const id of ['gf-window-on', 'gf-apps', 'gf-win', 'gf-laps', 'gf-managed']) $(id).addEventListener('change', syncGroupForm);
+
+  // "Only DeviceHaven installs Windows updates": the Windows Update settings that would hand control back are
+  // overruled, and PCs on Windows Home (which ignores update policies) are named.
+  const handsBackToWindows = ['wu-auto-mode', 'wu-install-time'];
+  function syncManagedUpdates() {
+    const on = $('gf-managed').checked;
+    for (const id of handsBackToWindows) {
+      const item = $('gf-settings').querySelector(`input[type=checkbox][value="${id}"]`)?.closest('.policy-item');
+      if (!item) continue;
+      item.classList.toggle('overruled', on);
+      item.title = on ? 'Overruled: only DeviceHaven installs Windows updates for this group.' : '';
+    }
+    const home = on && editing ? state.devices.filter((d) => d.groupId === editing.id && !d.revoked && /\bHome\b/i.test(d.osName ?? '')) : [];
+    $('gf-managed-home').hidden = home.length === 0;
+    $('gf-managed-home').textContent = home.length
+      ? `${home.length === 1 ? `${home[0].hostname} runs` : `${home.length} PCs here run`} Windows Home${home.length > 1 ? ` (${home.slice(0, 5).map((d) => d.hostname).join(', ')}${home.length > 5 ? '…' : ''})` : ''}. Microsoft doesn't officially support these settings on Home. They usually work, but check that Settings has no "Check for updates" button there.`
+      : '';
+  }
   $('gf-settings-search').addEventListener('input', filterPolicySettings);
   $('gf-settings-on').addEventListener('change', filterPolicySettings);
 
@@ -989,6 +1009,7 @@
     $('gf-title').textContent = g.name;
     $('gf-name').value = g.name;
     $('gf-name').disabled = g.isDefault;
+    $('gf-managed').checked = !!p.windowsManaged;
     $('gf-win').value = p.windowsAuto;
     $('gf-win-days').value = p.windowsDelayDays;
     $('gf-drivers').checked = p.skipDrivers;
@@ -1004,8 +1025,7 @@
     $('gf-laps-length').value = laps.length;
     $('gf-laps-days').value = laps.rotateDays;
     $('gf-laps-after').value = laps.afterRevealHours;
-    fillPolicySettings(p.settings ?? []);
-    syncUsbSelect();
+    fillPolicySettings(p.settings ?? []).then(() => { syncManagedUpdates(); syncUsbSelect(); });
     $('gf-registry').value = (p.registry ?? []).map((v) => `${v.hive}\\${v.path} | ${v.name} | ${v.type} | ${v.value}`).join('\n');
     const w = p.window ?? { days: [1, 2, 3, 4, 5], startHour: 22, endHour: 5 };
     $('gf-days').querySelectorAll('input').forEach((b) => { b.checked = w.days.includes(Number(b.value)); });
@@ -1029,6 +1049,7 @@
     const days = [...$('gf-days').querySelectorAll('input:checked')].map((b) => Number(b.value));
     if ($('gf-window-on').checked && days.length === 0) { showNotice('Pick at least one day for the maintenance window.'); return; }
     const policy = {
+      windowsManaged: $('gf-managed').checked,
       windowsAuto: $('gf-win').value,
       windowsDelayDays: Number($('gf-win-days').value),
       skipDrivers: $('gf-drivers').checked,
@@ -3728,7 +3749,11 @@
         await approve(waiting.map((u) => ({ kind: u.kind, key: u.key, deviceIds: [d.id] })));
         openDevice(d.id);
       } }, `Approve all ${waiting.length}`) : null);
+    const home = /\bHome\b/i.test(d.osName ?? '');
     return el('div', { class: 'card' }, head,
+      upd.windowsManaged ? el('div', { class: 'card-foot' }, el('div', { class: `callout ${home ? 'warn' : 'info'}` }, icon(home ? 'circle-alert' : 'lock', 'sm'),
+        home ? `Only DeviceHaven installs Windows updates on this PC. It runs Windows Home, where Microsoft doesn't officially support that, so check that Settings has no "Check for updates" button here.`
+          : 'Only DeviceHaven installs Windows updates on this PC. Windows won\'t install them on its own and the update buttons in Settings are off; approve updates here or on the Updates page.')) : null,
       upd.rebootPending ? el('div', { class: 'card-foot' }, el('div', { class: 'callout warn' }, icon('rotate-ccw', 'sm'), 'Windows says this PC needs a restart to finish installing updates.')) : null,
       upd.error ? el('div', { class: 'card-foot' }, el('div', { class: 'callout warn' }, icon('circle-alert', 'sm'), upd.error)) : null,
       upd.updates.length ? simpleTable(['Update', 'Type', 'Details', 'Status', ''], upd.updates.map((u) => el('tr', {},

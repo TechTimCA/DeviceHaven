@@ -413,6 +413,24 @@ public static partial class PolicyCatalog
 
     private static readonly Dictionary<string, PolicySetting> ById = Items.ToDictionary(t => t.Id, StringComparer.Ordinal);
 
+    /// <summary>
+    /// "Only DeviceHaven installs Windows updates": Windows stops downloading and installing updates on its own,
+    /// the Settings page loses its update buttons for everyone, and early or preview updates are off. The agent
+    /// still searches and installs through the Windows Update API, so approved updates go in as before.
+    /// Microsoft supports these on Pro, Enterprise and Education; Home usually follows them, unofficially.
+    /// </summary>
+    public static readonly IReadOnlyList<RegistryValue> ManagedWindowsUpdate =
+    [
+        M(Wu + @"\AU", "NoAutoUpdate", 1),
+        M(Wu, "SetDisableUXWUAccess", 1),
+        M(Wu, "AllowOptionalContent", 0),
+        M(Wu, "SetAllowOptionalContent", 1),   // the "optional updates" policy is set: to none
+        M(@"Policies\Microsoft\Windows\PreviewBuilds", "AllowBuildPreview", 0),
+    ];
+
+    /// <summary>Settings that would hand updates back to Windows; the managed switch wins over them.</summary>
+    public static readonly IReadOnlyList<string> ConflictsWithManaged = ["wu-auto-mode", "wu-install-time"];
+
     /// <summary>A value under a Policies key: Windows treats it as policy and greys the setting out.</summary>
     public static bool IsPolicyPath(RegistryValue v) =>
         v.Path.StartsWith(@"Policies\", StringComparison.OrdinalIgnoreCase)
@@ -477,6 +495,7 @@ public static partial class PolicyCatalog
         }
         values.AddRange((policy.Registry ?? []).Where(ImageRules.IsValid));
         values.AddRange((policy.BlockedApps ?? []).Select(AppBlocking.Value));
+        if (policy.WindowsManaged) values.AddRange(ManagedWindowsUpdate);   // last, so they win over any Windows Update setting above
         values = values.Where(ImageRules.IsValid)
             .GroupBy(v => (v.Hive, v.Path.ToUpperInvariant(), v.Name.ToUpperInvariant())).Select(g => g.Last()).ToList();
         var text = string.Join('\n', values.Select(v => $"{v.Hive}|{v.Path}|{v.Name}|{v.Type}|{v.Value}"));
