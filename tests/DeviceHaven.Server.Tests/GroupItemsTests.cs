@@ -196,6 +196,36 @@ public sealed class GroupItemsTests : IDisposable
     }
 
     [Fact]
+    public async Task Browser_settings_become_chrome_and_edge_policies()
+    {
+        const string ublock = "cjpalhdlnbpafiamejdnhcphjbkeiagm", edgeOnly = "odfafepnkmbhccpbejgmiehpchacaeak", allowed = "nngceckbapebfimnlniiiahkandclblb";
+        var browser = new
+        {
+            chromeExtensions = new[] { ublock.ToUpperInvariant() }, edgeExtensions = new[] { edgeOnly }, onlyListedExtensions = true,
+            allowedExtensions = new[] { allowed }, blockedSites = new[] { "facebook.com", "https://example.com/games" }, allowedSites = new[] { "work.facebook.com" },
+            noPasswordManager = true,
+        };
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PutAsJsonAsync("/api/admin/groups/1", new { name = "Everyone", policy = new { browser } })).StatusCode);
+        var store = (Store)_factory.Services.GetService(typeof(Store))!;
+        var values = PolicyCatalog.Resolve(store.ListGroups().First(g => g.Id == 1).Policy).Values;
+        string? Get(string path, string name) => values.SingleOrDefault(v => v.Path == path && v.Name == name)?.Value;
+
+        Assert.Equal($"{ublock};https://clients2.google.com/service/update2/crx", Get(@"Policies\Google\Chrome\ExtensionInstallForcelist", "1"));
+        Assert.Equal($"{ublock};https://clients2.google.com/service/update2/crx", Get(@"Policies\Microsoft\Edge\ExtensionInstallForcelist", "1"));
+        Assert.Equal($"{edgeOnly};https://edge.microsoft.com/extensionwebstorebase/v1/crx", Get(@"Policies\Microsoft\Edge\ExtensionInstallForcelist", "2"));
+        Assert.Null(Get(@"Policies\Google\Chrome\ExtensionInstallForcelist", "2"));   // Edge Add-ons don't go in Chrome
+        Assert.Equal("*", Get(@"Policies\Google\Chrome\ExtensionInstallBlocklist", "1"));
+        Assert.Equal(allowed, Get(@"Policies\Microsoft\Edge\ExtensionInstallAllowlist", "1"));
+        Assert.Equal("https://example.com/games", Get(@"Policies\Google\Chrome\URLBlocklist", "2"));
+        Assert.Equal("work.facebook.com", Get(@"Policies\Microsoft\Edge\URLAllowlist", "1"));
+        Assert.Equal("0", Get(@"Policies\Google\Chrome", "PasswordManagerEnabled"));
+
+        var bad = await _admin.PutAsJsonAsync("/api/admin/groups/1", new { name = "Everyone", policy = new { browser = new { chromeExtensions = new[] { "ublock origin" } } } });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Contains("32 letters", await bad.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Fingerprint_only_changes_when_printers_wifi_or_certificates_are_added()
     {
         var plain = new UpdatePolicy(Settings: ["lock-idle=10"]);

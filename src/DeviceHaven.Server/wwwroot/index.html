@@ -507,6 +507,26 @@
             </div>
           </fieldset>
           <fieldset class="toggles">
+            <legend>Chrome and Edge</legend>
+            <small>Set as the browsers' own policies: people can't change them, and chrome://policy or edge://policy shows them. An extension's ID is the 32 letters at the end of its store address.</small>
+            <div class="grid2 tight">
+              <label>Install from the Chrome Web Store <small>One ID per line. Installed in Chrome and Edge, and can't be removed.</small>
+                <textarea id="gfx-chrome" rows="3" spellcheck="false" placeholder="cjpalhdlnbpafiamejdnhcphjbkeiagm"></textarea></label>
+              <label>Install from Edge Add-ons <small>One ID per line. Installed in Edge.</small>
+                <textarea id="gfx-edge" rows="3" spellcheck="false"></textarea></label>
+            </div>
+            <label class="check"><input type="checkbox" id="gfx-only"> Block every other extension</label>
+            <label id="gfx-allowed-wrap">Extensions people may still add themselves <small>One ID per line.</small>
+              <textarea id="gfx-allowed" rows="2" spellcheck="false"></textarea></label>
+            <div class="grid2 tight">
+              <label>Blocked sites <small>One per line, like example.com or https://example.com/games. A site blocks all of its pages and subdomains.</small>
+                <textarea id="gfx-blocked" rows="3" spellcheck="false" placeholder="example.com"></textarea></label>
+              <label>Always allowed <small>Exceptions to the blocked sites.</small>
+                <textarea id="gfx-allowed-sites" rows="3" spellcheck="false"></textarea></label>
+            </div>
+            <label class="check"><input type="checkbox" id="gfx-no-passwords"> Turn off the browsers' built-in password manager <small class="inline-hint">(useful when you use a company password manager)</small></label>
+          </fieldset>
+          <fieldset class="toggles">
             <legend>Printers</legend>
             <small>Added for everyone who signs in. DeviceHaven only ever removes printers it added.</small>
             <div id="gf-printers" class="item-list"></div>

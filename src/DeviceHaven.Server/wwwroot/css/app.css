@@ -794,3 +794,5 @@ td.nowrap { white-space: nowrap; }
 .lost-status { display: grid; gap: 2px; }
 tr.declined td { color: var(--muted); }
 tr.declined td.name { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }
+.grid2.tight { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px 16px; }
+.inline-hint { font-weight: 400; color: var(--muted); }

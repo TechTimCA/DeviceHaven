@@ -495,6 +495,7 @@ public static partial class PolicyCatalog
         }
         values.AddRange((policy.Registry ?? []).Where(ImageRules.IsValid));
         values.AddRange((policy.BlockedApps ?? []).Select(AppBlocking.Value));
+        if (policy.Browser is { } browser) values.AddRange(browser.Values());
         if (policy.WindowsManaged) values.AddRange(ManagedWindowsUpdate);   // last, so they win over any Windows Update setting above
         values = values.Where(ImageRules.IsValid)
             .GroupBy(v => (v.Hive, v.Path.ToUpperInvariant(), v.Name.ToUpperInvariant())).Select(g => g.Last()).ToList();

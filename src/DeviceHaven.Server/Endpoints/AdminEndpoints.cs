@@ -638,6 +638,7 @@ public static class AdminEndpoints
                 return AgentEndpoints.Error(400, "invalid_name", "Give the group a name of up to 64 characters.");
             UpdatePolicy? policy = null;
             if (BlockedAppProblem(request.Policy) is { } blockedProblem) return AgentEndpoints.Error(400, "invalid_app", blockedProblem);
+            if (request.Policy?.Browser?.Problem() is { } browserProblem) return AgentEndpoints.Error(400, "invalid_browser", browserProblem);
             if (request.Policy is not null)
             {
                 var (sealedPolicy, error) = wifi.Seal(request.Policy, UpdatePolicy.Default);
@@ -658,6 +659,7 @@ public static class AdminEndpoints
             if (name.Length > 64) return AgentEndpoints.Error(400, "invalid_name", "Group names can be up to 64 characters.");
             var policy = request.Policy ?? existing.Policy;
             if (BlockedAppProblem(request.Policy) is { } blockedProblem) return AgentEndpoints.Error(400, "invalid_app", blockedProblem);
+            if (request.Policy?.Browser?.Problem() is { } browserProblem) return AgentEndpoints.Error(400, "invalid_browser", browserProblem);
             if (request.Policy is not null)
             {
                 var (sealedPolicy, error) = wifi.Seal(request.Policy, existing.Policy);
@@ -668,7 +670,7 @@ public static class AdminEndpoints
             if (!store.UpdateGroup(id, name, policy)) return AgentEndpoints.Error(409, "exists", "There's already a group with that name.");
             store.Audit(Actor, "group.policy_changed", name,
                 $"Windows {(policy.WindowsManaged ? "only through DeviceHaven, " : "")}{policy.WindowsAuto} after {policy.WindowsDelayDays}d{(policy.SkipDrivers ? ", no drivers" : "")}; apps {policy.AppsAuto} after {policy.AppDelayDays}d; window {policy.Window?.Describe() ?? "any time"}; " +
-                $"settings {policy.Settings?.Count ?? 0} + {policy.Registry?.Count ?? 0} registry; blocked programs {string.Join(", ", policy.BlockedApps ?? [])}; printers {policy.Printers?.Count ?? 0}; Wi-Fi {string.Join(", ", (policy.Wifi ?? []).Select(w => w.Ssid))}; " +
+                $"settings {policy.Settings?.Count ?? 0} + {policy.Registry?.Count ?? 0} registry; blocked programs {string.Join(", ", policy.BlockedApps ?? [])}; browsers {(policy.Browser is { } b ? $"{(b.ChromeExtensions?.Count ?? 0) + (b.EdgeExtensions?.Count ?? 0)} extensions installed, {(b.OnlyListedExtensions ? "others blocked" : "others allowed")}, {b.BlockedSites?.Count ?? 0} sites blocked{(b.NoPasswordManager ? ", no password manager" : "")}" : "not set")}; printers {policy.Printers?.Count ?? 0}; Wi-Fi {string.Join(", ", (policy.Wifi ?? []).Select(w => w.Ssid))}; " +
                 $"certificates {string.Join(", ", (policy.Certificates ?? []).Select(c => $"{c.Subject} ({c.Store}, {c.Thumbprint[..8]})"))}; admin passwords {(policy.AdminPassword is { } a ? $"on ({a.Account}, {a.RotateDays}d)" : "off")}; remote at sign-in {(policy.RemoteAtSignIn ? "on" : "off")}");
             return Results.NoContent();
         });

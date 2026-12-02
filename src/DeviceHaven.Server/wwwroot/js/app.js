@@ -767,6 +767,7 @@
       const policies = (g.policy.settings?.length ?? 0) + (g.policy.registry?.length ?? 0);
       const extras = [g.policy.adminPassword?.enabled ? 'Admin password' : null, g.policy.remoteUnattended ? 'Unattended remote' : null,
         g.policy.blockedApps?.length ? `${g.policy.blockedApps.length} blocked` : null,
+        g.policy.browser ? 'Browsers' : null,
         g.policy.printers?.length ? plural(g.policy.printers.length, 'printer') : null, g.policy.wifi?.length ? 'Wi-Fi' : null,
         g.policy.certificates?.length ? plural(g.policy.certificates.length, 'certificate') : null].filter(Boolean);
       return clickableRow(el('tr', {},
@@ -954,6 +955,8 @@
     $('gfb-name').value = '';
     renderBlocked();
   });
+  const lines = (id) => $(id).value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  $('gfx-only').addEventListener('change', () => { $('gfx-allowed-wrap').hidden = !$('gfx-only').checked; });
   $('gfb-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('gfb-add').click(); } });
 
   const usbBox = (id) => $('gf-settings').querySelector(`input[type=checkbox][value="${id}"]`);
@@ -1017,6 +1020,15 @@
     extras.wifi = (g.policy.wifi ?? []).map((w) => ({ ssid: w.ssid, security: w.security, hidden: w.hidden, autoConnect: w.autoConnect, password: null }));
     extras.certificates = structuredClone(g.policy.certificates ?? []);
     blockedApps = [...(g.policy.blockedApps ?? [])];
+    const b = g.policy.browser ?? {};
+    $('gfx-chrome').value = (b.chromeExtensions ?? []).join('\n');
+    $('gfx-edge').value = (b.edgeExtensions ?? []).join('\n');
+    $('gfx-only').checked = !!b.onlyListedExtensions;
+    $('gfx-allowed').value = (b.allowedExtensions ?? []).join('\n');
+    $('gfx-blocked').value = (b.blockedSites ?? []).join('\n');
+    $('gfx-allowed-sites').value = (b.allowedSites ?? []).join('\n');
+    $('gfx-no-passwords').checked = !!b.noPasswordManager;
+    $('gfx-allowed-wrap').hidden = !b.onlyListedExtensions;
     renderBlocked();
     renderExtras();
     syncWifiAdd();
@@ -1082,6 +1094,11 @@
       settings: chosenPolicySettings(),
       registry: [],
       blockedApps,
+      browser: {
+        chromeExtensions: lines('gfx-chrome'), edgeExtensions: lines('gfx-edge'), onlyListedExtensions: $('gfx-only').checked,
+        allowedExtensions: lines('gfx-allowed'), blockedSites: lines('gfx-blocked'), allowedSites: lines('gfx-allowed-sites'),
+        noPasswordManager: $('gfx-no-passwords').checked,
+      },
       printers: extras.printers,
       wifi: extras.wifi,
       certificates: extras.certificates,

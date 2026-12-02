@@ -37,7 +37,8 @@ public sealed record UpdatePolicy(
     IReadOnlyList<WifiNetwork>? Wifi = null,
     IReadOnlyList<CertificateSetting>? Certificates = null,
     IReadOnlyList<string>? BlockedApps = null,
-    bool WindowsManaged = false)
+    bool WindowsManaged = false,
+    BrowserPolicy? Browser = null)
 {
     public static UpdatePolicy Default { get; } = new();
 
@@ -61,6 +62,7 @@ public sealed record UpdatePolicy(
             .Select(w => w with { Security = DeployRules.Security.All.Contains(w.Security) ? w.Security : DeployRules.Security.Wpa2 })
             .Where(w => DeployRules.IsSsid(w.Ssid))
             .DistinctBy(w => w.Ssid, StringComparer.Ordinal).Take(DeployRules.MaxWifi).ToList(),
+        Browser = Browser?.Normalize() is { IsEmpty: false } browser ? browser : null,
         BlockedApps = (BlockedApps ?? []).Select(AppBlocking.Normalize).Where(a => AppBlocking.IsFileName(a) && !AppBlocking.IsProtected(a))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(AppBlocking.MaxApps).ToList(),
         Certificates = (Certificates ?? []).Select(DeviceHaven.Server.Security.Certificates.Read).OfType<CertificateSetting>()
