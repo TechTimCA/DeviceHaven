@@ -766,9 +766,10 @@
   function syncGroupForm() {
     $('gf-window').hidden = !$('gf-window-on').checked;
     $('gf-list-wrap').hidden = $('gf-apps').value !== 'listed';
-    $('gf-win-days').disabled = $('gf-win').value === 'off';
-    $('gf-drivers').disabled = $('gf-win').value === 'off';
-    $('gf-app-days').disabled = $('gf-apps').value === 'off';
+    const readOnly = state.me?.role !== 'admin';
+    $('gf-win-days').disabled = readOnly || $('gf-win').value === 'off';
+    $('gf-drivers').disabled = readOnly || $('gf-win').value === 'off';
+    $('gf-app-days').disabled = readOnly || $('gf-apps').value === 'off';
     $('gf-laps-wrap').hidden = !$('gf-laps').checked;
   }
   for (const id of ['gf-window-on', 'gf-apps', 'gf-win', 'gf-laps']) $(id).addEventListener('change', syncGroupForm);
