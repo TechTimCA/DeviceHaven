@@ -21,7 +21,7 @@
     if (!res.ok && res.status !== 204) {
       let message = `Request failed (${res.status})`;
       try { message = (await res.json()).message || message; } catch { /* not JSON */ }
-      showNotice(message);
+      toast(message, 'error');
       throw new Error(message);
     }
     return res.status === 204 ? null : res.json();
@@ -42,13 +42,152 @@
     return node;
   }
 
-  let noticeTimer;
-  function showNotice(text, sticky = false) {
-    const n = $('notice');
-    n.textContent = text;
-    n.hidden = false;
-    clearTimeout(noticeTimer);
-    if (!sticky) noticeTimer = setTimeout(() => { n.hidden = true; }, 7000);
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  /** An icon from the sprite in index.html. */
+  function icon(name, cls = '') {
+    const s = document.createElementNS(SVGNS, 'svg');
+    s.setAttribute('class', `i ${cls}`.trim());
+    s.setAttribute('aria-hidden', 'true');
+    const u = document.createElementNS(SVGNS, 'use');
+    u.setAttribute('href', `#i-${name}`);
+    s.append(u);
+    return s;
+  }
+
+  // ---------- Toasts ----------
+
+  function toast(text, kind = 'info', sticky = false) {
+    const close = el('button', { type: 'button', 'aria-label': 'Dismiss' }, '×');
+    const t = el('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status' },
+      icon(kind === 'error' ? 'circle-alert' : kind === 'ok' ? 'circle-check' : 'info'), el('p', {}, text), close);
+    const remove = () => t.remove();
+    close.addEventListener('click', remove);
+    $('toasts').append(t);
+    while ($('toasts').children.length > 4) $('toasts').firstElementChild.remove();
+    if (!sticky) setTimeout(remove, kind === 'error' ? 10000 : 6000);
+  }
+  function showNotice(text, sticky = false) { toast(text, 'info', sticky); }
+
+  // ---------- Confirm box ----------
+
+  /** Asks before doing something. Resolves true when the person chooses the action. */
+  function ask(title, text = '', { ok = 'Continue', danger = false } = {}) {
+    const d = $('confirm-dialog');
+    $('cf-title').textContent = title;
+    $('cf-text').textContent = text;
+    $('cf-text').hidden = !text;
+    $('cf-ok').textContent = ok;
+    $('cf-ok').className = `btn ${danger ? 'danger solid' : 'primary'}`;
+    d.returnValue = '';
+    d.showModal();
+    (danger ? $('cf-cancel') : $('cf-ok')).focus();
+    return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true }));
+  }
+
+  // ---------- Side panel (drawer) ----------
+  // Forms live in the page, hidden. Opening one moves it into a panel on the right; closing moves it back.
+
+  let drawer = null;
+  function openDrawer(node, title, { wide = false, onClose = null } = {}) {
+    closeDrawer();
+    closeMenu();
+    const home = { parent: node.parentNode, next: node.nextSibling };
+    const titleEl = el('h2', {}, title);
+    const body = el('div', { class: 'drawer-body' });
+    const panel = el('aside', { class: `drawer${wide ? ' wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      el('div', { class: 'drawer-head' }, titleEl,
+        el('button', { type: 'button', class: 'btn icon ghost', 'aria-label': 'Close', onclick: () => closeDrawer() }, icon('x'))),
+      body);
+    const scrim = el('div', { class: 'scrim', onclick: () => closeDrawer() });
+    node.hidden = false;
+    body.append(node);
+    document.body.append(scrim, panel);
+    drawer = { node, home, panel, scrim, titleEl, onClose, opener: document.activeElement };
+    const first = node.querySelector('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([disabled]), select:not([disabled]), textarea:not([disabled])');
+    setTimeout(() => (first ?? panel.querySelector('.drawer-head button'))?.focus({ preventScroll: true }), 60);
+    return body;
+  }
+  function closeDrawer() {
+    if (!drawer) return;
+    const { node, home, panel, scrim, onClose, opener } = drawer;
+    drawer = null;
+    node.hidden = true;
+    if (home.parent) home.parent.insertBefore(node, home.next && home.next.parentNode === home.parent ? home.next : null);
+    else node.remove();
+    panel.remove();
+    scrim.remove();
+    onClose?.();
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }
+  function drawerTitle(text) { if (drawer) drawer.titleEl.textContent = text; }
+  const inDrawer = (node) => drawer?.node === node;
+
+  // ---------- Menus ----------
+
+  let menuOpen = null;
+  function closeMenu() {
+    if (!menuOpen) return;
+    menuOpen.pop.remove();
+    menuOpen.anchor.setAttribute('aria-expanded', 'false');
+    menuOpen = null;
+  }
+  /** A small menu under a button. Items: { label, icon, onclick | href, danger, disabled, sub }, '-' for a line, { label } alone for a heading. */
+  function openMenu(anchor, items) {
+    if (menuOpen?.anchor === anchor) { closeMenu(); return; }
+    closeMenu();
+    const pop = el('div', { class: 'popover menu', role: 'menu' }, ...items.filter(Boolean).map((it) => {
+      if (it === '-') return el('div', { class: 'pop-sep' });
+      if (!it.onclick && !it.href) return el('div', { class: 'pop-label' }, it.label);
+      return el(it.href ? 'a' : 'button', {
+        type: it.href ? null : 'button', href: it.href ?? null, class: `pop-item${it.danger ? ' danger' : ''}`, role: 'menuitem',
+        disabled: it.disabled ? '' : null, download: it.download ?? null, target: it.target ?? null,
+        onclick: (e) => { closeMenu(); if (it.onclick) { e.preventDefault(); it.onclick(); } },
+      }, it.icon ? icon(it.icon) : null, it.label, it.sub ? el('span', { class: 'sub' }, it.sub) : null);
+    }));
+    pop.addEventListener('keydown', (e) => {
+      const list = [...pop.querySelectorAll('.pop-item:not([disabled])')];
+      const at = list.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') { e.preventDefault(); list[(at + 1) % list.length]?.focus(); }
+      if (e.key === 'ArrowUp') { e.preventDefault(); list[(at - 1 + list.length) % list.length]?.focus(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); anchor.focus(); }
+    });
+    document.body.append(pop);
+    const r = anchor.getBoundingClientRect();
+    const w = pop.offsetWidth, h = pop.offsetHeight;
+    let left = r.right - w;
+    if (left < 8) left = Math.min(r.left, innerWidth - w - 8);
+    let top = r.bottom + 4;
+    if (top + h > innerHeight - 8) top = Math.max(8, r.top - h - 4);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+    anchor.setAttribute('aria-expanded', 'true');
+    menuOpen = { pop, anchor };
+    pop.querySelector('.pop-item:not([disabled])')?.focus({ preventScroll: true });
+  }
+  document.addEventListener('click', (e) => {
+    if (menuOpen && !menuOpen.pop.contains(e.target) && !menuOpen.anchor.contains(e.target)) closeMenu();
+  }, true);
+  window.addEventListener('resize', closeMenu);
+  document.addEventListener('scroll', (e) => { if (menuOpen && !menuOpen.pop.contains(e.target)) closeMenu(); }, true);
+
+  /** The "…" button at the end of a row. */
+  function moreMenu(items, label = 'More actions') {
+    const b = el('button', { type: 'button', class: 'btn more', 'aria-label': label, title: label, 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('ellipsis'));
+    b.addEventListener('click', (e) => { e.stopPropagation(); openMenu(b, typeof items === 'function' ? items(b) : items); });
+    return b;
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+    if (menuOpen) { closeMenu(); return; }
+    if (drawer) closeDrawer();
+  });
+
+  /** A table row that opens something when clicked (but not when a button, link or box in it is used). */
+  function clickableRow(row, open) {
+    row.classList.add('clickable');
+    row.addEventListener('click', (e) => { if (!e.target.closest('button, a, input, select, label')) open(); });
+    return row;
   }
 
   function ago(iso) {
@@ -84,49 +223,93 @@
     }
   }
 
-  /** A list of PC checkboxes; "All PCs" ticked by default. */
-  async function pcCheckboxes(containerId) {
+  /** Choose PCs: every PC, or a searchable list with a shortcut to add a whole group. */
+  async function pcCheckboxes(containerId, preselect = null) {
     if (state.devices.length === 0) {
       try { state.devices = await api('devices'); } catch { /* shown when signed in */ }
     }
-    const active = state.devices.filter((d) => !d.revoked);
-    $(containerId).replaceChildren(
-      el('label', {}, el('input', { type: 'checkbox', value: 'all', checked: 'checked', 'data-all': '1' }), `All PCs (${active.length})`),
-      ...active.map((d) => el('label', {}, el('input', { type: 'checkbox', value: d.id }), d.hostname)));
+    const box = $(containerId);
+    const active = state.devices.filter((d) => !d.revoked).sort((a, b) => a.hostname.localeCompare(b.hostname));
+    const chosen = new Set(preselect ?? []);
+    const count = el('span', { class: 'picker-note' });
+    const update = () => {
+      const n = list.querySelectorAll('input:checked').length;
+      count.textContent = n ? `${n} of ${active.length} selected` : 'None selected yet';
+    };
+    const list = el('div', { class: 'picker-list' }, ...active.map((d) => {
+      const cb = el('input', { type: 'checkbox', value: d.id });
+      cb.checked = chosen.has(d.id);
+      cb.addEventListener('change', update);
+      const on = isOnline(d);
+      return el('label', { 'data-text': `${d.hostname} ${d.groupName ?? ''} ${d.primaryIp ?? ''}`.toLowerCase(), 'data-group': d.groupId }, cb, d.hostname,
+        el('span', { class: 'sub' }, el('span', { class: `status ${on ? 'ok' : 'off'}` }, on ? 'Online' : 'Offline')));
+    }));
+    const search = el('input', { type: 'search', placeholder: 'Search PCs', 'aria-label': 'Search PCs' });
+    search.addEventListener('input', () => {
+      const t = search.value.trim().toLowerCase();
+      list.querySelectorAll('label').forEach((l) => { l.hidden = !!t && !l.dataset.text.includes(t); });
+    });
+    const groupPick = el('select', { 'aria-label': 'Add a whole group', class: 'group-select' },
+      el('option', { value: '' }, 'Add a group…'), ...state.groups.map((g) => el('option', { value: g.id }, g.name)));
+    groupPick.addEventListener('change', () => {
+      list.querySelectorAll(`label[data-group="${groupPick.value}"] input`).forEach((b) => { b.checked = true; });
+      groupPick.value = '';
+      update();
+    });
+    const pickPane = el('div', { class: 'picker' }, el('div', { class: 'picker-tools' }, search, state.groups.length > 1 ? groupPick : null), list, count);
+    const tabs = el('div', { class: 'tabs', role: 'tablist' });
+    const setMode = (mode) => {
+      box.dataset.mode = mode;
+      tabs.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.mode === mode)));
+      pickPane.hidden = mode !== 'pick';
+    };
+    tabs.append(
+      el('button', { type: 'button', role: 'tab', 'data-mode': 'all', onclick: () => setMode('all') }, `All PCs (${active.length})`),
+      el('button', { type: 'button', role: 'tab', 'data-mode': 'pick', onclick: () => setMode('pick') }, 'Choose PCs'));
+    box.replaceChildren(el('div', { class: 'picker' }, tabs, pickPane));
+    setMode(chosen.size ? 'pick' : 'all');
+    update();
+  }
+
+  /** The PCs chosen in a picker, or null for every PC. */
+  function chosenDevices(containerId) {
+    const box = $(containerId);
+    if (box.dataset.mode !== 'pick') return null;
+    return [...box.querySelectorAll('.picker-list input:checked')].map((b) => b.value);
   }
 
   // ---------- Views ----------
 
   const titles = {
-    console: ['Console', 'Every device on your network at a glance'],
-    updates: ['Updates', 'App and Windows updates waiting on your PCs'],
-    alerts: ['Alerts', 'Problems on your PCs, and where you hear about them'],
-    reports: ['Reports', 'Patch status, health, hardware and software, ready to export'],
-    apps: ['Apps', 'Install apps on any PC, and choose what people can install themselves'],
-    packages: ['Packages', 'Your own MSI and EXE installers, sent to any PC'],
-    schedules: ['Schedules', 'Scripts, installs, restarts and wake-ups that run on their own'],
-    imaging: ['Imaging', 'Windows set up your way, installed with nobody at the PC'],
-    scripts: ['Scripts', 'Run PowerShell on your PCs and see what it prints'],
-    groups: ['Groups & policies', 'Updates, settings, admin passwords and remote screen rules for each group of PCs'],
-    security: ['Security score', 'How well protected each PC is, and what to fix first'],
-    backup: ['Backup & restore', 'An encrypted copy of this server, ready to bring back anywhere'],
-    messages: ['Messages & restarts', 'Tell users something, or ask PCs to restart'],
-    add: ['Add devices', 'Create a code, then install the agent with the MSI'],
-    settings: ['Agent settings', 'How often agents check in and report'],
-    audit: ['Security & audit', 'Everything that changed, and the server\'s identity'],
-    people: ['People & access', 'Who can sign in, and API keys for other tools'],
+    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps',
+    packages: 'Packages', security: 'Security score', groups: 'Groups and policies', scripts: 'Scripts', schedules: 'Schedules',
+    imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'People and access',
+    audit: 'Audit log', backup: 'Backup and restore',
   };
+  const oldViews = { console: 'overview', messages: 'devices' };
 
-  function show(view) {
-    if (!titles[view]) view = 'console';
+  function show(hash) {
+    let [view, arg] = hash.split(/[/?]/);
+    view = oldViews[view] ?? view;
+    if (!titles[view]) view = 'overview';
+    closeDrawer();
+    closeMenu();
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== `view-${view}`; });
-    document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
-    $('title').textContent = titles[view][0];
-    $('subtitle').textContent = titles[view][1];
+    const navView = view === 'device' ? 'devices' : view;
+    document.querySelectorAll('.nav a').forEach((a) => {
+      const on = a.dataset.view === navView;
+      a.classList.toggle('active', on);
+      if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+    document.title = `${titles[view]} | DeviceHaven`;
+    $('shell').classList.remove('nav-open');
+    window.scrollTo(0, 0);
+    if (view === 'overview') loadOverview();
+    if (view === 'devices') { if (arg) setDeviceFilter(arg); renderDevices(); }
+    if (view === 'device') renderDevicePage(arg);
     if (view === 'audit') loadAudit();
     if (view === 'settings') { fillSettings(); loadAgentUpdates().catch(() => {}); }
     if (view === 'updates') loadUpdates();
-    if (view === 'messages') fillTargets();
     if (view === 'people') loadPeople();
     if (view === 'groups') loadGroups();
     if (view === 'alerts') loadAlerts();
@@ -141,19 +324,82 @@
   }
 
   window.addEventListener('hashchange', () => show(location.hash.slice(1)));
+  $('menu-toggle').addEventListener('click', () => $('shell').classList.toggle('nav-open'));
 
-  // ---------- Console ----------
+  // ---------- Search (top bar) ----------
+
+  const gs = $('gsearch-input');
+  function searchResults() {
+    const t = gs.value.trim().toLowerCase();
+    const box = $('gsearch-results');
+    if (!t) { box.hidden = true; return; }
+    const devices = state.devices.filter((d) => !d.revoked &&
+      `${d.hostname} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${d.osName}`.toLowerCase().includes(t)).slice(0, 8);
+    const pages = Object.entries(titles).filter(([k, v]) => k !== 'device' && v.toLowerCase().includes(t)).slice(0, 4);
+    box.replaceChildren(
+      ...(devices.length ? [el('div', { class: 'pop-label' }, 'Devices'), ...devices.map((d) => el('a', { class: 'pop-item', href: `#device/${d.id}`, role: 'option' },
+        icon('monitor'), d.hostname, el('span', { class: 'sub' }, isOnline(d) ? 'Online' : `Seen ${ago(d.lastSeen).toLowerCase()}`)))] : []),
+      ...(pages.length ? [el('div', { class: 'pop-label' }, 'Pages'), ...pages.map(([k, v]) => el('a', { class: 'pop-item', href: `#${k}`, role: 'option' }, icon('chevron-right'), v))] : []),
+      ...(devices.length || pages.length ? [] : [el('div', { class: 'pop-label' }, `Nothing matches "${gs.value.trim()}"`)]));
+    box.hidden = false;
+  }
+  function closeSearch() { gs.value = ''; $('gsearch-results').hidden = true; }
+  gs.addEventListener('input', searchResults);
+  gs.addEventListener('focus', searchResults);
+  gs.addEventListener('keydown', (e) => {
+    const items = [...$('gsearch-results').querySelectorAll('.pop-item')];
+    if (e.key === 'Enter' && items[0]) { e.preventDefault(); location.hash = items[0].getAttribute('href').slice(1); closeSearch(); gs.blur(); }
+    if (e.key === 'ArrowDown' && items[0]) { e.preventDefault(); items[0].focus(); }
+    if (e.key === 'Escape') { closeSearch(); gs.blur(); }
+  });
+  $('gsearch-results').addEventListener('keydown', (e) => {
+    const items = [...$('gsearch-results').querySelectorAll('.pop-item')];
+    const at = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[Math.min(at + 1, items.length - 1)]?.focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); if (at <= 0) gs.focus(); else items[at - 1].focus(); }
+    if (e.key === 'Escape') { closeSearch(); gs.focus(); }
+  });
+  $('gsearch-results').addEventListener('click', (e) => { if (e.target.closest('.pop-item')) closeSearch(); });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#gsearch')) $('gsearch-results').hidden = true;
+    if (!e.target.closest('.user-menu')) { $('me-menu').hidden = true; $('me-avatar').setAttribute('aria-expanded', 'false'); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '/' && !e.target.closest('input, textarea, select') && !document.querySelector('dialog[open]') && !$('shell').hidden && !drawer) {
+      e.preventDefault();
+      gs.focus();
+    }
+  });
+
+  // Account menu
+  $('me-avatar').addEventListener('click', () => {
+    const m = $('me-menu');
+    m.hidden = !m.hidden;
+    $('me-avatar').setAttribute('aria-expanded', String(!m.hidden));
+    if (!m.hidden) m.querySelector('.pop-item')?.focus();
+  });
+  $('me-menu').addEventListener('click', (e) => { if (e.target.closest('.pop-item')) $('me-menu').hidden = true; });
+  $('me-menu').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('me-menu').hidden = true; $('me-avatar').focus(); } });
+  $('me-password').addEventListener('click', () => openDrawer($('password-form'), 'Change your password'));
+
+  // ---------- Data shared by every page ----------
 
   async function loadDevices() {
     try {
       [state.devices, state.settings, state.server, state.updates] =
         await Promise.all([api('devices'), api('settings/agent'), api('server'), api('updates')]);
-      state.groups = await api('groups');
-      state.alerts = await api('alerts');
-      state.agentUpdates = await api('agent-updates');
-    } catch { return; }
+      [state.groups, state.alerts, state.agentUpdates, state.security] =
+        await Promise.all([api('groups'), api('alerts'), api('agent-updates'), api('security').catch(() => null)]);
+    } catch (e) {
+      if (e?.message !== 'signin_required') { $('conn').textContent = 'Can\'t reach the server'; $('conn').classList.add('down'); }
+      return;
+    }
+    $('conn').textContent = 'Connected';
+    $('conn').classList.remove('down');
     $('version').textContent = `v${state.server.version}`;
+    renderStats();
     renderDevices();
+    if (!$('view-overview').hidden) renderOverview();
   }
 
   /** Is a newer agent available for this PC? */
@@ -165,44 +411,242 @@
     return false;
   }
 
-  function renderDevices() {
+  const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const problemsFor = (id) => state.alerts?.active?.filter((p) => p.deviceId === id) ?? [];
+  const scoreOf = (id) => state.security?.devices?.find((x) => x.id === id)?.score ?? null;
+  const scoreClass = (n) => (n == null ? 'muted' : n >= 80 ? 'ok' : n >= 60 ? 'warn' : 'bad');
+  const hostOf = (id) => state.devices.find((d) => d.id === id)?.hostname ?? 'a removed PC';
+  function scoreBadge(score, title) {
+    return el('span', { class: `score ${scoreClass(score)}`, title: title ?? (score == null ? 'Not reported yet' : `Security score ${score} out of 100`) }, score == null ? '–' : String(score));
+  }
+
+  function renderStats() {
     const active = state.devices.filter((d) => !d.revoked);
     const online = active.filter(isOnline).length;
     $('s-total').textContent = active.length;
+    $('s-total-note').textContent = active.length ? `In ${plural(state.groups.length, 'group')}` : 'None enrolled yet';
     $('s-online').textContent = online;
-    $('s-offline').textContent = active.length - online;
     $('s-online-note').textContent = active.length ? `${Math.round((online / active.length) * 100)}% of devices` : '';
-    $('s-offline-note').textContent = active.length - online ? 'Not checked in recently' : '';
+    const problems = state.alerts?.active ?? [];
+    const pcs = new Set(problems.map((p) => p.deviceId)).size;
+    $('s-attention').textContent = pcs;
+    $('s-attention').className = `value ${pcs ? 'warn' : ''}`;
+    $('s-attention-note').textContent = pcs ? plural(problems.length, 'problem') : 'All clear';
+    $('s-attention-note').className = `note ${pcs ? '' : 'ok'}`;
     const waiting = state.updates.length;
-    const pcs = new Set(state.updates.flatMap((u) => u.devices.map((d) => d.id))).size;
+    const updPcs = new Set(state.updates.flatMap((u) => u.devices.map((d) => d.id))).size;
     $('s-updates').textContent = waiting;
-    $('s-updates-note').textContent = waiting ? `On ${pcs} PC${pcs === 1 ? '' : 's'}` : 'All up to date';
+    $('s-updates-note').textContent = waiting ? `On ${plural(updPcs, 'PC')}` : 'All up to date';
+    const avg = state.security?.average ?? null;
+    $('s-score').textContent = avg ?? '–';
+    $('s-score').className = `value ${avg == null ? '' : scoreClass(avg)}`;
+    $('s-score-note').textContent = avg == null ? 'Not reported yet' : 'Average, out of 100';
     $('nav-updates').textContent = waiting;
     $('nav-updates').hidden = waiting === 0;
-    const problems = state.alerts?.active?.length ?? 0;
-    $('nav-alerts').textContent = problems;
-    $('nav-alerts').hidden = problems === 0;
-
-    const term = $('search').value.trim().toLowerCase();
-    const rows = active.filter((d) => !term || `${d.hostname} ${d.osName} ${d.groupName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''}`.toLowerCase().includes(term));
-    const body = $('devices');
-    body.replaceChildren(...rows.map((d) => {
-      const on = isOnline(d);
-      return el('tr', {},
-        el('td', { class: 'name' }, d.hostname),
-        el('td', {}, el('span', { class: `status ${on ? 'ok' : 'bad'}` }, on ? 'Online' : 'Offline'),
-          d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null),
-        el('td', {}, d.groupName ?? 'Everyone'),
-        el('td', {}, d.osName),
-        el('td', {}, d.agentVersion, outdated(d) ? el('span', { class: 'pill', title: `Agent ${state.agentUpdates.available.version} is available` }, 'Update') : null),
-        el('td', {}, ago(d.lastSeen)),
-        el('td', {}, d.primaryIp ?? d.lastIp ?? '–'),
-        el('td', {}, el('button', { type: 'button', class: 'btn small', onclick: () => openDevice(d.id) }, 'Details')));
-    }));
-    $('empty').hidden = active.length > 0;
+    $('nav-alerts').textContent = problems.length;
+    $('nav-alerts').hidden = problems.length === 0;
   }
 
+  // ---------- Overview ----------
+
+  async function loadOverview() {
+    renderOverview();
+    if (state.me?.role !== 'admin') return;
+    try { renderActivity(await api('audit?take=7')); } catch { /* shown elsewhere */ }
+  }
+
+  function emptyRow(text, name = 'circle-check') {
+    return el('div', { class: 'list-empty' }, icon(name), text);
+  }
+
+  function renderOverview() {
+    if (!state.server) return;
+    const active = state.devices.filter((d) => !d.revoked);
+    const problems = [...(state.alerts?.active ?? [])].sort((a, b) => new Date(b.since) - new Date(a.since));
+    $('ov-attention').replaceChildren(...(problems.length ? problems.slice(0, 6).map((p) => el('a', { class: 'list-row', href: `#device/${p.deviceId}` },
+      el('span', { class: `dot ${p.kind === 'offline' || p.kind === 'restart_overdue' ? 'warn' : 'bad'}` }),
+      el('div', { class: 'grow' }, el('strong', {}, p.hostname), el('span', { class: 'sub-line' }, `${kindNames[p.kind] ?? p.title}: ${p.message}`)),
+      el('span', { class: 'meta' }, ago(p.since)))) : [emptyRow('No problems on any PC.')]));
+
+    const recent = [...active].sort((a, b) => (isOnline(b) - isOnline(a)) || new Date(b.lastSeen ?? 0) - new Date(a.lastSeen ?? 0)).slice(0, 6);
+    $('ov-devices').replaceChildren(...(recent.length ? recent.map((d) => el('a', { class: 'list-row', href: `#device/${d.id}` },
+      el('span', { class: `dot ${isOnline(d) ? 'ok' : ''}`, title: isOnline(d) ? 'Online' : 'Offline' }),
+      el('div', { class: 'grow' }, el('strong', {}, d.hostname), el('span', { class: 'sub-line' }, [d.osName, d.groupName].filter(Boolean).join(', '))),
+      scoreBadge(scoreOf(d.id)),
+      el('span', { class: 'meta' }, isOnline(d) ? 'Online' : ago(d.lastSeen)))) : [emptyRow('No devices yet. Add your first PC to get started.', 'monitor')]));
+
+    const sec = state.security;
+    const scored = sec?.devices ?? [];
+    const buckets = [
+      ['Good (80 and up)', scored.filter((d) => d.score != null && d.score >= 80).length, ''],
+      ['Fair (60 to 79)', scored.filter((d) => d.score != null && d.score >= 60 && d.score < 80).length, 'warn'],
+      ['At risk (under 60)', scored.filter((d) => d.score != null && d.score < 60).length, 'bad'],
+      ['Not reported', scored.filter((d) => d.score == null).length, 'muted'],
+    ];
+    const total = Math.max(1, scored.length);
+    const worst = [...(sec?.checks ?? [])].filter((c) => c.failed > 0).sort((a, b) => b.failed - a.failed)[0];
+    $('ov-security').replaceChildren(...buckets.map(([label, n, cls]) => {
+      const fill = el('i', { class: cls });
+      fill.style.width = `${(n / total) * 100}%`;
+      return el('div', { class: 'bar-row' }, el('span', {}, label), el('strong', {}, String(n)), el('span', { class: 'track' }, fill));
+    }), ...(worst ? [el('p', { class: 'muted small' }, `Most common problem: ${worst.title} (${plural(worst.failed, 'PC')}).`)] : []));
+
+    const apps = state.updates.filter((u) => u.kind === 'app');
+    const wins = state.updates.filter((u) => u.kind === 'windows');
+    const security = wins.filter((u) => /critical|important|security/i.test(`${u.severity ?? ''} ${u.title}`));
+    const waiting = state.updates.filter((u) => u.devices.some((d) => d.approvalStatus !== 'approved'));
+    const failed = state.updates.filter((u) => u.devices.some((d) => d.approvalStatus === 'failed'));
+    const row = (name, label, n, cls = '') => el('a', { class: 'list-row', href: '#updates' }, icon(name, cls), el('span', { class: 'grow' }, label), el('strong', {}, String(n)));
+    $('ov-updates').replaceChildren(
+      row('app-window', 'App updates', apps.length),
+      row('refresh-cw', 'Windows updates', wins.length),
+      row('shield-check', 'Security and critical', security.length, security.length ? 'ico-warn' : ''),
+      row('clock', 'Waiting for your approval', waiting.length),
+      ...(failed.length ? [row('circle-alert', 'Failed to install', failed.length, 'ico-bad')] : []));
+  }
+
+  function renderActivity(entries) {
+    $('ov-activity').replaceChildren(...(entries.length ? entries.map((a) => {
+      const t = auditText(a);
+      return el('div', { class: 'list-row' }, icon(t.icon),
+        el('div', { class: 'grow' }, el('span', {}, t.text), el('span', { class: 'sub-line' }, [a.actor, t.target].filter(Boolean).join(', '))),
+        el('span', { class: 'meta' }, ago(a.at)));
+    }) : [emptyRow('Nothing yet.', 'scroll-text')]));
+  }
+
+  // ---------- Devices ----------
+
+  let deviceFilter = 'all';
+  const selected = new Set();
+  function setDeviceFilter(f) { deviceFilter = ['all', 'online', 'offline', 'attention'].includes(f) ? f : 'all'; }
+  $('dv-filter').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-filter]');
+    if (!b) return;
+    deviceFilter = b.dataset.filter;
+    renderDevices();
+  });
+  $('dv-group').addEventListener('change', renderDevices);
   $('search').addEventListener('input', renderDevices);
+
+  function deviceMenu(d, anchor) {
+    const admin = state.me?.role === 'admin';
+    return [
+      { label: 'Open', icon: 'chevron-right', href: `#device/${d.id}` },
+      admin ? { label: 'Remote screen', icon: 'screen-share', onclick: () => openRemote(d, false) } : null,
+      admin ? { label: 'Send message', icon: 'message-square', onclick: () => openMessage([d.id]) } : null,
+      admin ? { label: 'Request restart', icon: 'rotate-ccw', onclick: () => openRestart([d.id]) } : null,
+      admin ? { label: 'Scan now', icon: 'scan-search', onclick: () => scanDevices([d.id]) } : null,
+      admin && !isOnline(d) ? { label: 'Wake up', icon: 'power', onclick: () => wakeDevices([d.id]) } : null,
+      admin ? { label: 'Move to group', icon: 'layers', onclick: () => groupMenu(anchor, [d.id]) } : null,
+      admin ? '-' : null,
+      admin ? { label: 'Remove device', icon: 'trash-2', danger: true, onclick: () => removeDevice(d) } : null,
+    ];
+  }
+
+  function renderDevices() {
+    const active = state.devices.filter((d) => !d.revoked);
+    const attention = (d) => problemsFor(d.id).length > 0;
+    $('dvc-all').textContent = active.length;
+    $('dvc-online').textContent = active.filter(isOnline).length;
+    $('dvc-offline').textContent = active.filter((d) => !isOnline(d)).length;
+    $('dvc-attention').textContent = active.filter(attention).length;
+    $('dv-filter').querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.filter === deviceFilter)));
+    const g = $('dv-group');
+    const gv = g.value;
+    g.replaceChildren(el('option', { value: '' }, 'All groups'), ...state.groups.map((x) => el('option', { value: x.id }, x.name)));
+    g.value = state.groups.some((x) => String(x.id) === gv) ? gv : '';
+
+    const term = $('search').value.trim().toLowerCase();
+    const rows = active.filter((d) =>
+      (deviceFilter === 'all' || (deviceFilter === 'online' && isOnline(d)) || (deviceFilter === 'offline' && !isOnline(d)) || (deviceFilter === 'attention' && attention(d))) &&
+      (!g.value || String(d.groupId) === g.value) &&
+      (!term || `${d.hostname} ${d.osName} ${d.groupName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''}`.toLowerCase().includes(term)));
+    for (const id of [...selected]) if (!active.some((d) => d.id === id)) selected.delete(id);
+    const admin = state.me?.role === 'admin';
+
+    $('devices').replaceChildren(...rows.map((d) => {
+      const on = isOnline(d);
+      const box = el('input', { type: 'checkbox', 'aria-label': `Select ${d.hostname}` });
+      box.checked = selected.has(d.id);
+      box.addEventListener('change', () => { if (box.checked) selected.add(d.id); else selected.delete(d.id); tr.classList.toggle('selected', box.checked); syncBulk(); });
+      const probs = problemsFor(d.id);
+      const more = moreMenu((b) => deviceMenu(d, b), `Actions for ${d.hostname}`);
+      const tr = el('tr', { class: selected.has(d.id) ? 'selected' : '' },
+        el('td', { class: 'check' }, admin ? box : null),
+        el('td', {}, el('div', { class: 'dev-name' }, el('span', { class: 'os' }, icon('monitor')),
+          el('div', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname), el('span', { class: 'sub-line' }, d.osName)))),
+        el('td', {}, el('span', { class: `status ${on ? 'ok' : 'off'}` }, on ? 'Online' : 'Offline'),
+          d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null,
+          probs.length ? el('span', { class: 'pill warn', title: probs.map((p) => kindNames[p.kind] ?? p.title).join('\n') }, plural(probs.length, 'problem')) : null),
+        el('td', {}, d.groupName ?? 'Everyone'),
+        el('td', {}, scoreBadge(scoreOf(d.id))),
+        el('td', {}, d.agentVersion, outdated(d) ? el('span', { class: 'pill', title: `Agent ${state.agentUpdates.available.version} is available` }, 'Update') : null),
+        el('td', {}, on ? 'Now' : ago(d.lastSeen)),
+        el('td', {}, d.primaryIp ?? d.lastIp ?? '–'),
+        el('td', { class: 'actions-cell' }, more));
+      return clickableRow(tr, () => openDevice(d.id));
+    }));
+    $('empty').hidden = active.length > 0;
+    $('dv-none').hidden = !(active.length && rows.length === 0);
+    $('dv-all').checked = rows.length > 0 && rows.every((d) => selected.has(d.id));
+    $('dv-all').indeterminate = !$('dv-all').checked && rows.some((d) => selected.has(d.id));
+    $('dv-all').onchange = () => {
+      for (const d of rows) { if ($('dv-all').checked) selected.add(d.id); else selected.delete(d.id); }
+      renderDevices();
+    };
+    syncBulk();
+  }
+
+  function syncBulk() {
+    $('bulkbar').hidden = selected.size === 0;
+    $('bulk-count').textContent = `${selected.size} selected`;
+  }
+
+  async function scanDevices(ids) {
+    const body = (kind) => JSON.stringify({ kind, deviceIds: ids });
+    const r = await api('commands/broadcast', { method: 'POST', body: body('updates.scan') });
+    await api('commands/broadcast', { method: 'POST', body: body('inventory.scan') });
+    toast(`Asked ${plural(r.devices, 'PC')} to scan. Results appear within a few minutes.`, 'ok');
+  }
+
+  async function wakeDevices(ids) {
+    const asleep = ids.filter((id) => { const d = state.devices.find((x) => x.id === id); return d && !isOnline(d); });
+    if (!asleep.length) { toast(ids.length === 1 ? 'That PC is already on.' : 'Those PCs are already on.'); return; }
+    let last = '';
+    for (const id of asleep) { try { last = (await api(`devices/${id}/wake`, { method: 'POST' })).message; } catch { /* shown */ } }
+    toast(asleep.length === 1 ? last : `Sent a wake-up to ${plural(asleep.length, 'PC')}.`, 'ok');
+  }
+
+  function groupMenu(anchor, ids) {
+    openMenu(anchor, [{ label: ids.length === 1 ? `Move ${hostOf(ids[0])} to` : `Move ${ids.length} PCs to` },
+      ...state.groups.map((g) => ({ label: g.name, icon: 'layers', sub: plural(g.deviceCount, 'PC'), onclick: () => moveToGroup(ids, g) }))]);
+  }
+
+  async function moveToGroup(ids, g) {
+    for (const id of ids) await api(`devices/${id}/group`, { method: 'PUT', body: JSON.stringify({ groupId: g.id }) });
+    toast(`${ids.length === 1 ? hostOf(ids[0]) : plural(ids.length, 'PC')} moved to ${g.name}. Its rules apply from the next check-in.`, 'ok');
+    await loadDevices();
+    if (!$('view-device').hidden) openDevice(ids[0]);
+  }
+
+  $('bulkbar').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-bulk]');
+    if (!b) return;
+    const ids = [...selected];
+    switch (b.dataset.bulk) {
+      case 'clear': selected.clear(); renderDevices(); break;
+      case 'message': openMessage(ids); break;
+      case 'restart': openRestart(ids); break;
+      case 'scan': scanDevices(ids); break;
+      case 'app': openAppJob(ids); break;
+      case 'script': openScript(null, ids); break;
+      case 'wake': wakeDevices(ids); break;
+      case 'group': groupMenu(b, ids); break;
+      default: break;
+    }
+  });
+  $('dv-message').addEventListener('click', () => openMessage(selected.size ? [...selected] : null));
+  $('dv-restart').addEventListener('click', () => openRestart(selected.size ? [...selected] : null));
 
   // ---------- Updates ----------
 
@@ -282,22 +726,31 @@
   async function loadGroups() {
     state.groups = await api('groups');
     const admin = state.me?.role === 'admin';
-    $('groups').replaceChildren(...state.groups.map((g) => el('tr', {},
-      el('td', { class: 'name' }, g.name),
-      el('td', {}, g.deviceCount),
-      el('td', {}, windowsText(g.policy)),
-      el('td', {}, appsText(g.policy)),
-      el('td', {}, g.windowText ?? 'Any time'),
-      el('td', {}, el('div', { class: 'row-actions' },
-        el('button', { type: 'button', class: 'btn small', onclick: () => editGroup(g) }, admin ? 'Edit' : 'View'),
-        g.isDefault || !admin ? null : el('button', { type: 'button', class: 'btn small danger', onclick: () => deleteGroup(g) }, 'Delete'))))));
+    $('groups').replaceChildren(...state.groups.map((g) => {
+      const policies = (g.policy.settings?.length ?? 0) + (g.policy.registry?.length ?? 0);
+      const extras = [g.policy.adminPassword?.enabled ? 'Admin password' : null, g.policy.remoteUnattended ? 'Unattended remote' : null].filter(Boolean);
+      return clickableRow(el('tr', {},
+        el('td', {}, el('span', { class: 'name' }, g.name), g.isDefault ? el('span', { class: 'sub-line' }, 'New PCs join this group') : null),
+        el('td', {}, g.deviceCount),
+        el('td', {}, windowsText(g.policy)),
+        el('td', {}, appsText(g.policy)),
+        el('td', {}, g.windowText ?? 'Any time'),
+        el('td', {}, policies ? el('span', { class: 'pill ok' }, plural(policies, 'setting')) : el('span', { class: 'muted' }, 'None'),
+          ...extras.map((x) => el('span', { class: 'pill' }, x))),
+        el('td', { class: 'actions-cell' }, moreMenu([
+          { label: admin ? 'Edit' : 'View', icon: admin ? 'pencil' : 'eye', onclick: () => editGroup(g) },
+          { label: 'Show its PCs', icon: 'monitor', onclick: () => { $('dv-group').value = g.id; location.hash = 'devices'; } },
+          admin && !g.isDefault ? '-' : null,
+          admin && !g.isDefault ? { label: 'Delete group', icon: 'trash-2', danger: true, onclick: () => deleteGroup(g) } : null,
+        ], `Actions for ${g.name}`))), () => editGroup(g));
+    }));
   }
 
   async function deleteGroup(g) {
-    if (!window.confirm(`Delete the ${g.name} group? Its ${g.deviceCount} PC(s) move to Everyone.`)) return;
+    if (!await ask(`Delete the ${g.name} group?`, g.deviceCount ? `Its ${plural(g.deviceCount, 'PC')} move to Everyone and get Everyone's rules.` : '', { ok: 'Delete group', danger: true })) return;
     await api(`groups/${g.id}`, { method: 'DELETE' });
-    $('group-form').hidden = true;
-    showNotice(`Deleted ${g.name}.`);
+    if (inDrawer($('group-form'))) closeDrawer();
+    toast(`Deleted ${g.name}.`, 'ok');
     loadGroups();
     loadDevices();
   }
@@ -421,11 +874,12 @@
     const readOnly = state.me?.role !== 'admin';
     $('group-form').querySelectorAll('input, select, textarea, button[type=submit]').forEach((x) => { if (readOnly) x.disabled = true; });
     syncGroupForm();
-    $('group-form').hidden = false;
-    $('group-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!inDrawer($('group-form'))) openDrawer($('group-form'), g.name, { wide: true, onClose: () => { editing = null; } });
+    else drawerTitle(g.name);
   }
 
-  $('gf-cancel').addEventListener('click', () => { $('group-form').hidden = true; editing = null; });
+  $('gf-cancel').addEventListener('click', () => closeDrawer());
+  $('group-add').addEventListener('click', () => { $('ng-name').value = ''; openDrawer($('group-new'), 'New group'); });
 
   $('group-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -451,11 +905,10 @@
     };
     try { policy.registry = parseRegistry($('gf-registry').value); } catch (err) { showNotice(err.message); return; }
     await api(`groups/${editing.id}`, { method: 'PUT', body: JSON.stringify({ name: $('gf-name').value.trim(), policy }) });
-    $('group-saved').hidden = false;
-    setTimeout(() => { $('group-saved').hidden = true; }, 3000);
+    toast(`Saved ${$('gf-name').value.trim()}. Its PCs pick up the changes at their next check-in.`, 'ok');
     await loadGroups();
-    editing = state.groups.find((g) => g.id === editing.id) ?? null;
-    if (editing) $('gf-title').textContent = editing.name;
+    editing = state.groups.find((g) => g.id === editing?.id) ?? null;
+    if (editing) { $('gf-title').textContent = editing.name; drawerTitle(editing.name); }
   });
 
   $('group-new').addEventListener('submit', async (e) => {
@@ -494,24 +947,27 @@
   async function loadAlerts() {
     const a = state.alerts = await api('alerts');
     const admin = state.me?.role === 'admin';
-    $('problems').replaceChildren(...a.active.map((p) => el('tr', {},
-      el('td', { class: 'name' }, p.hostname),
+    $('problems').replaceChildren(...a.active.map((p) => clickableRow(el('tr', {},
+      el('td', {}, el('a', { class: 'name', href: `#device/${p.deviceId}` }, p.hostname)),
       el('td', {}, kindNames[p.kind] ?? p.title),
       el('td', {}, p.message),
       el('td', {}, ago(p.since)),
-      el('td', {}, p.alertedAt ? el('span', { class: 'pill approved' }, 'Sent') : el('span', { class: 'pill' }, p.kind === 'restart_overdue' ? 'Waiting' : 'Pending')))));
+      el('td', {}, p.alertedAt ? el('span', { class: 'pill approved' }, 'Sent') : el('span', { class: 'pill' }, p.kind === 'restart_overdue' ? 'Waiting' : 'Pending'))), () => openDevice(p.deviceId))));
     $('no-problems').hidden = a.active.length > 0;
 
     $('destinations').replaceChildren(...a.destinations.map((d) => el('tr', {},
       el('td', { class: 'name' }, d.name),
       el('td', {}, destNames[d.kind] ?? d.kind),
       el('td', {}, el('code', {}, d.target)),
-      el('td', { class: d.lastResult ? (/^Sent/.test(d.lastResult) ? 'result-ok' : 'result-bad') : '' }, d.lastResult ? `${d.lastResult} · ${ago(d.lastSentAt)}` : 'Nothing sent yet'),
-      el('td', {}, el('div', { class: 'row-actions' },
-        d.enabled ? null : el('span', { class: 'pill paused' }, 'Paused'),
-        !admin ? null : el('button', { type: 'button', class: 'btn small', onclick: () => testDestination(d) }, 'Send test'),
-        !admin ? null : el('button', { type: 'button', class: 'btn small', onclick: () => toggleDestination(d) }, d.enabled ? 'Pause' : 'Resume'),
-        !admin ? null : el('button', { type: 'button', class: 'btn small danger', onclick: () => deleteDestination(d) }, 'Delete'))))));
+      el('td', {}, d.lastResult ? el('span', { class: /^Sent/.test(d.lastResult) ? 'result-ok' : 'result-bad' }, d.lastResult) : el('span', { class: 'muted' }, 'Nothing sent yet'),
+        d.lastSentAt ? el('span', { class: 'sub-line' }, ago(d.lastSentAt)) : null),
+      el('td', { class: 'actions-cell' }, d.enabled ? null : el('span', { class: 'pill paused' }, 'Paused'),
+        !admin ? null : moreMenu([
+          { label: 'Send a test', icon: 'send', onclick: () => testDestination(d) },
+          { label: d.enabled ? 'Pause' : 'Resume', icon: d.enabled ? 'pause' : 'play', onclick: () => toggleDestination(d) },
+          '-',
+          { label: 'Delete', icon: 'trash-2', danger: true, onclick: () => deleteDestination(d) },
+        ], `Actions for ${d.name}`)))));
     $('no-destinations').hidden = a.destinations.length > 0;
 
     const s = a.settings;
@@ -541,7 +997,7 @@
     loadAlerts();
   }
   async function deleteDestination(d) {
-    if (!window.confirm(`Delete ${d.name}? Alerts stop going there.`)) return;
+    if (!await ask(`Delete ${d.name}?`, 'Alerts stop going there.', { ok: 'Delete', danger: true })) return;
     await api(`alerts/destinations/${d.id}`, { method: 'DELETE' });
     loadAlerts();
   }
@@ -556,6 +1012,7 @@
       : { url: $('dest-url').value.trim() };
     const r = await api('alerts/destinations', { method: 'POST', body: JSON.stringify({ name: $('dest-name').value.trim(), kind, config }) });
     for (const id of ['dest-name', 'dest-url', 'dest-pass']) $(id).value = '';
+    closeDrawer();
     await loadAlerts();
     const added = state.alerts.destinations.find((d) => d.id === r.id);
     if (added) testDestination(added);
@@ -566,8 +1023,17 @@
     const kinds = [...document.querySelectorAll('#alert-rules input[data-kind]:checked')].map((b) => b.dataset.kind);
     await api('alerts/settings', { method: 'PUT', body: JSON.stringify({
       kinds, offlineHours: Number($('ar-offline').value), restartOverdueHours: Number($('ar-restart').value), notifyResolved: $('ar-resolved').checked }) });
-    $('rules-saved').hidden = false;
-    setTimeout(() => { $('rules-saved').hidden = true; }, 3000);
+    toast('Alert settings saved.', 'ok');
+  });
+
+  $('dest-add').addEventListener('click', () => { syncDestForm(); openDrawer($('dest-form'), 'Add a destination'); });
+  $('alert-tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-pane]');
+    if (!b) return;
+    $('alert-tabs').querySelectorAll('button').forEach((x) => {
+      x.setAttribute('aria-selected', String(x === b));
+      $(x.dataset.pane).hidden = x !== b;
+    });
   });
 
   // ---------- Reports ----------
@@ -650,38 +1116,55 @@
     const data = state.catalog = await api('catalog');
     const admin = state.me?.role === 'admin';
     $('catalog').replaceChildren(...data.apps.map((a) => {
-      const self = el('input', { type: 'checkbox', 'aria-label': `Self-service for ${a.name}` });
+      const self = el('input', { type: 'checkbox', class: 'switch', 'aria-label': `Self-service for ${a.name}` });
       self.checked = a.selfService;
       self.disabled = !admin;
       self.addEventListener('change', async () => {
         await api(`catalog/${encodeURIComponent(a.id)}`, { method: 'PUT', body: JSON.stringify({ selfService: self.checked }) });
-        showNotice(self.checked ? `${a.name} now appears in the tray menu on every PC (after their next check-in).` : `${a.name} is no longer offered in the tray.`);
+        selfLabel.textContent = self.checked ? 'In the tray' : 'Admins only';
+        toast(self.checked ? `${a.name} now appears in the tray menu on every PC (after their next check-in).` : `${a.name} is no longer offered in the tray.`, 'ok');
       });
+      const selfLabel = el('span', {}, a.selfService ? 'In the tray' : 'Admins only');
       return el('tr', {},
         el('td', { class: 'name' }, a.name),
         el('td', {}, el('code', {}, a.id)),
         el('td', {}, a.publisher ?? '–'),
-        el('td', {}, el('label', { class: 'check' }, self, a.selfService ? 'In the tray' : 'Admin only')),
-        el('td', {}, admin ? el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
-          if (!window.confirm(`Take ${a.name} out of the catalog? It stays installed on PCs that have it.`)) return;
-          await api(`catalog/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
-          loadCatalog();
-        } }, 'Remove from catalog') : ''));
+        el('td', {}, el('label', { class: 'switch-label' }, self, selfLabel)),
+        el('td', { class: 'actions-cell' }, admin ? moreMenu([
+          { label: 'Install on PCs', icon: 'download', onclick: () => openAppJob(null, [a.id]) },
+          '-',
+          { label: 'Remove from catalog', icon: 'trash-2', danger: true, onclick: async () => {
+            if (!await ask(`Take ${a.name} out of the catalog?`, 'It stays installed on PCs that have it.', { ok: 'Remove from catalog', danger: true })) return;
+            await api(`catalog/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+            loadCatalog();
+          } },
+        ], `Actions for ${a.name}`) : null));
     }));
     $('no-catalog').hidden = data.apps.length > 0;
     const have = new Set(data.apps.map((a) => a.id.toLowerCase()));
     $('cat-suggestions').replaceChildren(...data.suggestions.filter((s) => !have.has(s.id.toLowerCase())).map((s) =>
       el('button', { type: 'button', title: s.id, onclick: async () => {
         await api('catalog', { method: 'POST', body: JSON.stringify({ id: s.id, name: s.name, publisher: s.publisher, selfService: false }) });
+        toast(`Added ${s.name}.`, 'ok');
         loadCatalog();
       } }, `+ ${s.name}`)));
     $('appjob-apps').replaceChildren(...data.apps.map((a) => el('label', {}, el('input', { type: 'checkbox', value: a.id }), a.name)));
-    pcCheckboxes('appjob-pcs');
   }
+
+  async function openAppJob(ids = null, appIds = []) {
+    if (!state.catalog) await loadCatalog();
+    if (!state.catalog.apps.length) { toast('Add apps to the catalog first.'); location.hash = 'apps'; return; }
+    $('appjob-apps').querySelectorAll('input').forEach((b) => { b.checked = appIds.includes(b.value); });
+    await pcCheckboxes('appjob-pcs', ids);
+    openDrawer($('appjob-form'), 'Install or remove apps');
+  }
+  $('appjob-open').addEventListener('click', () => openAppJob());
+  $('cat-add').addEventListener('click', () => openDrawer($('catalog-drawer'), 'Add an app'));
 
   $('catalog-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     await api('catalog', { method: 'POST', body: JSON.stringify({ id: $('cat-id').value.trim(), name: $('cat-name').value.trim() || null, selfService: $('cat-self').checked }) });
+    toast(`Added ${$('cat-name').value.trim() || $('cat-id').value.trim()}.`, 'ok');
     $('cat-id').value = ''; $('cat-name').value = ''; $('cat-self').checked = false;
     loadCatalog();
   });
@@ -693,11 +1176,10 @@
     if (appIds.length === 0) { showNotice('Pick at least one app.'); return; }
     const deviceIds = chosenDevices('appjob-pcs');
     if (deviceIds && deviceIds.length === 0) { showNotice('Pick at least one PC.'); return; }
-    if (uninstall && !window.confirm(`Remove ${appIds.length} app(s) from ${deviceIds ? deviceIds.length : 'every'} PC?`)) return;
+    if (uninstall && !await ask(`Remove ${plural(appIds.length, 'app')} from ${deviceIds ? plural(deviceIds.length, 'PC') : 'every PC'}?`, 'Users get a notification when it\'s done.', { ok: 'Remove', danger: true })) return;
     const r = await api('catalog/jobs', { method: 'POST', body: JSON.stringify({ appIds, deviceIds, uninstall }) });
-    $('appjob-sent').textContent = `${uninstall ? 'Removing' : 'Installing'} on ${r.devices} PC${r.devices === 1 ? '' : 's'}. Users get a notification when it's done.`;
-    $('appjob-sent').hidden = false;
-    setTimeout(() => { $('appjob-sent').hidden = true; }, 6000);
+    closeDrawer();
+    toast(`${uninstall ? 'Removing' : 'Installing'} on ${plural(r.devices, 'PC')}. Users get a notification when it's done.`, 'ok');
   });
 
   // ---------- Imaging ----------
@@ -726,60 +1208,73 @@
       el('td', { class: 'name', title: `SHA-256 ${s.sha256}` }, s.name, el('div', { class: 'muted small' }, s.fileName)),
       el('td', {}, s.editions.map((e) => e.name).join(', ')),
       el('td', {}, gb(s.sizeBytes)),
-      el('td', {}, admin ? el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
-        if (!window.confirm(`Delete ${s.name}?`)) return;
+      el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: 'Delete ISO', icon: 'trash-2', danger: true, onclick: async () => {
+        if (!await ask(`Delete ${s.name}?`, 'Images made from it can\'t be built again until you upload it again.', { ok: 'Delete ISO', danger: true })) return;
         await api(`imaging/sources/${s.id}`, { method: 'DELETE' });
         loadImaging();
-      } }, 'Delete') : ''))));
+      } }], `Actions for ${s.name}`) : null))));
     $('driver-packs').replaceChildren(...imaging.drivers.map((d) => el('tr', {},
       el('td', { class: 'name' }, d.name, el('div', { class: 'muted small' }, d.fileName)),
       el('td', {}, bytes(d.sizeBytes)),
-      el('td', {}, admin ? el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
-        if (!window.confirm(`Delete ${d.name}?`)) return;
+      el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: 'Delete drivers', icon: 'trash-2', danger: true, onclick: async () => {
+        if (!await ask(`Delete ${d.name}?`, '', { ok: 'Delete', danger: true })) return;
         await api(`imaging/drivers/${d.id}`, { method: 'DELETE' });
         loadImaging();
-      } }, 'Delete') : ''))));
+      } }], `Actions for ${d.name}`) : null))));
 
     const builders = imaging.builders.filter((b) => b.scriptsAllowed !== false);
+    const pickBuilder = (anchor, i, inspect) => {
+      if (!builders.length) { toast('Images are built on a Windows PC with the agent (not one installed with ALLOWSCRIPTS=0). Enrol one first.'); return; }
+      openMenu(anchor, [{ label: inspect ? 'Read its apps on' : 'Build on' },
+        ...builders.map((b) => ({ label: b.hostname, icon: 'monitor', sub: b.live ? 'Online' : 'Offline', onclick: () => buildImage(i, b, inspect) }))]);
+    };
     $('images').replaceChildren(...imaging.images.map((i) => {
-      const source = imaging.sources.find((s) => s.id === i.sourceId);
-      const picker = el('select', { class: 'group-select', 'aria-label': 'Build on' },
-        ...builders.map((b) => el('option', { value: b.id }, `${b.hostname}${b.live ? '' : ' (offline)'}`)));
-      if (i.builderId && builders.some((b) => b.id === i.builderId)) picker.value = i.builderId;
+      const source = imaging.sources.find((src) => src.id === i.sourceId);
       const busy = i.status === 'building' || i.status === 'inspecting';
-      return el('tr', {},
+      const build = admin && !busy ? el('button', { type: 'button', class: 'btn small', 'aria-haspopup': 'menu' }, icon('play'), i.builtVersion ? 'Build again' : 'Build') : null;
+      build?.addEventListener('click', (e) => { e.stopPropagation(); pickBuilder(build, i, false); });
+      return clickableRow(el('tr', {},
         el('td', { class: 'name' }, i.name),
-        el('td', {}, i.editionName, el('div', { class: 'muted small' }, source?.name ?? 'ISO deleted')),
+        el('td', {}, i.editionName, el('span', { class: 'sub-line' }, source?.name ?? 'ISO deleted')),
         el('td', {}, imageStatus(i)),
-        el('td', {}, i.builtAt ? `${ago(i.builtAt)} · ${gb(i.files.filter((f) => f.name === 'install.wim').reduce((a, f) => a + f.sizeBytes, 0))}` : '–'),
-        el('td', {}, el('div', { class: 'row-actions' },
-          admin && !busy && builders.length ? picker : null,
-          admin && !busy ? el('button', { type: 'button', class: 'btn small primary', onclick: async () => {
-            if (!picker.value) return;
-            await api(`imaging/images/${i.id}/build`, { method: 'POST', body: JSON.stringify({ deviceId: picker.value }) });
-            showNotice(`Building on ${picker.selectedOptions[0].textContent}. It takes 20–60 minutes and needs about 3 times the ISO's size free on that PC.`);
-            loadImaging();
-          } }, i.builtVersion ? 'Build again' : 'Build') : null,
-          admin && !busy && !i.inspection ? el('button', { type: 'button', class: 'btn small', title: 'Find out exactly which apps this edition installs, so you can choose', onclick: async () => {
-            if (!picker.value) return;
-            await api(`imaging/images/${i.id}/build`, { method: 'POST', body: JSON.stringify({ deviceId: picker.value, inspect: true }) });
-            showNotice(`${picker.selectedOptions[0].textContent} is reading the image's apps. Then open Edit to choose.`);
-            loadImaging();
-          } }, 'Read its apps') : null,
-          i.builtVersion ? el('a', { class: 'btn small', href: `/api/admin/imaging/images/${i.id}/usb`, title: 'A ZIP of the files to copy onto a FAT32 USB drive' }, 'USB files') : null,
-          el('button', { type: 'button', class: 'btn small', onclick: () => editImage(i) }, admin ? 'Edit' : 'View'),
-          el('button', { type: 'button', class: 'btn small', onclick: async () => {
-            const r = await fetch(`/api/admin/imaging/images/${i.id}/log`, { headers: { 'X-DeviceHaven': '1' } });
-            const text = await r.text();
-            showNotice(text ? text.trim().split('\n').slice(-6).join(' · ') : 'Nothing logged yet.', true);
-          } }, 'Log'))));
+        el('td', {}, i.builtAt ? ago(i.builtAt) : '–', i.builtAt ? el('span', { class: 'sub-line' }, gb(i.files.filter((f) => f.name === 'install.wim').reduce((a, f) => a + f.sizeBytes, 0))) : null),
+        el('td', { class: 'actions-cell' }, build,
+          i.builtVersion ? el('a', { class: 'btn small', href: `/api/admin/imaging/images/${i.id}/usb`, title: 'A ZIP of the files to copy onto a FAT32 USB drive' }, icon('download'), 'USB files') : null,
+          moreMenu((b) => [
+            { label: admin ? 'Edit' : 'View', icon: admin ? 'pencil' : 'eye', onclick: () => editImage(i) },
+            admin && !busy && !i.inspection ? { label: 'Read its apps', icon: 'scan-search', onclick: () => pickBuilder(b, i, true) } : null,
+            { label: 'See the answer file', icon: 'external-link', href: `/api/admin/imaging/images/${i.id}/autounattend.xml`, target: '_blank' },
+            { label: 'Show the build log', icon: 'scroll-text', onclick: () => showImageLog(i) },
+            admin ? '-' : null,
+            admin ? { label: 'Delete image', icon: 'trash-2', danger: true, onclick: () => deleteImage(i) } : null,
+          ], `Actions for ${i.name}`))), () => editImage(i));
     }));
-    if (!builders.length && admin && imaging.images.length) showNotice('Images are built on a Windows PC with the agent (not installed with ALLOWSCRIPTS=0). Enrol one first.');
     $('no-images').hidden = imaging.images.length > 0;
     if (admin) loadNetwork().catch(() => {});
     clearTimeout(imagingTimer);
     if (imaging.images.some((i) => i.status === 'building' || i.status === 'inspecting'))
       imagingTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadImaging(); }, 5000);
+  }
+
+  async function buildImage(i, b, inspect) {
+    await api(`imaging/images/${i.id}/build`, { method: 'POST', body: JSON.stringify({ deviceId: b.id, inspect }) });
+    toast(inspect ? `${b.hostname} is reading the image's apps. Then open the image to choose which to leave out.`
+      : `Building on ${b.hostname}. It takes 20 to 60 minutes and needs about 3 times the ISO's size free on that PC.`, 'ok');
+    loadImaging();
+  }
+
+  async function showImageLog(i) {
+    const r = await fetch(`/api/admin/imaging/images/${i.id}/log`, { headers: { 'X-DeviceHaven': '1' } });
+    const text = (await r.text()).trim();
+    openDrawer(el('div', { class: 'dest-form' }, text ? el('pre', { class: 'output tall' }, text) : el('p', { class: 'muted' }, 'Nothing logged yet.')), `Build log: ${i.name}`, { wide: true });
+  }
+
+  async function deleteImage(i) {
+    if (!await ask(`Delete the image "${i.name}"?`, 'USB drives already made still work until their enrolment code runs out.', { ok: 'Delete image', danger: true })) return;
+    await api(`imaging/images/${i.id}`, { method: 'DELETE' });
+    if (inDrawer($('image-form'))) closeDrawer();
+    editingImage = null;
+    loadImaging();
   }
 
   // Network installs
@@ -813,7 +1308,7 @@
           imagePick, diskPick,
           el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
             if (!imagePick.value) { showNotice('Build an image first.'); return; }
-            if (!window.confirm(`Erase disk ${diskPick.value} of the PC showing code ${sess.code} and install ${imagePick.selectedOptions[0].textContent}?`)) return;
+            if (!await ask(`Erase disk ${diskPick.value} and install ${imagePick.selectedOptions[0].textContent}?`, `On the PC showing code ${sess.code}. Everything on that disk is deleted.`, { ok: 'Erase and install', danger: true })) return;
             await api(`imaging/network/${sess.id}/approve`, { method: 'POST', body: JSON.stringify({ imageId: imagePick.value, diskNumber: Number(diskPick.value) }) });
             loadNetwork();
           } }, 'Erase and install'),
@@ -840,13 +1335,16 @@
     $(bar).value = 0;
     try {
       await upload(`${path}?${new URLSearchParams({ fileName: file.name })}`, file, (f) => { $(bar).value = f; });
-      showNotice(`${file.name} uploaded.`);
+      toast(`${file.name} uploaded.`, 'ok');
       $(fileInput).value = '';
+      closeDrawer();
       loadImaging();
     } catch { /* message shown */ } finally { $(bar).hidden = true; }
   }
   $('iso-upload').addEventListener('click', () => imagingUpload('iso-file', 'iso-progress', 'imaging/sources', 'Windows ISO'));
   $('drv-upload').addEventListener('click', () => imagingUpload('drv-file', 'drv-progress', 'imaging/drivers', 'driver ZIP'));
+  $('iso-open').addEventListener('click', () => openDrawer($('iso-form'), 'Upload a Windows ISO'));
+  $('drv-open').addEventListener('click', () => openDrawer($('drv-form'), 'Upload a driver pack'));
 
   // The image form
   function fillEditions(selected) {
@@ -889,7 +1387,7 @@
   }
 
   function editImage(i) {
-    if (!imaging.sources.length) { showNotice('Upload a Windows ISO first (below).'); return; }
+    if (!imaging.sources.length) { toast('Upload a Windows ISO first.'); openDrawer($('iso-form'), 'Upload a Windows ISO'); return; }
     editingImage = i;
     const s = i?.settings ?? {
       removeApps: imaging.apps.filter((a) => a.suggestRemoving).map((a) => a.name),
@@ -930,12 +1428,11 @@
     $('if-delete').hidden = !i;
     $('if-preview').hidden = !i;
     if (i) $('if-preview').href = `/api/admin/imaging/images/${i.id}/autounattend.xml`;
-    $('image-form').hidden = false;
-    $('image-form').scrollIntoView({ behavior: 'smooth' });
+    openDrawer($('image-form'), i ? i.name : 'New image', { wide: true, onClose: () => { editingImage = null; } });
   }
 
   $('img-new').addEventListener('click', () => editImage(null));
-  $('if-close').addEventListener('click', () => { $('image-form').hidden = true; editingImage = null; });
+  $('if-close').addEventListener('click', () => closeDrawer());
   $('if-enroll').addEventListener('change', () => { $('if-enroll-wrap').hidden = !$('if-enroll').checked; });
 
   function parseRegistry(text) {
@@ -980,19 +1477,12 @@
     const saved = editingImage
       ? await api(`imaging/images/${editingImage.id}`, { method: 'PUT', body: JSON.stringify(body) })
       : await api('imaging/images', { method: 'POST', body: JSON.stringify(body) });
-    showNotice(`Saved ${saved.name}. Build it on a Windows PC to make the USB files.`);
-    $('image-form').hidden = true;
-    editingImage = null;
+    toast(`Saved ${saved.name}. Build it on a Windows PC to make the USB files.`, 'ok');
+    closeDrawer();
     loadImaging();
   });
 
-  $('if-delete').addEventListener('click', async () => {
-    if (!editingImage || !window.confirm(`Delete the image "${editingImage.name}"? USB drives already made still work until their enrolment code runs out.`)) return;
-    await api(`imaging/images/${editingImage.id}`, { method: 'DELETE' });
-    $('image-form').hidden = true;
-    editingImage = null;
-    loadImaging();
-  });
+  $('if-delete').addEventListener('click', () => { if (editingImage) deleteImage(editingImage); });
 
   // ---------- Scheduled jobs ----------
 
@@ -1047,21 +1537,25 @@
     state.schedules = data.schedules;
     $('sj-zone').textContent = `Times are in the server's time zone: ${data.timeZone}.`;
     const admin = state.me?.role === 'admin';
-    $('schedules').replaceChildren(...data.schedules.map((j) => el('tr', { class: j.enabled ? '' : 'muted' },
-      el('td', { class: 'name' }, j.name),
-      el('td', {}, jobText(j), j.wakeFirst ? el('div', { class: 'muted small' }, 'Wakes PCs 5 minutes first') : null),
+    const runNow = async (j) => {
+      if (!await ask(`Run "${j.name}" now?`, `On ${targetText(j.targets)}.`, { ok: 'Run now' })) return;
+      const r = await api(`schedules/${j.id}/run`, { method: 'POST' });
+      toast(r.result, 'ok');
+      loadSchedules();
+    };
+    $('schedules').replaceChildren(...data.schedules.map((j) => clickableRow(el('tr', {},
+      el('td', {}, el('span', { class: 'name' }, j.name), j.enabled ? null : el('span', { class: 'pill paused' }, 'Paused')),
+      el('td', {}, jobText(j), j.wakeFirst ? el('span', { class: 'sub-line' }, 'Wakes PCs 5 minutes first') : null),
       el('td', {}, targetText(j.targets)),
       el('td', {}, whenText(j.when)),
-      el('td', {}, j.enabled && j.nextRunAt ? new Date(j.nextRunAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : (j.enabled ? '–' : 'Paused')),
-      el('td', {}, j.lastRunAt ? ago(j.lastRunAt) : 'Not yet', j.lastResult ? el('div', { class: 'muted small' }, j.lastResult) : null),
-      el('td', {}, el('div', { class: 'row-actions' },
-        admin ? el('button', { type: 'button', class: 'btn small', onclick: async () => {
-          if (!window.confirm(`Run "${j.name}" now?`)) return;
-          const r = await api(`schedules/${j.id}/run`, { method: 'POST' });
-          showNotice(r.result);
-          loadSchedules();
-        } }, 'Run now') : null,
-        el('button', { type: 'button', class: 'btn small', onclick: () => editSchedule(j) }, admin ? 'Edit' : 'View'))))));
+      el('td', {}, j.enabled && j.nextRunAt ? new Date(j.nextRunAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '–'),
+      el('td', {}, j.lastRunAt ? ago(j.lastRunAt) : el('span', { class: 'muted' }, 'Not yet'), j.lastResult ? el('span', { class: 'sub-line' }, j.lastResult) : null),
+      el('td', { class: 'actions-cell' }, moreMenu([
+        admin ? { label: 'Run now', icon: 'play', onclick: () => runNow(j) } : null,
+        { label: admin ? 'Edit' : 'View', icon: admin ? 'pencil' : 'eye', onclick: () => editSchedule(j) },
+        admin ? '-' : null,
+        admin ? { label: 'Delete job', icon: 'trash-2', danger: true, onclick: () => deleteSchedule(j) } : null,
+      ], `Actions for ${j.name}`))), () => editSchedule(j))));
     $('no-schedules').hidden = data.schedules.length > 0;
     fillScheduleChoices();
     if (!editingSchedule) resetScheduleForm();
@@ -1134,10 +1628,18 @@
     $('sj-delete').hidden = false;
     $('sj-cancel').hidden = false;
     syncScheduleForm();
-    $('schedule-form').scrollIntoView({ behavior: 'smooth' });
+    openDrawer($('schedule-form'), j.name, { onClose: resetScheduleForm });
   }
 
-  $('sj-cancel').addEventListener('click', resetScheduleForm);
+  async function deleteSchedule(j) {
+    if (!await ask(`Delete "${j.name}"?`, 'Jobs it already sent to PCs still run.', { ok: 'Delete job', danger: true })) return;
+    await api(`schedules/${j.id}`, { method: 'DELETE' });
+    if (inDrawer($('schedule-form'))) closeDrawer();
+    loadSchedules();
+  }
+
+  $('sj-cancel').addEventListener('click', () => closeDrawer());
+  $('sj-new').addEventListener('click', () => { resetScheduleForm(); openDrawer($('schedule-form'), 'New scheduled job', { onClose: resetScheduleForm }); });
 
   $('schedule-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1168,17 +1670,12 @@
     const saved = editingSchedule
       ? await api(`schedules/${editingSchedule.id}`, { method: 'PUT', body: JSON.stringify(body) })
       : await api('schedules', { method: 'POST', body: JSON.stringify(body) });
-    showNotice(saved.nextRunAt ? `Saved. Next run: ${new Date(saved.nextRunAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.` : 'Saved.');
-    resetScheduleForm();
+    toast(saved.nextRunAt ? `Saved ${saved.name ?? 'the job'}. Next run ${new Date(saved.nextRunAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.` : 'Saved.', 'ok');
+    closeDrawer();
     loadSchedules();
   });
 
-  $('sj-delete').addEventListener('click', async () => {
-    if (!editingSchedule || !window.confirm(`Delete "${editingSchedule.name}"? Jobs it already sent still run.`)) return;
-    await api(`schedules/${editingSchedule.id}`, { method: 'DELETE' });
-    resetScheduleForm();
-    loadSchedules();
-  });
+  $('sj-delete').addEventListener('click', () => { if (editingSchedule) deleteSchedule(editingSchedule); });
 
   // ---------- Your own packages ----------
 
@@ -1199,10 +1696,10 @@
         if (x.status === 200) { resolve(body); return; }
         if (x.status === 401) startAuth();
         const message = body?.message || `Upload failed (${x.status})`;
-        showNotice(message);
+        toast(message, 'error');
         reject(new Error(message));
       };
-      x.onerror = () => { showNotice('The upload stopped: the connection to the server was lost.'); reject(new Error('network')); };
+      x.onerror = () => { toast('The upload stopped: the connection to the server was lost.', 'error'); reject(new Error('network')); };
       x.send(file);
     });
   }
@@ -1214,10 +1711,10 @@
 
   function packageCounts(p) {
     const parts = [];
-    if (p.installed) parts.push(`${p.installed} installed`);
-    if (p.waiting) parts.push(`${p.waiting} waiting`);
-    if (p.failed) parts.push(`${p.failed} failed`);
-    return parts.join(' · ') || '–';
+    if (p.installed) parts.push(el('span', { class: 'pill ok' }, `${p.installed} installed`));
+    if (p.waiting) parts.push(el('span', { class: 'pill' }, `${p.waiting} waiting`));
+    if (p.failed) parts.push(el('span', { class: 'pill failed' }, `${p.failed} failed`));
+    return parts.length ? el('span', {}, ...parts) : '–';
   }
 
   async function loadPackages() {
@@ -1225,14 +1722,20 @@
     const data = await api('packages');
     state.packages = data.packages;
     state.packageMaxMB = data.maxMB;
-    $('packages').replaceChildren(...data.packages.map((p) => el('tr', {},
+    const admin = state.me?.role === 'admin';
+    $('packages').replaceChildren(...data.packages.map((p) => clickableRow(el('tr', {},
       el('td', { class: 'name' }, p.name),
       el('td', {}, p.version),
-      el('td', {}, p.kind.toUpperCase()),
+      el('td', {}, el('span', { class: 'pill' }, p.kind.toUpperCase())),
       el('td', {}, bytes(p.sizeBytes)),
       el('td', {}, groupNames(p.groupIds)),
-      el('td', { class: p.failed ? 'warn' : '' }, packageCounts(p)),
-      el('td', {}, el('button', { type: 'button', class: 'btn small', onclick: () => showPackage(p.id) }, 'Open')))));
+      el('td', {}, packageCounts(p)),
+      el('td', { class: 'actions-cell' }, moreMenu([
+        { label: 'Open', icon: 'chevron-right', onclick: () => showPackage(p.id) },
+        admin ? { label: 'Edit settings', icon: 'pencil', onclick: () => editPackage(p) } : null,
+        admin ? '-' : null,
+        admin ? { label: 'Delete package', icon: 'trash-2', danger: true, onclick: () => deletePackage(p) } : null,
+      ], `Actions for ${p.name}`))), () => showPackage(p.id))));
     $('no-packages').hidden = data.packages.length > 0;
     if (!editingPackage) resetPackageForm();
     if (openPackage) showPackage(openPackage, false);
@@ -1271,7 +1774,7 @@
     $('pkg-save').textContent = 'Save settings';
     $('pkg-cancel').hidden = false;
     groupBoxes(p.groupIds);
-    $('pkg-form').scrollIntoView({ behavior: 'smooth' });
+    openDrawer($('pkg-form'), `Settings for ${p.name}`, { onClose: resetPackageForm });
   }
 
   $('pkg-file').addEventListener('change', () => {
@@ -1283,7 +1786,8 @@
     $('pkg-uninstall').placeholder = exe ? 'e.g. /S' : '/qn /norestart';
   });
 
-  $('pkg-cancel').addEventListener('click', resetPackageForm);
+  $('pkg-cancel').addEventListener('click', () => closeDrawer());
+  $('pkg-new').addEventListener('click', () => { resetPackageForm(); openDrawer($('pkg-form'), 'Upload a package', { onClose: resetPackageForm }); });
 
   $('pkg-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1312,10 +1816,8 @@
       catch { return; }
       finally { bar.hidden = true; $('pkg-save').disabled = false; }
     }
-    $('pkg-saved').textContent = editingPackage ? 'Saved' : `Uploaded ${saved.name}`;
-    $('pkg-saved').hidden = false;
-    setTimeout(() => { $('pkg-saved').hidden = true; }, 4000);
-    resetPackageForm();
+    toast(editingPackage ? `Saved ${saved.name}.` : `Uploaded ${saved.name}.`, 'ok');
+    closeDrawer();
     await loadPackages();
     showPackage(saved.id);
   });
@@ -1328,15 +1830,17 @@
 
   async function showPackage(id, scroll = true) {
     let data;
-    try { data = await api(`packages/${id}`); } catch { openPackage = null; $('pkg-detail').hidden = true; return; }
+    try { data = await api(`packages/${id}`); } catch { if (inDrawer($('pkg-detail'))) closeDrawer(); openPackage = null; return; }
     const p = data.package;
     openPackage = p.id;
     $('pd-title').textContent = `${p.name} ${p.version}`;
     $('pd-meta').replaceChildren(
-      `${p.fileName} · ${p.kind.toUpperCase()} · ${bytes(p.sizeBytes)} · uploaded ${ago(p.addedAt)} by ${p.addedBy}`, el('br'),
-      'Install: ', el('code', {}, p.installArgs ?? '/qn /norestart'),
-      ' · Programs list name: ', p.detectName ?? p.name, ' · Installs on its own in: ', groupNames(p.groupIds), el('br'),
-      'SHA-256 ', el('span', { class: 'fingerprint' }, p.sha256));
+      el('span', {}, 'File'), el('span', {}, `${p.fileName} (${p.kind.toUpperCase()}, ${bytes(p.sizeBytes)})`),
+      el('span', {}, 'Uploaded'), el('span', {}, `${ago(p.addedAt)} by ${p.addedBy}`),
+      el('span', {}, 'Install switches'), el('span', {}, el('code', {}, p.installArgs ?? '/qn /norestart')),
+      el('span', {}, 'Programs list name'), el('span', {}, p.detectName ?? p.name),
+      el('span', {}, 'Installs on its own in'), el('span', {}, groupNames(p.groupIds)),
+      el('span', {}, 'SHA-256'), el('code', { class: 'fingerprint' }, p.sha256));
     $('pd-devices').replaceChildren(...data.devices.map((d) => el('tr', {},
       el('td', { class: 'name' }, d.hostname),
       el('td', {}, d.action === 'install' ? 'Install' : 'Remove'),
@@ -1347,27 +1851,35 @@
     $('pd-none').hidden = data.devices.length > 0;
     $('pd-version').value = '';
     $('pd-file').value = '';
-    $('pkg-detail').hidden = false;
     if (scroll || !$('pd-pcs').children.length) pcCheckboxes('pd-pcs');
-    if (scroll) $('pkg-detail').scrollIntoView({ behavior: 'smooth' });
+    if (!inDrawer($('pkg-detail'))) {
+      if (!scroll) return;
+      openDrawer($('pkg-detail'), `${p.name} ${p.version}`, { wide: true, onClose: () => { openPackage = null; } });
+    } else drawerTitle(`${p.name} ${p.version}`);
     // Keep the per-PC results fresh while anything is still running.
     clearTimeout(showPackage.timer);
     if (data.devices.some((d) => d.status === 'pending' || d.status === 'sent'))
       showPackage.timer = setTimeout(() => { if (openPackage === p.id && !$('view-packages').hidden) loadPackages(); }, 5000);
   }
 
-  $('pd-close').addEventListener('click', () => { openPackage = null; $('pkg-detail').hidden = true; });
+  $('pd-close').addEventListener('click', () => closeDrawer());
+
+  async function deletePackage(p) {
+    if (!await ask(`Delete ${p.name}?`, 'It stays installed on PCs that have it, but you won\'t be able to send it or remove it from here.', { ok: 'Delete package', danger: true })) return;
+    await api(`packages/${p.id}`, { method: 'DELETE' });
+    if (inDrawer($('pkg-detail'))) closeDrawer();
+    openPackage = null;
+    loadPackages();
+  }
 
   async function sendPackage(uninstall) {
     const p = state.packages.find((x) => x.id === openPackage);
     if (!p) return;
     const deviceIds = chosenDevices('pd-pcs');
     if (deviceIds && deviceIds.length === 0) { showNotice('Pick at least one PC.'); return; }
-    if (uninstall && !window.confirm(`Remove ${p.name} from ${deviceIds ? deviceIds.length : 'every'} PC?`)) return;
+    if (uninstall && !await ask(`Remove ${p.name} from ${deviceIds ? plural(deviceIds.length, 'PC') : 'every PC'}?`, '', { ok: 'Remove', danger: true })) return;
     const r = await api(`packages/${p.id}/jobs`, { method: 'POST', body: JSON.stringify({ deviceIds, uninstall }) });
-    $('pd-sent').textContent = `${uninstall ? 'Removing from' : 'Installing on'} ${r.devices} PC${r.devices === 1 ? '' : 's'}.`;
-    $('pd-sent').hidden = false;
-    setTimeout(() => { $('pd-sent').hidden = true; }, 6000);
+    toast(`${uninstall ? 'Removing from' : 'Installing on'} ${plural(r.devices, 'PC')}.`, 'ok');
     loadPackages();
   }
 
@@ -1388,14 +1900,7 @@
     loadPackages();
   });
 
-  $('pd-delete').addEventListener('click', async () => {
-    const p = state.packages.find((x) => x.id === openPackage);
-    if (!p || !window.confirm(`Delete ${p.name}? It stays installed on PCs that have it, but you won't be able to send or remove it from here.`)) return;
-    await api(`packages/${p.id}`, { method: 'DELETE' });
-    openPackage = null;
-    $('pkg-detail').hidden = true;
-    loadPackages();
-  });
+  $('pd-delete').addEventListener('click', () => { const p = state.packages.find((x) => x.id === openPackage); if (p) deletePackage(p); });
 
   // ---------- Scripts ----------
 
@@ -1404,22 +1909,39 @@
   async function loadScripts() {
     state.scripts = await api('scripts');
     const admin = state.me?.role === 'admin';
-    $('scripts').replaceChildren(...state.scripts.map((s) => el('tr', {},
+    $('scripts').replaceChildren(...state.scripts.map((s) => clickableRow(el('tr', {},
       el('td', { class: 'name' }, s.name),
-      el('td', {}, s.description ?? ''),
+      el('td', {}, s.description ?? el('span', { class: 'muted' }, '–')),
       el('td', {}, `${s.timeoutSeconds} s`),
-      el('td', {}, `${ago(s.updatedAt)} by ${s.updatedBy}`),
-      el('td', {}, el('div', { class: 'row-actions' },
-        el('button', { type: 'button', class: 'btn small', onclick: () => editScript(s) }, admin ? 'Open' : 'View'),
-        admin ? el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
-          if (!window.confirm(`Delete the script "${s.name}"?`)) return;
-          await api(`scripts/${s.id}`, { method: 'DELETE' });
-          if (editingScript?.id === s.id) newScript();
-          loadScripts();
-        } }, 'Delete') : null)))));
+      el('td', {}, ago(s.updatedAt), el('span', { class: 'sub-line' }, `by ${s.updatedBy}`)),
+      el('td', { class: 'actions-cell' }, admin ? el('button', { type: 'button', class: 'btn small', onclick: () => openScript(s) }, icon('play'), 'Run') : null,
+        moreMenu([
+          { label: admin ? 'Open' : 'View', icon: admin ? 'pencil' : 'eye', onclick: () => openScript(s) },
+          admin ? '-' : null,
+          admin ? { label: 'Delete script', icon: 'trash-2', danger: true, onclick: async () => {
+            if (!await ask(`Delete the script "${s.name}"?`, 'Scheduled jobs that run it stop working.', { ok: 'Delete script', danger: true })) return;
+            await api(`scripts/${s.id}`, { method: 'DELETE' });
+            if (editingScript?.id === s.id) newScript();
+            loadScripts();
+          } } : null,
+        ], `Actions for ${s.name}`))), () => openScript(s))));
     $('no-scripts').hidden = state.scripts.length > 0;
-    pcCheckboxes('sf-pcs');
+    $('sf-pick').replaceChildren(el('option', { value: '' }, 'A new script'), ...state.scripts.map((x) => el('option', { value: x.id }, x.name)));
+    $('sf-pick').value = editingScript ? String(editingScript.id) : '';
   }
+
+  /** Opens the script editor in a side panel, ready to run on the given PCs. */
+  async function openScript(script, ids = null) {
+    if (!state.scripts) { try { await loadScripts(); } catch { /* shown */ } }
+    if (script) editScript(script); else newScript();
+    await pcCheckboxes('sf-pcs', ids);
+    if (!inDrawer($('script-form'))) openDrawer($('script-form'), script ? script.name : 'New script', { wide: true });
+  }
+  $('sf-open').addEventListener('click', () => openScript(null));
+  $('sf-pick').addEventListener('change', () => {
+    const picked = state.scripts.find((x) => String(x.id) === $('sf-pick').value);
+    if (picked) editScript(picked); else newScript();
+  });
 
   function editScript(s) {
     editingScript = s;
@@ -1428,7 +1950,8 @@
     $('sf-desc').value = s.description ?? '';
     $('sf-timeout').value = s.timeoutSeconds;
     $('sf-body').value = s.body;
-    $('script-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('sf-pick').value = String(s.id);
+    drawerTitle(s.name);
   }
 
   function newScript() {
@@ -1436,6 +1959,8 @@
     $('sf-title').textContent = 'New script';
     for (const id of ['sf-name', 'sf-desc', 'sf-body']) $(id).value = '';
     $('sf-timeout').value = 300;
+    $('sf-pick').value = '';
+    drawerTitle('New script');
   }
   $('sf-new').addEventListener('click', newScript);
 
@@ -1447,9 +1972,8 @@
       : await api('scripts', { method: 'POST', body });
     await loadScripts();
     const saved = state.scripts.find((s) => s.id === (editingScript?.id ?? r.id));
-    if (saved) { editingScript = saved; $('sf-title').textContent = saved.name; }
-    $('sf-saved').hidden = false;
-    setTimeout(() => { $('sf-saved').hidden = true; }, 2500);
+    if (saved) { editingScript = saved; $('sf-title').textContent = saved.name; $('sf-pick').value = String(saved.id); drawerTitle(saved.name); }
+    toast(`Saved ${saved?.name ?? 'the script'} to the library.`, 'ok');
   });
 
   $('script-form').addEventListener('submit', async (e) => {
@@ -1458,9 +1982,11 @@
     if (deviceIds && deviceIds.length === 0) { showNotice('Pick at least one PC.'); return; }
     const count = deviceIds ? deviceIds.length : state.devices.filter((d) => !d.revoked).length;
     const name = $('sf-name').value.trim() || 'Quick script';
-    if (!window.confirm(`Run "${name}" as SYSTEM on ${count} PC${count === 1 ? '' : 's'}?`)) return;
+    if (!await ask(`Run "${name}" on ${plural(count, 'PC')}?`, 'It runs as SYSTEM, with full control of each PC.', { ok: 'Run now' })) return;
     const r = await api('scripts/run', { method: 'POST', body: JSON.stringify({ name, body: $('sf-body').value, timeoutSeconds: Number($('sf-timeout').value), deviceIds }) });
-    showScriptResults(name, r.jobs);
+    closeDrawer();
+    if ($('view-scripts').hidden) location.hash = 'scripts';
+    setTimeout(() => showScriptResults(name, r.jobs), 0);
   });
 
   function showScriptResults(name, jobs) {
@@ -1476,7 +2002,7 @@
         if (c.status === 'sent') status.textContent = 'Running…';
         if (c.status === 'done' || c.status === 'failed') {
           status.className = `pill ${c.status === 'done' ? 'approved' : 'failed'}`;
-          status.textContent = c.status === 'done' ? `Finished · ${c.result}` : `Failed · ${c.result ?? ''}`;
+          status.textContent = c.status === 'done' ? `Finished: ${c.result}` : `Failed: ${c.result ?? ''}`;
           out.textContent = c.output || '(no output)';
           out.hidden = false;
         }
@@ -1488,19 +2014,14 @@
 
   // ---------- Messages and restarts ----------
 
-  function fillTargets() {
-    for (const id of ['msg-targets', 'restart-targets']) {
-      const active = state.devices.filter((d) => !d.revoked);
-      $(id).replaceChildren(
-        el('label', {}, el('input', { type: 'checkbox', value: 'all', checked: 'checked', 'data-all': '1' }), `All devices (${active.length})`),
-        ...active.map((d) => el('label', {}, el('input', { type: 'checkbox', value: d.id }), d.hostname)));
-    }
+  async function openMessage(ids = null) {
+    await pcCheckboxes('msg-targets', ids);
+    openDrawer($('message-form'), ids?.length === 1 ? `Message ${hostOf(ids[0])}` : 'Send a message');
   }
 
-  function chosenDevices(containerId) {
-    const boxes = [...$(containerId).querySelectorAll('input[type=checkbox]')];
-    if (boxes.find((b) => b.dataset.all)?.checked) return null;   // all
-    return boxes.filter((b) => b.checked && !b.dataset.all).map((b) => b.value);
+  async function openRestart(ids = null) {
+    await pcCheckboxes('restart-targets', ids);
+    openDrawer($('restart-form'), ids?.length === 1 ? `Restart ${hostOf(ids[0])}` : 'Ask PCs to restart');
   }
 
   $('message-form').addEventListener('submit', async (e) => {
@@ -1509,10 +2030,9 @@
     if (deviceIds && deviceIds.length === 0) { showNotice('Pick at least one PC.'); return; }
     const r = await api('commands/broadcast', { method: 'POST', body: JSON.stringify({
       kind: 'notify', title: $('msg-title').value.trim() || null, message: $('msg-body').value.trim(), deviceIds }) });
-    $('msg-sent').textContent = `Sent to ${r.devices} PC${r.devices === 1 ? '' : 's'}`;
-    $('msg-sent').hidden = false;
     $('msg-body').value = '';
-    setTimeout(() => { $('msg-sent').hidden = true; }, 4000);
+    closeDrawer();
+    toast(`Message sent to ${plural(r.devices, 'PC')}. It shows at their next check-in, or within seconds on a live connection.`, 'ok');
   });
 
   $('restart-form').addEventListener('submit', async (e) => {
@@ -1521,16 +2041,15 @@
     if (deviceIds && deviceIds.length === 0) { showNotice('Pick at least one PC.'); return; }
     const r = await api('commands/broadcast', { method: 'POST', body: JSON.stringify({
       kind: 'restart.request', deadlineMinutes: Number($('restart-within').value), message: $('restart-reason').value.trim() || null, deviceIds }) });
-    $('restart-sent').textContent = `Restart requested on ${r.devices} PC${r.devices === 1 ? '' : 's'}`;
-    $('restart-sent').hidden = false;
-    setTimeout(() => { $('restart-sent').hidden = true; }, 4000);
+    closeDrawer();
+    toast(`Restart requested on ${plural(r.devices, 'PC')}.`, 'ok');
   });
 
   // ---------- Device details ----------
 
   async function sendCommand(id, body, doneText) {
     await api(`devices/${id}/commands`, { method: 'POST', body: JSON.stringify(body) });
-    showNotice(doneText);
+    toast(doneText, 'ok');
     openDevice(id);
   }
 
@@ -1750,8 +2269,8 @@
     const out = el('div', { class: 'tools-out' });
     const blocked = d.scriptsAllowed === false;
     const note = blocked
-      ? el('div', { class: 'callout warn' }, 'This PC was installed with ALLOWSCRIPTS=0, so it refuses scripts and remote tools. App installs still work.')
-      : el('p', { class: 'muted small' }, d.live ? 'Live: answers within seconds.' : `Answers at its next check-in (within ${state.settings.checkInSeconds} s), or within seconds once its live connection is up.`);
+      ? el('div', { class: 'callout warn' }, icon('circle-alert', 'sm'), 'This PC was installed with ALLOWSCRIPTS=0, so it refuses scripts and remote tools. App installs still work.')
+      : el('p', { class: 'muted small' }, d.live ? 'Live connection: answers within seconds.' : `Answers at its next check-in (within ${state.settings.checkInSeconds} seconds), or within seconds once its live connection is up.`);
 
     async function run(body, label, render) {
       out.replaceChildren(el('p', { class: 'muted' }, `${label}: waiting for ${d.hostname}…`));
@@ -1779,7 +2298,7 @@
         text: `${p.name} ${p.pid}`,
         row: el('tr', {}, el('td', { class: 'name' }, p.name), el('td', {}, p.pid), el('td', {}, bytes(p.memoryBytes)), el('td', {}, `${p.cpuSeconds} s`),
           el('td', {}, el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
-            if (!window.confirm(`Stop ${p.name} (${p.pid}) on ${d.hostname}? Unsaved work in it will be lost.`)) return;
+            if (!await ask(`Stop ${p.name} on ${d.hostname}?`, `Process ${p.pid}. Unsaved work in it will be lost.`, { ok: 'Stop process', danger: true })) return;
             await run({ kind: 'system.kill', pid: p.pid, name: p.name }, `Stopping ${p.name}`, (k) => { showNotice(k.result); processes(); });
           } }, 'Stop'))),
       })), true));
@@ -1824,17 +2343,16 @@
     const runScript = async () => {
       if (!scriptSelect.value) { showNotice('Choose a saved script first (write them on the Scripts page).'); return; }
       const name = scriptSelect.selectedOptions[0].textContent;
-      if (!window.confirm(`Run "${name}" as SYSTEM on ${d.hostname}?`)) return;
+      if (!await ask(`Run "${name}" on ${d.hostname}?`, 'It runs as SYSTEM, with full control of the PC.', { ok: 'Run now' })) return;
       out.replaceChildren(el('p', { class: 'muted' }, `Running ${name} on ${d.hostname}…`));
       const r = await api('scripts/run', { method: 'POST', body: JSON.stringify({ scriptId: Number(scriptSelect.value), deviceIds: [d.id] }) });
       const c = await waitForCommand(r.jobs[0].commandId, null, 65 * 60 * 1000);
-      out.replaceChildren(el('p', {}, el('span', { class: `pill ${c.status === 'done' ? 'approved' : 'failed'}` }, `${name} · ${c.result ?? c.status}`)),
+      out.replaceChildren(el('p', {}, el('span', { class: `pill ${c.status === 'done' ? 'approved' : 'failed'}` }, `${name}: ${c.result ?? c.status}`)),
         el('pre', { class: 'output' }, c.output || '(no output)'));
     };
 
     return [
-      el('h3', {}, 'Remote tools'),
-      note,
+      el('div', {}, el('h2', {}, 'Remote tools'), note),
       el('div', { class: 'tools-bar' },
         el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: processes }, 'Processes'),
         el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: services }, 'Services'),
@@ -1849,38 +2367,155 @@
     ];
   }
 
-  async function openDevice(id) {
-    const [detail, upd, jobs] = await Promise.all([api(`devices/${id}`), api(`devices/${id}/updates`), api(`devices/${id}/commands`)]);
+  // ---------- One device's page ----------
+
+  let pageDevice = null;
+  let deviceTab = 'overview';
+
+  function openDevice(id) {
+    if (location.hash === `#device/${id}`) renderDevicePage(id);
+    else location.hash = `device/${id}`;
+  }
+
+  function scoreRing(score) {
+    const C = 2 * Math.PI * 27;
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 64 64');
+    svg.setAttribute('aria-hidden', 'true');
+    const circle = (cls) => {
+      const c = document.createElementNS(SVGNS, 'circle');
+      for (const [k, v] of [['cx', 32], ['cy', 32], ['r', 27], ['class', cls]]) c.setAttribute(k, v);
+      return c;
+    };
+    const fill = circle('fill');
+    fill.setAttribute('stroke-dasharray', `0 ${C}`);
+    svg.append(circle('track'), fill);
+    if (score != null) requestAnimationFrame(() => requestAnimationFrame(() => fill.setAttribute('stroke-dasharray', `${(score / 100) * C} ${C}`)));
+    return el('div', { class: `ring ${scoreClass(score)}`, title: score == null ? 'Security score not reported yet' : `Security score ${score} out of 100` },
+      svg, el('span', {}, score == null ? '–' : String(score), el('small', {}, 'Security')));
+  }
+
+  const fact = (label, value) => el('div', {}, el('span', {}, label), value ?? '–');
+  const cardWith = (title, sub, ...body) => el('div', { class: 'card' },
+    el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, title), sub ? el('p', { class: 'muted small' }, sub) : null)), ...body);
+  const simpleTable = (headers, rows) => el('div', { class: 'table-wrap' }, el('table', {},
+    el('thead', {}, el('tr', {}, ...headers.map((h) => el('th', {}, h)))), el('tbody', {}, ...rows)));
+  const noInventory = () => el('div', { class: 'card' }, el('div', { class: 'empty-state' }, icon('clock'), el('strong', {}, 'No inventory yet'),
+    el('span', {}, 'This PC sends it with its first full scan. Choose Scan now to ask for it.')));
+
+  async function renderDevicePage(id) {
+    if (!id) { location.hash = 'devices'; return; }
+    const page = $('dv-page');
+    if (pageDevice !== id) {
+      deviceTab = 'overview';
+      page.replaceChildren(el('div', { class: 'card' }, el('p', { class: 'empty' }, 'Loading…')));
+    }
+    pageDevice = id;
+    let detail, upd, jobs, sec;
+    try {
+      [detail, upd, jobs, sec] = await Promise.all([api(`devices/${id}`), api(`devices/${id}/updates`), api(`devices/${id}/commands`),
+        api(`devices/${id}/security`).catch(() => null)]);
+    } catch {
+      page.replaceChildren(el('div', { class: 'card' }, el('div', { class: 'empty-state' }, icon('monitor'), el('strong', {}, 'This PC isn\'t here any more'),
+        el('span', {}, 'It may have been removed.'), el('a', { href: '#devices', class: 'btn small' }, 'Back to devices'))));
+      return;
+    }
+    if (pageDevice !== id || $('view-device').hidden) return;
     const d = detail.device;
     const inv = detail.inventory;
-    $('d-name').textContent = d.hostname;
-    const fact = (label, value) => el('div', {}, el('span', {}, label), value ?? '–');
-    const parts = [
-      el('div', { class: 'facts' },
-        fact('Status', isOnline(d) ? 'Online' : 'Offline'),
-        fact('Last seen', ago(d.lastSeen)),
-        fact('Enrolled', new Date(d.enrolledAt).toLocaleString()),
-        fact('Agent version', d.agentVersion),
-        fact('Operating system', inv ? `${inv.osName} ${inv.osBuild ?? ''}` : d.osName),
-        fact('Manufacturer', inv?.manufacturer),
-        fact('Model', inv?.model),
-        fact('Serial number', inv?.serialNumber),
-        fact('Processor', inv ? `${inv.cpuName ?? 'Unknown'} (${inv.cpuCores} threads)` : null),
-        fact('Memory', inv ? bytes(inv.totalMemoryBytes) : null),
-        fact('Signed-in user', inv?.loggedOnUser),
-        fact('Virus protection', inv?.defenderRealTimeOn == null ? 'Unknown or another product' : inv.defenderRealTimeOn ? 'Defender on' : 'Defender real-time protection OFF'),
-        fact('IP address', d.primaryIp ?? inv?.primaryIpv4),
-        fact('Connected from', d.lastIp),
-        fact('Inventory updated', detail.inventoryAt ? ago(detail.inventoryAt) : 'Not yet')),
-    ];
-    // Actions
-    const msgInput = el('input', { type: 'text', maxlength: '500', placeholder: 'Message to show on this PC' });
-    const restartSelect = el('select', {}, ...[['30', '30 minutes'], ['120', '2 hours'], ['240', '4 hours'], ['1440', '24 hours']]
-      .map(([v, t]) => el('option', v === '240' ? { value: v, selected: 'selected' } : { value: v }, t)));
-    const groupSelect = el('select', { class: 'group-select', 'aria-label': 'Group' },
-      ...state.groups.map((g) => el('option', g.id === d.groupId ? { value: g.id, selected: 'selected' } : { value: g.id }, g.name)));
-    if (state.me?.role !== 'admin') groupSelect.disabled = true;
-    const groupNote = el('span', { class: 'muted small' });
+    const admin = state.me?.role === 'admin';
+    const on = isOnline(d);
+    document.title = `${d.hostname} | DeviceHaven`;
+
+    // Header
+    const probs = problemsFor(d.id);
+    const remoteBtn = admin ? el('div', { class: 'btn-group' },
+      el('button', { type: 'button', class: 'btn primary', onclick: () => openRemote(d, false) }, icon('screen-share'), 'Remote screen'),
+      el('button', { type: 'button', class: 'btn primary', 'aria-label': 'More ways to connect', onclick: (e) => openMenu(e.currentTarget, [
+        { label: 'View only (no control)', icon: 'eye', onclick: () => openRemote(d, true) }]) }, icon('chevron-down'))) : null;
+    const head = el('div', { class: 'card dev-head' },
+      scoreRing(sec?.score ?? null),
+      el('div', {},
+        el('div', { class: 'dev-title' }, el('h1', {}, d.hostname),
+          el('span', { class: `status ${on ? 'ok' : 'off'}` }, on ? 'Online' : 'Offline'),
+          d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null,
+          outdated(d) ? el('span', { class: 'pill' }, 'Agent update available') : null,
+          ...probs.map((p) => el('span', { class: 'pill warn', title: p.message }, kindNames[p.kind] ?? p.title))),
+        el('div', { class: 'dev-meta' },
+          el('span', {}, icon('monitor'), inv ? `${inv.osName}${inv.osBuild ? ` (${inv.osBuild})` : ''}` : d.osName),
+          inv?.manufacturer || inv?.model ? el('span', {}, icon('cpu'), [inv.manufacturer, inv.model].filter(Boolean).join(' ')) : null,
+          inv?.loggedOnUser ? el('span', {}, icon('user'), inv.loggedOnUser) : null,
+          el('span', {}, icon('wifi'), d.primaryIp ?? inv?.primaryIpv4 ?? d.lastIp ?? 'No address yet'),
+          el('span', {}, icon('layers'), el('a', { href: '#groups' }, d.groupName ?? 'Everyone')),
+          el('span', {}, icon('clock'), on ? 'Checked in just now' : `Last seen ${ago(d.lastSeen).toLowerCase()}`))),
+      el('div', { class: 'dev-actions' }, remoteBtn,
+        admin ? el('button', { type: 'button', class: 'btn', onclick: () => scanDevice(d) }, icon('scan-search'), 'Scan now') : null,
+        moreMenu((b) => [
+          admin ? { label: 'Send message', icon: 'message-square', onclick: () => openMessage([d.id]) } : null,
+          admin ? { label: 'Request restart', icon: 'rotate-ccw', onclick: () => openRestart([d.id]) } : null,
+          admin ? { label: 'Install an app', icon: 'download', onclick: () => openAppJob([d.id]) } : null,
+          admin ? { label: 'Run a script', icon: 'square-terminal', onclick: () => openScript(null, [d.id]) } : null,
+          admin && !on ? { label: 'Wake up', icon: 'power', onclick: () => wakeDevices([d.id]) } : null,
+          admin && outdated(d) ? { label: `Update agent to ${state.agentUpdates.available.version}`, icon: 'download', onclick: async () => {
+            await api(`devices/${id}/update-agent`, { method: 'POST' });
+            toast(`${d.hostname} will update its agent at its next check-in.`, 'ok');
+          } } : null,
+          admin ? { label: 'Move to group', icon: 'layers', onclick: () => groupMenu(b, [d.id]) } : null,
+          admin ? '-' : null,
+          admin ? { label: 'Remove device', icon: 'trash-2', danger: true, onclick: () => removeDevice(d) } : null,
+          !admin ? { label: 'Read-only access', disabled: true } : null,
+        ], `More actions for ${d.hostname}`)));
+
+    // Tabs
+    const apps = inv?.apps ?? [];
+    const tabs = [
+      ['overview', 'Overview'], ['security', 'Security'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
+      ['software', `Software${apps.length ? ` (${apps.length})` : ''}`], ['hardware', 'Hardware'],
+      admin ? ['tools', 'Remote tools'] : null, ['activity', 'Activity'],
+    ].filter(Boolean);
+    if (!tabs.some(([k]) => k === deviceTab)) deviceTab = 'overview';
+    const panes = {
+      overview: overviewPane(d, inv, detail, probs),
+      security: sec ? securityPane(d, sec) : el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The security report couldn\'t be loaded.')),
+      updates: updatesPane(d, upd),
+      software: softwarePane(inv),
+      hardware: hardwarePane(inv),
+      tools: admin ? el('div', { class: 'card pad' }, ...remoteTools(d)) : null,
+      activity: activityPane(jobs),
+    };
+    const bar = el('div', { class: 'tabbar', role: 'tablist' }, ...tabs.map(([k, label]) => el('button', {
+      type: 'button', role: 'tab', 'aria-selected': String(k === deviceTab), 'data-tab': k,
+      onclick: () => {
+        deviceTab = k;
+        bar.querySelectorAll('button').forEach((x) => x.setAttribute('aria-selected', String(x.dataset.tab === k)));
+        for (const [name, pane] of Object.entries(panes)) if (pane) pane.hidden = name !== k;
+      },
+    }, label)));
+    for (const [name, pane] of Object.entries(panes)) if (pane) { pane.classList.add('pane'); pane.hidden = name !== deviceTab; }
+    page.replaceChildren(el('div', { class: 'view' }, head, bar, ...Object.values(panes).filter(Boolean)));
+  }
+
+  function overviewPane(d, inv, detail, probs) {
+    const admin = state.me?.role === 'admin';
+    const facts = el('div', { class: 'facts' },
+      fact('Operating system', inv ? `${inv.osName} ${inv.osBuild ?? ''}`.trim() : d.osName),
+      fact('Manufacturer', inv?.manufacturer),
+      fact('Model', inv?.model),
+      fact('Serial number', inv?.serialNumber),
+      fact('Processor', inv ? `${inv.cpuName ?? 'Unknown'} (${inv.cpuCores} threads)` : null),
+      fact('Memory', inv ? bytes(inv.totalMemoryBytes) : null),
+      fact('Signed-in user', inv?.loggedOnUser ?? (inv ? 'Nobody' : null)),
+      fact('Virus protection', inv?.defenderRealTimeOn == null ? 'Unknown or another product' : inv.defenderRealTimeOn ? 'Defender on' : el('span', { class: 'bad' }, 'Defender real-time protection off')),
+      fact('IP address', d.primaryIp ?? inv?.primaryIpv4),
+      fact('Connected from', d.lastIp),
+      fact('Agent version', d.agentVersion),
+      fact('Enrolled', new Date(d.enrolledAt).toLocaleDateString([], { dateStyle: 'medium' })),
+      fact('Inventory updated', detail.inventoryAt ? ago(detail.inventoryAt) : 'Not yet'));
+
+    const groupSelect = el('select', { 'aria-label': 'Group' }, ...state.groups.map((g) => el('option', { value: g.id }, g.name)));
+    groupSelect.value = String(d.groupId);
+    groupSelect.disabled = !admin;
+    const groupNote = el('p', { class: 'muted small' });
     const describeGroup = (groupId) => {
       const g = state.groups.find((x) => x.id === groupId);
       groupNote.textContent = g ? describePolicy(g) : '';
@@ -1888,133 +2523,169 @@
     describeGroup(d.groupId);
     groupSelect.addEventListener('change', async () => {
       const groupId = Number(groupSelect.value);
-      await api(`devices/${id}/group`, { method: 'PUT', body: JSON.stringify({ groupId }) });
+      await api(`devices/${d.id}/group`, { method: 'PUT', body: JSON.stringify({ groupId }) });
       describeGroup(groupId);
-      showNotice(`${d.hostname} is now in ${groupSelect.selectedOptions[0].textContent}. Its rules apply from its next check-in.`);
+      toast(`${d.hostname} is now in ${groupSelect.selectedOptions[0].textContent}. Its rules apply from its next check-in.`, 'ok');
       loadDevices();
     });
-    parts.push(el('div', { class: 'inline-form' }, el('span', {}, 'Group'), groupSelect, groupNote));
-    parts.push(el('div', { class: 'actions' },
-      state.me?.role === 'admin' ? el('button', { type: 'button', class: 'btn small primary', onclick: () => openRemote(d, false) }, 'Remote screen') : null,
-      state.me?.role === 'admin' ? el('button', { type: 'button', class: 'btn small', onclick: () => openRemote(d, true) }, 'View only') : null,
-      state.me?.role === 'admin' && !isOnline(d) ? el('button', { type: 'button', class: 'btn small', onclick: async () => {
-        const r = await api(`devices/${id}/wake`, { method: 'POST' });
-        showNotice(r.message);
-      } }, 'Wake up') : null,
-      outdated(d) && state.me?.role === 'admin' ? el('button', { type: 'button', class: 'btn small primary', onclick: async () => {
-        await api(`devices/${id}/update-agent`, { method: 'POST' });
-        showNotice(`${d.hostname} will update its agent to ${state.agentUpdates.available.version} at its next check-in.`);
-      } }, `Update agent to ${state.agentUpdates.available.version}`) : null,
-      el('button', { type: 'button', class: 'btn small', onclick: async () => {
-        await api(`devices/${id}/commands`, { method: 'POST', body: JSON.stringify({ kind: 'inventory.scan' }) });
-        sendCommand(id, { kind: 'updates.scan' }, `${d.hostname} will rescan at its next check-in (within ${state.settings.checkInSeconds} seconds).`);
-      } }, 'Scan now'),
-    ));
-    parts.push(el('div', { class: 'inline-form' }, msgInput,
-      el('button', { type: 'button', class: 'btn small', onclick: () => {
-        if (!msgInput.value.trim()) return;
-        sendCommand(id, { kind: 'notify', message: msgInput.value.trim() }, `Message sent to ${d.hostname}.`);
-      } }, 'Send message')));
-    parts.push(el('div', { class: 'inline-form' }, el('span', {}, 'Restart within'), restartSelect,
-      el('button', { type: 'button', class: 'btn small', onclick: () =>
-        sendCommand(id, { kind: 'restart.request', deadlineMinutes: Number(restartSelect.value) }, `Restart requested on ${d.hostname}.`) }, 'Request restart')));
 
-    // Security: score, BitLocker keys, admin password
-    parts.push(await deviceSecurity(d));
+    const disks = inv?.disks ?? [];
+    const storage = disks.length ? el('div', { class: 'bars' }, ...disks.map((k) => {
+      const used = k.sizeBytes ? 1 - (k.freeBytes / k.sizeBytes) : 0;
+      const fill = el('i', { class: used > 0.9 ? 'bad' : used > 0.8 ? 'warn' : '' });
+      fill.style.width = `${Math.round(used * 100)}%`;
+      return el('div', { class: 'bar-row' },
+        el('span', {}, el('strong', {}, k.name), ' ', k.bitLockerOn == null ? null : el('span', { class: `pill ${k.bitLockerOn ? 'ok' : ''}` }, k.bitLockerOn ? 'BitLocker on' : 'BitLocker off')),
+        el('span', { class: 'muted' }, `${bytes(k.freeBytes)} free of ${bytes(k.sizeBytes)}`), el('span', { class: 'track' }, fill));
+    })) : el('p', { class: 'empty' }, 'Not reported yet.');
 
-    // Remote tools
-    if (state.me?.role === 'admin') parts.push(...remoteTools(d));
+    return el('div', { class: 'dash-grid' },
+      el('div', { class: 'pane' },
+        probs.length ? cardWith('Needs attention', null, el('div', { class: 'list-rows' }, ...probs.map((p) => el('div', { class: 'list-row' },
+          icon('triangle-alert', 'ico-warn'), el('div', { class: 'grow' }, el('strong', {}, kindNames[p.kind] ?? p.title), el('span', { class: 'sub-line' }, p.message)),
+          el('span', { class: 'meta' }, `Since ${ago(p.since).toLowerCase()}`))))) : null,
+        cardWith('Details', null, facts)),
+      el('div', { class: 'pane' },
+        cardWith('Group', 'Updates, policies and remote rules come from the PC\'s group.', el('div', { class: 'card-foot' }, groupSelect, groupNote)),
+        cardWith('Storage', null, storage)));
+  }
 
-    // Updates
-    parts.push(el('h3', {}, `Updates waiting (${upd.updates.length})`));
-    if (upd.rebootPending) parts.push(el('div', { class: 'callout warn' }, 'Windows says this PC needs a restart to finish installing updates.'));
-    if (upd.error) parts.push(el('div', { class: 'callout warn' }, upd.error));
-    parts.push(el('p', { class: 'muted small' }, upd.scannedAt ? `Last checked ${ago(upd.scannedAt)}` : 'Not checked yet. Choose Scan now.'));
-    if (upd.updates.length) {
-      const waiting = upd.updates.filter((u) => u.approvalStatus !== 'approved');
-      if (waiting.length > 1) parts.push(el('div', {}, el('button', { type: 'button', class: 'btn small primary', onclick: async () => {
-        await approve(waiting.map((u) => ({ kind: u.kind, key: u.key, deviceIds: [id] })));
-        openDevice(id);
-      } }, `Approve all ${waiting.length}`)));
-      parts.push(el('div', { class: 'table-wrap' }, el('table', {},
-        el('thead', {}, el('tr', {}, el('th', {}, 'Update'), el('th', {}, 'Type'), el('th', {}, 'Details'), el('th', {}, 'Status'), el('th', {}, ''))),
-        el('tbody', {}, ...upd.updates.map((u) => el('tr', {},
-          el('td', { class: 'name' }, u.title),
-          el('td', {}, u.kind === 'app' ? 'App' : 'Windows'),
-          el('td', {}, u.kind === 'app' ? `${u.currentVersion ?? '?'} → ${u.availableVersion ?? '?'}` : [u.kb, u.severity].filter(Boolean).join(' · ') || '–'),
-          el('td', {}, u.approvalStatus === 'approved' ? el('span', { class: 'pill approved' }, 'Approved')
-            : u.approvalStatus === 'failed' ? el('span', { class: 'pill failed', title: u.approvalMessage ?? '' }, 'Failed') : el('span', { class: 'pill' }, 'Waiting')),
-          el('td', {}, u.approvalStatus === 'approved' ? '' : el('button', { type: 'button', class: 'btn small', onclick: async () => {
-            await approve([{ kind: u.kind, key: u.key, deviceIds: [id] }]);
-            openDevice(id);
-          } }, 'Approve'))))))));
-    }
+  function securityPane(d, r) {
+    const admin = state.me?.role === 'admin';
+    const checks = r.checks.filter((c) => c.passed !== null).sort((a, b) => a.passed - b.passed);
+    const parts = [];
+    const res = r.policy.result;
+    parts.push(cardWith('Security checks', r.score == null ? 'Not reported yet. The PC may need the newer agent.' : `Score ${r.score} out of 100. Checks this PC can't report don't count against it.`,
+      checks.length ? el('ul', { class: 'checklist' }, ...checks.map((c) =>
+        el('li', { class: c.passed ? 'ok' : 'bad' }, el('span', {}, c.title), c.passed ? null : el('small', { class: 'muted' }, c.fix))))
+        : el('p', { class: 'empty' }, 'Nothing reported yet.'),
+      r.policy.settings + r.policy.registry > 0 ? el('div', { class: 'card-foot small' },
+        el('strong', {}, 'Group policies: '), policyText[r.policy.state] ?? r.policy.state,
+        res ? `. ${res.applied} applied${res.failed ? `, ${res.failed} failed` : ''}, checked ${ago(res.at).toLowerCase()}.` : '',
+        res?.errors?.length ? el('pre', { class: 'output' }, res.errors.join('\n')) : null) : null));
 
-    if (inv) {
-      parts.push(el('h3', {}, 'Disks'));
-      parts.push(el('div', { class: 'table-wrap' }, el('table', {},
-        el('thead', {}, el('tr', {}, el('th', {}, 'Drive'), el('th', {}, 'Size'), el('th', {}, 'Free'), el('th', {}, 'BitLocker'))),
-        el('tbody', {}, ...inv.disks.map((k) => el('tr', {},
-          el('td', {}, k.name), el('td', {}, bytes(k.sizeBytes)), el('td', {}, bytes(k.freeBytes)),
-          el('td', {}, k.bitLockerOn == null ? 'Unknown' : k.bitLockerOn ? 'On' : 'Off')))))));
-      if (inv.drives?.length) {
-        parts.push(el('h3', {}, 'Drive health'));
-        parts.push(el('div', { class: 'table-wrap' }, el('table', {},
-          el('thead', {}, el('tr', {}, el('th', {}, 'Drive'), el('th', {}, 'Type'), el('th', {}, 'Size'), el('th', {}, 'Health'), el('th', {}, 'Wear'), el('th', {}, 'Read errors'))),
-          el('tbody', {}, ...inv.drives.map((x) => el('tr', {},
-            el('td', {}, x.name), el('td', {}, [x.mediaType, x.busType].filter(Boolean).join(' · ') || '–'), el('td', {}, bytes(x.sizeBytes)),
-            el('td', { class: x.health === 'Healthy' ? '' : x.health === 'Unknown' ? '' : 'bad-cell' }, x.health),
-            el('td', { class: x.wearPercent >= 90 ? 'bad-cell' : '' }, x.wearPercent == null ? '–' : `${x.wearPercent}%`),
-            el('td', { class: x.readErrors > 0 ? 'bad-cell' : '' }, x.readErrors ?? '–')))))));
-      }
-      if (inv.batteries?.length) {
-        parts.push(el('h3', {}, 'Battery'));
-        parts.push(el('div', { class: 'table-wrap' }, el('table', {},
-          el('thead', {}, el('tr', {}, el('th', {}, 'Battery'), el('th', {}, 'Health'), el('th', {}, 'Holds now'), el('th', {}, 'When new'), el('th', {}, 'Charge cycles'))),
-          el('tbody', {}, ...inv.batteries.map((b) => el('tr', {},
-            el('td', {}, b.name),
-            el('td', { class: b.healthPercent != null && b.healthPercent < 60 ? 'bad-cell' : '' }, b.healthPercent == null ? 'Unknown' : `${b.healthPercent}%`),
-            el('td', {}, b.fullChargeCapacityMwh ? `${(b.fullChargeCapacityMwh / 1000).toFixed(1)} Wh` : '–'),
-            el('td', {}, b.designCapacityMwh ? `${(b.designCapacityMwh / 1000).toFixed(1)} Wh` : '–'),
-            el('td', {}, b.cycleCount ?? '–')))))));
-      }
-      if (inv.networks?.length) {
-        parts.push(el('h3', {}, 'Network'));
-        parts.push(el('div', { class: 'table-wrap' }, el('table', {},
-          el('thead', {}, el('tr', {}, el('th', {}, 'Adapter'), el('th', {}, 'Type'), el('th', {}, 'IPv4'), el('th', {}, 'Gateway'), el('th', {}, 'MAC address'), el('th', {}, 'Speed'))),
-          el('tbody', {}, ...inv.networks.map((n) => el('tr', {},
-            el('td', {}, n.name), el('td', {}, n.type), el('td', {}, n.ipv4?.join(', ') || '–'),
-            el('td', {}, n.gateway ?? '–'), el('td', {}, n.macAddress ?? '–'),
-            el('td', {}, n.speedMbps ? (n.speedMbps >= 1000 ? `${n.speedMbps / 1000} Gbps` : `${n.speedMbps} Mbps`) : '–')))))));
-      }
-      parts.push(el('h3', {}, `Installed programs (${inv.apps.length})`));
-      parts.push(el('div', { class: 'table-wrap' }, el('table', {},
-        el('thead', {}, el('tr', {}, el('th', {}, 'Name'), el('th', {}, 'Version'), el('th', {}, 'Publisher'))),
-        el('tbody', {}, ...inv.apps.map((a) => el('tr', {},
-          el('td', {}, a.name), el('td', {}, a.version ?? '–'), el('td', {}, a.publisher ?? '–')))))));
-    }
-    if (jobs.length) {
-      parts.push(el('h3', {}, 'Recent jobs'));
-      parts.push(el('div', { class: 'table-wrap' }, el('table', {},
-        el('thead', {}, el('tr', {}, el('th', {}, 'When'), el('th', {}, 'Job'), el('th', {}, 'Status'), el('th', {}, 'Result'))),
-        el('tbody', {}, ...jobs.slice(0, 15).map((j) => el('tr', {},
-          el('td', {}, ago(j.createdAt)), el('td', {}, jobNames[j.kind] ?? j.kind),
-          el('td', {}, { pending: 'Waiting for check-in', sent: 'Running', done: 'Done', failed: 'Failed' }[j.status] ?? j.status),
-          el('td', {}, j.result ?? '')))))));
-    }
-    parts.push(el('div', {}, el('button', { type: 'button', class: 'btn danger', onclick: () => removeDevice(d) }, 'Remove device')));
-    $('d-body').replaceChildren(...parts);
-    $('device-dialog').showModal();
+    const keys = r.recoveryKeys;
+    parts.push(cardWith('BitLocker recovery keys', 'Viewing a key is logged.', keys.length === 0
+      ? el('p', { class: 'empty' }, 'None saved. The PC sends its keys with its inventory if BitLocker is on.')
+      : simpleTable(['Drive', 'Key ID', 'Recovery key', ''], keys.map((k) => {
+        const out = el('code', {}, '••••••-••••••-••••••');
+        return el('tr', {},
+          el('td', { class: 'name' }, k.volume),
+          el('td', {}, el('code', {}, k.protectorId), k.removedAt ? el('span', { class: 'pill' }, 'Replaced') : null),
+          el('td', {}, out),
+          el('td', { class: 'actions-cell' }, admin ? el('button', { class: 'btn small', type: 'button', onclick: async () => { out.textContent = await revealKey(d.id, k.protectorId); } }, icon('eye'), 'Show') : null));
+      }))));
+
+    const ap = r.adminPassword;
+    const current = ap.history.find((h) => h.state === 'current');
+    const last = ap.history[0];
+    const out = el('code', {}, current ? '••••••••••••' : '');
+    parts.push(cardWith('Local admin password', ap.enabled ? 'Changed regularly by DeviceHaven. Viewing it is logged.' : null,
+      !ap.enabled && ap.history.length === 0
+        ? el('p', { class: 'empty' }, 'Not managed. Turn it on in this PC\'s group.')
+        : el('div', { class: 'card-foot d-section' },
+          el('div', { class: 'kv' }, el('span', {}, 'Account'), el('span', {}, current?.account ?? 'No password set yet')),
+          current ? el('div', { class: 'kv' }, el('span', {}, 'Set'), el('span', {}, ago(current.appliedAt))) : null,
+          current ? el('div', { class: 'kv' }, el('span', {}, 'Password'), out) : null,
+          last?.state === 'requested' ? el('div', { class: 'callout' }, icon('clock', 'sm'), 'A new password is on its way to the PC.') : null,
+          last?.state === 'failed' ? el('div', { class: 'callout bad' }, icon('circle-alert', 'sm'), `The last change failed: ${last.message ?? 'no reason given'}`) : null,
+          admin ? el('div', { class: 'row-actions left' },
+            current ? el('button', { class: 'btn small', type: 'button', onclick: async () => {
+              const p = await api(`devices/${d.id}/admin-password/reveal`, { method: 'POST' });
+              out.textContent = p.password;
+              toast(`Shown. It changes again in ${plural(p.changesInHours, 'hour')}.`);
+            } }, icon('eye'), 'Show password') : null,
+            ap.enabled ? el('button', { class: 'btn small', type: 'button', onclick: async () => {
+              await api(`devices/${d.id}/admin-password/rotate`, { method: 'POST' });
+              toast('A new password is on its way to the PC.', 'ok');
+            } }, icon('refresh-cw'), 'Change now') : null) : null)));
+    return el('div', {}, ...parts);
+  }
+
+  function updatesPane(d, upd) {
+    const admin = state.me?.role === 'admin';
+    const waiting = upd.updates.filter((u) => u.approvalStatus !== 'approved');
+    const head = el('div', { class: 'card-head' },
+      el('div', {}, el('h2', {}, upd.updates.length ? `${plural(upd.updates.length, 'update')} waiting` : 'Up to date'),
+        el('p', { class: 'muted small' }, upd.scannedAt ? `Last checked ${ago(upd.scannedAt).toLowerCase()}` : 'Not checked yet. Choose Scan now.')),
+      admin && waiting.length > 1 ? el('button', { type: 'button', class: 'btn small primary', onclick: async () => {
+        await approve(waiting.map((u) => ({ kind: u.kind, key: u.key, deviceIds: [d.id] })));
+        openDevice(d.id);
+      } }, `Approve all ${waiting.length}`) : null);
+    return el('div', { class: 'card' }, head,
+      upd.rebootPending ? el('div', { class: 'card-foot' }, el('div', { class: 'callout warn' }, icon('rotate-ccw', 'sm'), 'Windows says this PC needs a restart to finish installing updates.')) : null,
+      upd.error ? el('div', { class: 'card-foot' }, el('div', { class: 'callout warn' }, icon('circle-alert', 'sm'), upd.error)) : null,
+      upd.updates.length ? simpleTable(['Update', 'Type', 'Details', 'Status', ''], upd.updates.map((u) => el('tr', {},
+        el('td', { class: 'name' }, u.title),
+        el('td', {}, u.kind === 'app' ? 'App' : 'Windows'),
+        el('td', {}, u.kind === 'app' ? `${u.currentVersion ?? '?'} → ${u.availableVersion ?? '?'}` : [u.kb, u.severity].filter(Boolean).join(', ') || '–'),
+        el('td', {}, u.approvalStatus === 'approved' ? el('span', { class: 'pill approved' }, 'Approved')
+          : u.approvalStatus === 'failed' ? el('span', { class: 'pill failed', title: u.approvalMessage ?? '' }, 'Failed') : el('span', { class: 'pill' }, 'Waiting')),
+        el('td', { class: 'actions-cell' }, u.approvalStatus === 'approved' || !admin ? null : el('button', { type: 'button', class: 'btn small', onclick: async () => {
+          await approve([{ kind: u.kind, key: u.key, deviceIds: [d.id] }]);
+          openDevice(d.id);
+        } }, 'Approve')))))
+        : el('div', { class: 'empty-state' }, icon('circle-check'), el('strong', {}, 'Nothing waiting'), el('span', {}, 'Apps and Windows are up to date on this PC.')));
+  }
+
+  function softwarePane(inv) {
+    if (!inv) return noInventory();
+    const rows = inv.apps.map((a) => ({ text: `${a.name} ${a.publisher ?? ''}`.toLowerCase(), row: el('tr', {},
+      el('td', { class: 'name' }, a.name), el('td', {}, a.version ?? '–'), el('td', {}, a.publisher ?? '–')) }));
+    const filter = el('input', { type: 'search', placeholder: 'Filter programs', 'aria-label': 'Filter programs' });
+    filter.addEventListener('input', () => { const t = filter.value.trim().toLowerCase(); rows.forEach((r) => { r.row.hidden = !!t && !r.text.includes(t); }); });
+    return el('div', { class: 'card' },
+      el('div', { class: 'card-head' }, el('h2', {}, `Installed programs (${inv.apps.length})`), el('label', { class: 'search' }, filter)),
+      simpleTable(['Name', 'Version', 'Publisher'], rows.map((r) => r.row)));
+  }
+
+  function hardwarePane(inv) {
+    if (!inv) return noInventory();
+    const cards = [cardWith('Disks', null, simpleTable(['Drive', 'Size', 'Free', 'BitLocker'], inv.disks.map((k) => el('tr', {},
+      el('td', { class: 'name' }, k.name), el('td', {}, bytes(k.sizeBytes)), el('td', {}, bytes(k.freeBytes)),
+      el('td', {}, k.bitLockerOn == null ? 'Unknown' : k.bitLockerOn ? el('span', { class: 'pill ok' }, 'On') : el('span', { class: 'pill' }, 'Off'))))))];
+    if (inv.drives?.length) cards.push(cardWith('Drive health', null, simpleTable(['Drive', 'Type', 'Size', 'Health', 'Wear', 'Read errors'], inv.drives.map((x) => el('tr', {},
+      el('td', { class: 'name' }, x.name), el('td', {}, [x.mediaType, x.busType].filter(Boolean).join(', ') || '–'), el('td', {}, bytes(x.sizeBytes)),
+      el('td', { class: x.health === 'Healthy' || x.health === 'Unknown' ? '' : 'bad-cell' }, x.health),
+      el('td', { class: x.wearPercent >= 90 ? 'bad-cell' : '' }, x.wearPercent == null ? '–' : `${x.wearPercent}%`),
+      el('td', { class: x.readErrors > 0 ? 'bad-cell' : '' }, x.readErrors ?? '–'))))));
+    if (inv.batteries?.length) cards.push(cardWith('Battery', null, simpleTable(['Battery', 'Health', 'Holds now', 'When new', 'Charge cycles'], inv.batteries.map((b) => el('tr', {},
+      el('td', { class: 'name' }, b.name),
+      el('td', { class: b.healthPercent != null && b.healthPercent < 60 ? 'bad-cell' : '' }, b.healthPercent == null ? 'Unknown' : `${b.healthPercent}%`),
+      el('td', {}, b.fullChargeCapacityMwh ? `${(b.fullChargeCapacityMwh / 1000).toFixed(1)} Wh` : '–'),
+      el('td', {}, b.designCapacityMwh ? `${(b.designCapacityMwh / 1000).toFixed(1)} Wh` : '–'),
+      el('td', {}, b.cycleCount ?? '–'))))));
+    if (inv.networks?.length) cards.push(cardWith('Network', null, simpleTable(['Adapter', 'Type', 'IPv4', 'Gateway', 'MAC address', 'Speed'], inv.networks.map((n) => el('tr', {},
+      el('td', { class: 'name' }, n.name), el('td', {}, n.type), el('td', {}, n.ipv4?.join(', ') || '–'),
+      el('td', {}, n.gateway ?? '–'), el('td', {}, n.macAddress ?? '–'),
+      el('td', {}, n.speedMbps ? (n.speedMbps >= 1000 ? `${n.speedMbps / 1000} Gbps` : `${n.speedMbps} Mbps`) : '–'))))));
+    return el('div', {}, ...cards);
+  }
+
+  function activityPane(jobs) {
+    const statusPillFor = (j) => {
+      const text = { pending: 'Waiting for check-in', sent: 'Running', done: 'Done', failed: 'Failed' }[j.status] ?? j.status;
+      return el('span', { class: `pill ${j.status === 'done' ? 'approved' : j.status === 'failed' ? 'failed' : ''}` }, text);
+    };
+    return cardWith('Recent jobs', 'Everything sent to this PC, newest first.', jobs.length
+      ? simpleTable(['When', 'Job', 'Status', 'Result'], jobs.slice(0, 30).map((j) => el('tr', {},
+        el('td', {}, ago(j.createdAt)), el('td', { class: 'name' }, jobNames[j.kind] ?? j.kind), el('td', {}, statusPillFor(j)), el('td', {}, j.result ?? ''))))
+      : el('p', { class: 'empty' }, 'Nothing sent to this PC yet.'));
+  }
+
+  async function scanDevice(d) {
+    await api(`devices/${d.id}/commands`, { method: 'POST', body: JSON.stringify({ kind: 'inventory.scan' }) });
+    sendCommand(d.id, { kind: 'updates.scan' }, d.live ? `${d.hostname} is scanning now.` : `${d.hostname} will scan at its next check-in (within ${state.settings.checkInSeconds} seconds).`);
   }
 
   async function removeDevice(d) {
-    if (!window.confirm(`Remove ${d.hostname}? It will no longer be able to check in. To add it back, reinstall the agent with a new code.`)) return;
+    if (!await ask(`Remove ${d.hostname}?`, 'It can no longer check in. To add it back, reinstall the agent with a new code.', { ok: 'Remove device', danger: true })) return;
     await api(`devices/${d.id}`, { method: 'DELETE' });
-    $('device-dialog').close();
+    toast(`Removed ${d.hostname}.`, 'ok');
+    selected.delete(d.id);
+    if (!$('view-device').hidden) location.hash = 'devices';
     loadDevices();
   }
-
-  $('d-close').addEventListener('click', () => $('device-dialog').close());
 
   // ---------- Add devices ----------
 
@@ -2036,15 +2707,15 @@
     $('r-internet').hidden = !r.internetInstallCommand;
     $('r-no-internet').hidden = !!r.internetInstallCommand;
     $('code-result').hidden = false;
+    $('code-wait').hidden = true;
+    toast('Code created. Copy the install command now: the code can\'t be shown again.', 'ok');
   });
 
-  $('copy-cmd-net').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText($('r-cmd-net').textContent);
-      $('copy-cmd-net').textContent = 'Copied';
-      setTimeout(() => { $('copy-cmd-net').textContent = 'Copy command'; }, 2000);
-    } catch { /* clipboard blocked */ }
-  });
+  async function copyText(text, what) {
+    try { await navigator.clipboard.writeText(text); toast(`${what} copied.`, 'ok'); }
+    catch { toast('Your browser blocked the copy. Select the text and copy it instead.', 'error'); }
+  }
+  $('copy-cmd-net').addEventListener('click', () => copyText($('r-cmd-net').textContent, 'Install command'));
 
   async function loadAgentUpdates() {
     const u = state.agentUpdates = await api('agent-updates');
@@ -2058,8 +2729,7 @@
     const mode = document.querySelector('input[name=au-mode]:checked')?.value;
     if (!mode) return;
     await api('agent-updates', { method: 'PUT', body: JSON.stringify({ mode }) });
-    $('au-saved').hidden = false;
-    setTimeout(() => { $('au-saved').hidden = true; }, 3000);
+    toast('Agent update setting saved.', 'ok');
     loadAgentUpdates();
   });
 
@@ -2068,17 +2738,10 @@
     const r = await api('server/internet-address', { method: 'PUT', body: JSON.stringify({ url: $('sa-internet').value.trim() || null }) });
     $('sa-internet').value = r.internetUrl ?? '';
     state.server = await api('server');
-    $('sa-saved').hidden = false;
-    setTimeout(() => { $('sa-saved').hidden = true; }, 4000);
+    toast('Saved. PCs pick up the new address at their next check-in.', 'ok');
   });
 
-  $('copy-cmd').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText($('r-cmd').textContent);
-      $('copy-cmd').textContent = 'Copied';
-      setTimeout(() => { $('copy-cmd').textContent = 'Copy command'; }, 2000);
-    } catch { /* clipboard blocked; the text can still be selected */ }
-  });
+  $('copy-cmd').addEventListener('click', () => copyText($('r-cmd').textContent, 'Install command'));
 
   // ---------- Settings ----------
 
@@ -2124,121 +2787,132 @@
       }),
     });
     fillSettings();
-    $('settings-saved').hidden = false;
-    setTimeout(() => { $('settings-saved').hidden = true; }, 2500);
+    toast('Agent settings saved. PCs pick them up at their next check-in.', 'ok');
   });
 
   // ---------- Audit ----------
 
+  const auditNames = {
+    'admin_password.changed': ['A PC changed its admin password', 'key-round'], 'admin_password.failed': ['An admin password change failed', 'circle-alert'],
+    'admin_password.rotate': ['Asked for a new admin password', 'key-round'], 'admin_password.viewed': ['Viewed an admin password', 'eye'],
+    'agent_update.requested': ['Asked a PC to update its agent', 'download'], 'agent_updates.mode': ['Changed how agents update', 'settings'],
+    'alerts.destination_added': ['Added an alert destination', 'send'], 'alerts.destination_deleted': ['Deleted an alert destination', 'trash-2'],
+    'alerts.destination_enabled': ['Resumed an alert destination', 'play'], 'alerts.destination_paused': ['Paused an alert destination', 'pause'],
+    'alerts.settings_changed': ['Changed alert settings', 'bell'], 'api_key.created': ['Created an API key', 'key-round'], 'api_key.deleted': ['Deleted an API key', 'trash-2'],
+    'apps.install_sent': ['Sent app installs', 'download'], 'apps.uninstall_sent': ['Sent app removals', 'trash-2'],
+    'backup.created': ['Made a backup', 'database-backup'], 'backup.downloaded': ['Downloaded a backup', 'download'], 'backup.failed': ['A backup failed', 'circle-alert'],
+    'backup.restore_started': ['Started restoring a backup', 'rotate-ccw'], 'backup.restored': ['Restored a backup', 'rotate-ccw'],
+    'backup.schedule_changed': ['Changed scheduled backups', 'calendar-clock'], 'bitlocker.key_viewed': ['Viewed a BitLocker recovery key', 'eye'],
+    'catalog.added': ['Added an app to the catalog', 'plus'], 'catalog.removed': ['Took an app out of the catalog', 'trash-2'],
+    'catalog.self_service_off': ['Stopped offering an app in the tray', 'app-window'], 'catalog.self_service_on': ['Offered an app in the tray', 'app-window'],
+    'device.enrolled': ['A PC enrolled', 'monitor'], 'device.group_changed': ['Moved a PC to another group', 'layers'], 'device.revoked': ['Removed a PC', 'trash-2'],
+    'device.wake': ['Sent a wake-up', 'power'], 'enroll.rejected': ['Refused a PC\'s enrolment', 'circle-alert'], 'enrollment_code.created': ['Created an enrolment code', 'key-round'],
+    'group.created': ['Created a group', 'layers'], 'group.deleted': ['Deleted a group', 'trash-2'], 'group.policy_changed': ['Changed a group\'s rules', 'layers'],
+    'imaging.build_failed': ['An image build failed', 'circle-alert'], 'imaging.build_sent': ['Started an image build', 'disc-3'], 'imaging.built': ['Built an image', 'disc-3'],
+    'imaging.drivers_added': ['Uploaded drivers', 'upload'], 'imaging.drivers_deleted': ['Deleted drivers', 'trash-2'], 'imaging.image_created': ['Made an image', 'disc-3'],
+    'imaging.image_deleted': ['Deleted an image', 'trash-2'], 'imaging.image_updated': ['Changed an image', 'disc-3'], 'imaging.inspect_sent': ['Asked a PC to read an image\'s apps', 'scan-search'],
+    'imaging.network_approved': ['Approved a network install', 'disc-3'], 'imaging.network_failed': ['A network install failed', 'circle-alert'],
+    'imaging.network_hello': ['A PC started from the network', 'disc-3'], 'imaging.network_installed': ['Finished a network install', 'circle-check'],
+    'imaging.network_off': ['Turned network installs off', 'disc-3'], 'imaging.network_on': ['Turned network installs on', 'disc-3'],
+    'imaging.network_rejected': ['Cancelled a network install', 'x'], 'imaging.source_added': ['Uploaded a Windows ISO', 'upload'],
+    'imaging.source_deleted': ['Deleted a Windows ISO', 'trash-2'], 'imaging.usb_downloaded': ['Downloaded USB files', 'download'],
+    'mfa.enrolled': ['Set up two-step sign-in', 'shield-check'], 'package.added': ['Uploaded a package', 'package'], 'package.deleted': ['Deleted a package', 'trash-2'],
+    'package.install_sent': ['Sent a package install', 'download'], 'package.new_version': ['Uploaded a new package version', 'upload'],
+    'package.uninstall_sent': ['Sent a package removal', 'trash-2'], 'package.updated': ['Changed a package', 'package'], 'password.changed': ['Changed their password', 'key-round'],
+    'remote.clipboard_read': ['Copied a PC\'s clipboard', 'copy'], 'remote.clipboard_sent': ['Pasted to a PC\'s clipboard', 'copy'], 'remote.ctrl_alt_del': ['Sent Ctrl+Alt+Del', 'screen-share'],
+    'remote.ended': ['Ended a remote session', 'screen-share'], 'remote.file_sent': ['Sent a file to a PC', 'send'], 'remote.no_answer': ['A remote request got no answer', 'screen-share'],
+    'remote.refused': ['A remote request was refused at the PC', 'circle-alert'], 'remote.requested': ['Asked to connect to a PC', 'screen-share'], 'remote.started': ['Started a remote session', 'screen-share'],
+    'schedule.created': ['Made a scheduled job', 'calendar-clock'], 'schedule.deleted': ['Deleted a scheduled job', 'trash-2'], 'schedule.ran': ['A scheduled job ran', 'calendar-clock'],
+    'schedule.run_now': ['Ran a scheduled job now', 'play'], 'schedule.updated': ['Changed a scheduled job', 'calendar-clock'],
+    'script.changed': ['Changed a script', 'square-terminal'], 'script.created': ['Saved a new script', 'square-terminal'], 'script.deleted': ['Deleted a script', 'trash-2'],
+    'script.run': ['Ran a script', 'square-terminal'], 'selfservice.install': ['Installed an app from the tray', 'app-window'], 'selfservice.refused': ['A tray install was refused', 'circle-alert'],
+    'server.internet_address': ['Changed the internet address', 'settings'], 'settings.agent.changed': ['Changed agent settings', 'settings'],
+    'setup.bad_code': ['Someone entered a wrong setup code', 'circle-alert'], 'signin.code_failed': ['Wrong two-step code', 'circle-alert'], 'signin.failed': ['Wrong password', 'circle-alert'],
+    'signin.locked': ['Account locked after wrong passwords', 'lock'], 'signin.ok': ['Signed in', 'user'],
+    'updates.approved': ['Approved updates', 'circle-check'], 'updates.auto_approved': ['Group rules approved updates', 'circle-check'],
+    'user.created': ['Added a person', 'user-plus'], 'user.deleted': ['Removed a person', 'trash-2'], 'user.mfa_reset': ['Reset someone\'s two-step sign-in', 'shield'],
+    'user.password_reset': ['Reset someone\'s password', 'key-round'], 'user.reset_from_server': ['Reset an account on the server', 'key-round'], 'user.role_changed': ['Changed someone\'s role', 'users'],
+    'command.notify': ['Sent a message', 'message-square'], 'command.restart.request': ['Requested a restart', 'rotate-ccw'],
+    'command.updates.scan': ['Asked for an update scan', 'scan-search'], 'command.inventory.scan': ['Asked for an inventory scan', 'scan-search'],
+  };
+  const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  /** An audit entry in plain words. */
+  function auditText(a) {
+    const [text, name] = auditNames[a.action] ?? [a.action.replace(/^command\./, 'Sent ').replace(/[._]/g, ' ').replace(/^./, (c) => c.toUpperCase()), 'activity'];
+    let target = a.target ?? '';
+    if (guid.test(target)) target = state.devices.find((d) => d.id === target)?.hostname ?? 'A removed PC';
+    target = target.replace(/^(\d+) device\(s\)$/, (_, n) => plural(Number(n), 'PC'));
+    return { text, icon: name, target };
+  }
+
   async function loadAudit() {
-    const entries = await api('audit?take=200');
-    $('audit').replaceChildren(...entries.map((a) => el('tr', {},
-      el('td', {}, new Date(a.at).toLocaleString()), el('td', {}, a.actor), el('td', {}, a.action),
-      el('td', {}, a.target ?? ''), el('td', {}, a.detail ?? ''))));
+    state.audit = await api('audit?take=300');
+    renderAudit();
     if (state.server) {
       $('i-url').textContent = state.server.serverUrl;
       $('i-fp').textContent = state.server.fingerprint;
     }
   }
 
+  function renderAudit() {
+    const term = $('audit-filter').value.trim().toLowerCase();
+    const rows = (state.audit ?? []).map((a) => ({ a, t: auditText(a) }))
+      .filter(({ a, t }) => !term || `${a.actor} ${t.text} ${t.target} ${a.detail ?? ''} ${a.action}`.toLowerCase().includes(term));
+    $('audit').replaceChildren(...rows.map(({ a, t }) => el('tr', {},
+      el('td', { title: new Date(a.at).toLocaleString() }, ago(a.at), el('span', { class: 'sub-line' }, new Date(a.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))),
+      el('td', { class: 'name' }, a.actor),
+      el('td', {}, el('span', { class: 'event' }, icon(t.icon, 'sm'), t.text)),
+      el('td', {}, t.target),
+      el('td', { class: 'small muted' }, a.detail ?? ''))));
+  }
+  $('audit-filter').addEventListener('input', renderAudit);
+
   // ---------- Theme ----------
 
   // ---------- Security score ----------
 
-  const scoreClass = (n) => (n == null ? 'muted' : n >= 80 ? 'ok' : n >= 60 ? 'warn' : 'bad');
   const policyText = { none: '–', waiting: 'Waiting for the PC', errors: 'Some failed', applied: 'Applied' };
 
   async function loadSecurity() {
     const r = await api('security');
     const failing = r.devices.filter((d) => d.score != null && d.score < 60).length;
+    state.security = r;
+    const good = r.devices.filter((d) => d.score != null && d.score >= 80).length;
+    const stat = (name, label, value, cls, note) => el('div', { class: 'card stat' }, el('div', { class: 'label' }, icon(name), label), el('div', { class: `value ${cls}` }, value), el('div', { class: 'note' }, note));
     $('sec-stats').replaceChildren(
-      el('div', { class: 'card stat' }, el('div', { class: 'label' }, 'Average score'), el('div', { class: `value ${scoreClass(r.average)}` }, r.average != null ? `${r.average}` : '–'), el('div', { class: 'note' }, 'out of 100')),
-      el('div', { class: 'card stat' }, el('div', { class: 'label' }, 'PCs'), el('div', { class: 'value' }, String(r.devices.length))),
-      el('div', { class: 'card stat' }, el('div', { class: 'label' }, 'Below 60'), el('div', { class: `value ${failing ? 'bad' : ''}` }, String(failing)), el('div', { class: 'note' }, failing ? 'Fix these first' : '')));
-    $('sec-checks').replaceChildren(...r.checks.map((c) => el('tr', {},
-      el('td', {}, c.title),
-      el('td', { class: c.passed && !c.failed ? 'ok' : '' }, `${c.passed}`),
-      el('td', { class: c.failed ? 'bad-cell' : '' }, `${c.failed}${c.unknown ? ` (${c.unknown} unknown)` : ''}`),
+      stat('shield-check', 'Average score', r.average != null ? `${r.average}` : '–', scoreClass(r.average), 'Out of 100'),
+      stat('circle-check', 'Good (80 and up)', String(good), good ? 'ok' : '', `Of ${plural(r.devices.length, 'PC')}`),
+      stat('triangle-alert', 'At risk (under 60)', String(failing), failing ? 'bad' : '', failing ? 'Fix these first' : 'None'));
+    $('sec-checks').replaceChildren(...[...r.checks].sort((a, b) => b.failed - a.failed).map((c) => el('tr', {},
+      el('td', { class: 'name' }, c.title),
+      el('td', {}, el('span', { class: c.passed ? 'result-ok' : 'muted' }, String(c.passed))),
+      el('td', {}, el('span', { class: c.failed ? 'result-bad' : 'muted' }, String(c.failed)), c.unknown ? el('span', { class: 'sub-line' }, `${c.unknown} unknown`) : null),
       el('td', { class: 'muted small' }, c.fix))));
-    $('sec-devices').replaceChildren(...[...r.devices].sort((a, b) => (a.score ?? 101) - (b.score ?? 101)).map((d) => el('tr', {},
-      el('td', {}, el('a', { href: '#', onclick: (e) => { e.preventDefault(); openDevice(d.id); } }, d.hostname)),
+    $('sec-devices').replaceChildren(...[...r.devices].sort((a, b) => (a.score ?? 101) - (b.score ?? 101)).map((d) => clickableRow(el('tr', {},
+      el('td', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname)),
+      el('td', {}, scoreBadge(d.score, d.score == null ? 'This PC hasn\'t reported enough yet (it may need the newer agent).' : null)),
       el('td', {}, d.group),
-      el('td', { class: `${scoreClass(d.score)}` }, d.score == null ? el('span', { title: 'This PC hasn\'t reported enough yet (it may need the newer agent).' }, 'Not reported') : el('strong', {}, String(d.score))),
       el('td', {}, policyText[d.policy] ?? d.policy),
-      el('td', { class: 'muted small' }, d.failing.join(', ') || 'Nothing'))));
+      el('td', { class: 'muted small' }, d.failing.join(', ') || 'Nothing')), () => openDevice(d.id))));
   }
 
   $('key-find').addEventListener('submit', async (e) => {
     e.preventDefault();
     const found = await api(`recovery-keys?id=${encodeURIComponent($('key-id').value.trim())}`);
-    $('key-results').replaceChildren(found.length === 0 ? el('p', { class: 'muted' }, 'No saved key starts with that.')
-      : el('div', { class: 'table-wrap' }, el('table', {}, el('tbody', {}, ...found.map((k) => {
+    $('key-results').replaceChildren(found.length === 0 ? el('div', { class: 'callout' }, icon('info', 'sm'), 'No saved key starts with that.')
+      : el('div', { class: 'table-wrap bordered' }, el('table', {}, el('tbody', {}, ...found.map((k) => {
         const out = el('code', {}, '');
         return el('tr', {},
-          el('td', {}, k.hostname, el('div', { class: 'muted small' }, `${k.volume} · ${k.protectorId}${k.removedAt ? ' · replaced' : ''}`)),
-          el('td', {}, out),
-          el('td', {}, state.me?.role === 'admin' ? el('button', { class: 'btn small', type: 'button', onclick: async () => { out.textContent = (await revealKey(k.deviceId, k.protectorId)) ?? ''; } }, 'Show key') : null));
+          el('td', {}, el('span', { class: 'name' }, k.hostname), el('span', { class: 'sub-line' }, `Drive ${k.volume}, key ID ${k.protectorId}${k.removedAt ? ' (replaced)' : ''}`), out),
+          el('td', { class: 'actions-cell' }, state.me?.role === 'admin' ? el('button', { class: 'btn small', type: 'button', onclick: async () => { out.textContent = (await revealKey(k.deviceId, k.protectorId)) ?? ''; } }, icon('eye'), 'Show key') : null));
       })))));
   });
+  $('key-open').addEventListener('click', () => { $('key-results').replaceChildren(); $('key-id').value = ''; openDrawer($('key-find'), 'Find a BitLocker recovery key'); });
 
   async function revealKey(deviceId, protectorId) {
     const r = await api(`devices/${deviceId}/recovery-keys/${encodeURIComponent(protectorId)}/reveal`, { method: 'POST' });
     return r.password;
-  }
-
-  /** The Security part of a PC's page. */
-  async function deviceSecurity(d) {
-    const box = el('div', { class: 'd-section' }, el('h3', {}, 'Security'), el('p', { class: 'muted small' }, 'Loading…'));
-    (async () => {
-      const r = await api(`devices/${d.id}/security`);
-      const admin = state.me?.role === 'admin';
-      const parts = [el('h3', {}, `Security score: `, el('span', { class: scoreClass(r.score) }, r.score == null ? 'not reported yet' : `${r.score}/100`))];
-      parts.push(el('ul', { class: 'checklist' }, ...r.checks.filter((c) => c.passed !== null).map((c) =>
-        el('li', { class: c.passed ? 'ok' : 'bad', title: c.passed ? '' : c.fix }, `${c.passed ? '✓' : '✗'} ${c.title}`, c.passed ? null : el('small', { class: 'muted' }, ` · ${c.fix}`)))));
-      if (r.policy.settings + r.policy.registry > 0) {
-        const res = r.policy.result;
-        parts.push(el('p', { class: 'small' }, `Group settings: ${policyText[r.policy.state] ?? r.policy.state}`,
-          res ? ` (${res.applied} applied${res.failed ? `, ${res.failed} failed` : ''}, checked ${ago(res.at)})` : '',
-          res?.errors?.length ? el('small', { class: 'bad', title: res.errors.join('\n') }, ' · see errors') : null));
-      }
-      // BitLocker recovery keys
-      const keys = r.recoveryKeys;
-      parts.push(el('h4', {}, 'BitLocker recovery keys'), keys.length === 0
-        ? el('p', { class: 'muted small' }, 'None saved. The PC sends its keys with its inventory if BitLocker is on.')
-        : el('table', { class: 'compact' }, el('tbody', {}, ...keys.map((k) => {
-          const out = el('code', {}, '');
-          return el('tr', {},
-            el('td', {}, k.volume),
-            el('td', { class: 'small' }, k.protectorId, k.removedAt ? el('span', { class: 'pill' }, 'Replaced') : null),
-            el('td', {}, out),
-            el('td', {}, admin ? el('button', { class: 'btn small', type: 'button', onclick: async () => { out.textContent = await revealKey(d.id, k.protectorId); } }, 'Show') : null));
-        }))));
-      // Managed admin password
-      const ap = r.adminPassword;
-      parts.push(el('h4', {}, 'Local admin password'));
-      if (!ap.enabled && ap.history.length === 0) parts.push(el('p', { class: 'muted small' }, 'Not managed. Turn it on in this PC\'s group.'));
-      else {
-        const current = ap.history.find((h) => h.state === 'current');
-        const last = ap.history[0];
-        const out = el('code', {}, '');
-        parts.push(el('p', { class: 'small' },
-          current ? `${current.account}, set ${ago(current.appliedAt)}` : 'No password set yet.',
-          last && last.state === 'requested' ? ' · a new one is on its way' : '',
-          last && last.state === 'failed' ? el('span', { class: 'bad' }, ` · last change failed: ${last.message ?? ''}`) : null));
-        if (admin) parts.push(el('div', { class: 'row-actions' },
-          current ? el('button', { class: 'btn small', type: 'button', onclick: async () => {
-            const p = await api(`devices/${d.id}/admin-password/reveal`, { method: 'POST' });
-            out.textContent = p.password;
-            showNotice(`Shown. It changes again in ${p.changesInHours} hours.`);
-          } }, 'Show password') : null,
-          ap.enabled ? el('button', { class: 'btn small', type: 'button', onclick: async () => {
-            await api(`devices/${d.id}/admin-password/rotate`, { method: 'POST' });
-            showNotice('A new password is on its way to the PC.');
-          } }, 'Change now') : null, out));
-      }
-      box.replaceChildren(...parts);
-    })().catch((err) => box.replaceChildren(el('h3', {}, 'Security'), el('p', { class: 'muted small' }, err.message)));
-    return box;
   }
 
   // ---------- Backup & restore ----------
@@ -2258,7 +2932,7 @@
     $('bs-password-hint').textContent = r.hasPassword ? 'Saved (encrypted). Type a new one to change it.' : 'Needed for scheduled backups. Keep a copy: you need it to restore.';
     $('bs-files').replaceChildren(...(r.files.length ? r.files.map((f) => el('tr', {},
       el('td', {}, f.name), el('td', {}, bytes(f.sizeBytes)), el('td', {}, ago(f.createdAt)),
-      el('td', {}, el('a', { class: 'btn small', href: `/api/admin/backup/files/${encodeURIComponent(f.name)}`, download: f.name }, 'Download'))))
+      el('td', { class: 'actions-cell' }, el('a', { class: 'btn small', href: `/api/admin/backup/files/${encodeURIComponent(f.name)}`, download: f.name }, icon('download'), 'Download'))))
       : [el('tr', {}, el('td', { colspan: 4, class: 'muted' }, 'None yet.'))]));
   }
 
@@ -2269,13 +2943,13 @@
       headers: { 'Content-Type': 'application/json', 'X-DeviceHaven': '1' },
       body: JSON.stringify({ password: $('bk-password').value, includePackages: $('bk-packages').checked }),
     });
-    if (!res.ok) { showNotice((await res.json().catch(() => ({}))).message ?? 'The backup failed.'); return; }
+    if (!res.ok) { toast((await res.json().catch(() => ({}))).message ?? 'The backup failed.', 'error'); return; }
     const name = /filename="?([^";]+)/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? 'DeviceHaven.dhbackup';
     const url = URL.createObjectURL(await res.blob());
     el('a', { href: url, download: name }).click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     $('bk-password').value = '';
-    showNotice('Backup downloaded. Keep the password safe: it can\'t be recovered.');
+    toast('Backup downloaded. Keep the password safe: it can\'t be recovered.', 'ok');
   });
 
   $('backup-schedule').addEventListener('submit', async (e) => {
@@ -2284,22 +2958,21 @@
       enabled: $('bs-on').checked, folder: $('bs-folder').value.trim() || null, hour: Number($('bs-hour').value),
       keep: Number($('bs-keep').value), includePackages: $('bs-packages').checked, password: $('bs-password').value || null,
     }) });
-    $('bs-saved').hidden = false;
-    setTimeout(() => { $('bs-saved').hidden = true; }, 3000);
+    toast('Backup schedule saved.', 'ok');
     await loadBackup();
   });
 
   $('bs-run').addEventListener('click', async () => {
     $('bs-run').disabled = true;
-    try { await api('backup/run', { method: 'POST' }); showNotice('Backup saved.'); await loadBackup(); }
+    try { await api('backup/run', { method: 'POST' }); toast('Backup saved.', 'ok'); await loadBackup(); }
     finally { $('bs-run').disabled = false; }
   });
 
-  $('backup-restore').addEventListener('submit', (e) => {
+  $('backup-restore').addEventListener('submit', async (e) => {
     e.preventDefault();
     const file = $('rs-file').files[0];
     if (!file) return;
-    if (!confirm(`Replace everything on this server with ${file.name}? The server restarts to finish.`)) return;
+    if (!await ask(`Replace everything on this server with ${file.name}?`, 'Every device, setting and key is replaced by the backup\'s. The server restarts to finish.', { ok: 'Restore and restart', danger: true })) return;
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/admin/backup/restore');
     xhr.setRequestHeader('X-DeviceHaven', '1');
@@ -2311,17 +2984,18 @@
       $('rs-progress').hidden = true;
       let body = {};
       try { body = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
-      if (xhr.status !== 200) { showNotice(body.message ?? 'The restore failed.'); return; }
-      showNotice(`Restoring the backup from ${body.machine} (${new Date(body.createdAt).toLocaleString()}). The server is restarting; this page reloads in a minute.`, true);
+      if (xhr.status !== 200) { toast(body.message ?? 'The restore failed.', 'error'); return; }
+      toast(`Restoring the backup from ${body.machine} (${new Date(body.createdAt).toLocaleString()}). The server is restarting, and this page reloads in a minute.`, 'ok', true);
       setTimeout(() => location.reload(), 60000);
     };
-    xhr.onerror = () => { $('rs-progress').hidden = true; showNotice('The upload failed.'); };
+    xhr.onerror = () => { $('rs-progress').hidden = true; toast('The upload failed.', 'error'); };
     xhr.send(file);
   });
 
   function applyTheme(dark) {
     document.documentElement.classList.toggle('dark', dark);
     $('theme').setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+    $('theme').replaceChildren(icon(dark ? 'sun' : 'moon'));
   }
   let dark = false;
   try { dark = localStorage.getItem('dh-theme') === 'dark'; } catch { /* storage unavailable */ }
@@ -2420,6 +3094,7 @@
   $('sign-out').addEventListener('click', async () => {
     await authCall('logout', {}).catch(() => {});
     state.me = null;
+    closeDrawer();
     authShow('f-login');
   });
 
@@ -2427,12 +3102,15 @@
   async function enterConsole() {
     state.me = await api('me');
     $('me-name').textContent = state.me.name;
-    $('me-role').textContent = state.me.role === 'admin' ? '· Admin' : '· Read-only';
+    $('me-role').textContent = state.me.role === 'admin' ? 'Admin' : 'Read-only';
+    $('me-avatar').textContent = state.me.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?';
+    $('me-avatar').title = state.me.name;
+    $('pw-user').value = state.me.name;
     $('nav-people').hidden = state.me.role !== 'admin';
     document.body.classList.toggle('read-only', state.me.role !== 'admin');
     $('auth').hidden = true;
     $('shell').hidden = false;
-    show(location.hash.slice(1) || 'console');
+    show(location.hash.slice(1) || 'overview');
     loadDevices();
     if (!started) { started = true; setInterval(() => { if (state.me) loadDevices(); }, 30000); }
   }
@@ -2447,16 +3125,18 @@
       el('td', {}, el('select', { 'aria-label': `Role for ${p.username}`, onchange: (e) => setRole(p, e.target.value) },
         el('option', { value: 'admin', ...(p.role === 'admin' ? { selected: '' } : {}) }, 'Admin'),
         el('option', { value: 'viewer', ...(p.role === 'viewer' ? { selected: '' } : {}) }, 'Read-only'))),
-      el('td', {}, p.mfaEnrolled ? 'Set up' : el('span', { class: 'warn' }, 'Not yet')),
-      el('td', {}, p.locked ? el('span', { class: 'bad' }, 'Locked (too many wrong passwords)') : ago(p.lastLoginAt)),
-      el('td', { class: 'row-actions' },
-        el('button', { type: 'button', class: 'btn small', onclick: () => resetPassword(p) }, 'Reset password'),
-        el('button', { type: 'button', class: 'btn small', onclick: () => resetMfa(p) }, 'Reset two-step'),
-        p.username === state.me.name ? null : el('button', { type: 'button', class: 'btn small danger', onclick: () => removePerson(p) }, 'Remove')))));
+      el('td', {}, p.mfaEnrolled ? el('span', { class: 'pill ok' }, 'Set up') : el('span', { class: 'pill warn' }, 'Not yet')),
+      el('td', {}, p.locked ? el('span', { class: 'pill failed' }, 'Locked after wrong passwords') : p.lastLoginAt ? ago(p.lastLoginAt) : 'Never'),
+      el('td', { class: 'actions-cell' }, moreMenu([
+        { label: 'Reset password', icon: 'key-round', onclick: () => resetPassword(p) },
+        { label: 'Reset two-step sign-in', icon: 'shield', onclick: () => resetMfa(p) },
+        p.username === state.me.name ? null : '-',
+        p.username === state.me.name ? null : { label: 'Remove', icon: 'trash-2', danger: true, onclick: () => removePerson(p) },
+      ], `Actions for ${p.username}`)))));
     $('keys').replaceChildren(...keys.map((k) => el('tr', {},
       el('td', { class: 'name' }, k.name), el('td', {}, k.role === 'admin' ? 'Admin' : 'Read-only'),
-      el('td', {}, new Date(k.createdAt).toLocaleDateString()), el('td', {}, ago(k.lastUsedAt)),
-      el('td', {}, el('button', { type: 'button', class: 'btn small danger', onclick: () => removeKey(k) }, 'Delete')))));
+      el('td', {}, new Date(k.createdAt).toLocaleDateString([], { dateStyle: 'medium' })), el('td', {}, k.lastUsedAt ? ago(k.lastUsedAt) : 'Never'),
+      el('td', { class: 'actions-cell' }, moreMenu([{ label: 'Delete key', icon: 'trash-2', danger: true, onclick: () => removeKey(k) }], `Actions for ${k.name}`)))));
   }
 
   async function setRole(p, role) {
@@ -2464,26 +3144,26 @@
   }
 
   async function resetPassword(p) {
-    if (!window.confirm(`Give ${p.username} a new temporary password? They'll be signed out everywhere.`)) return;
+    if (!await ask(`Give ${p.username} a new temporary password?`, 'They\'re signed out everywhere.', { ok: 'Reset password' })) return;
     const r = await api(`users/${p.id}/reset-password`, { method: 'POST' });
-    showNotice(`New temporary password for ${p.username}: ${r.password} — give it to them privately. It won't be shown again.`, true);
+    toast(`New temporary password for ${p.username}: ${r.password}. Give it to them privately. It won't be shown again.`, 'ok', true);
   }
 
   async function resetMfa(p) {
-    if (!window.confirm(`Reset two-step sign-in for ${p.username}? They'll set it up again with their phone next time they sign in.`)) return;
+    if (!await ask(`Reset two-step sign-in for ${p.username}?`, 'They set it up again with their phone the next time they sign in.', { ok: 'Reset two-step sign-in' })) return;
     await api(`users/${p.id}/reset-mfa`, { method: 'POST' });
-    showNotice(`${p.username} will set up two-step sign-in again at their next sign-in.`);
+    toast(`${p.username} will set up two-step sign-in again at their next sign-in.`, 'ok');
     loadPeople();
   }
 
   async function removePerson(p) {
-    if (!window.confirm(`Remove ${p.username}? They won't be able to sign in any more.`)) return;
+    if (!await ask(`Remove ${p.username}?`, 'They won\'t be able to sign in any more.', { ok: 'Remove', danger: true })) return;
     await api(`users/${p.id}`, { method: 'DELETE' });
     loadPeople();
   }
 
   async function removeKey(k) {
-    if (!window.confirm(`Delete the API key "${k.name}"? Anything using it will stop working.`)) return;
+    if (!await ask(`Delete the API key "${k.name}"?`, 'Anything using it stops working.', { ok: 'Delete key', danger: true })) return;
     await api(`api-keys/${k.id}`, { method: 'DELETE' });
     loadPeople();
   }
@@ -2491,8 +3171,9 @@
   $('person-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     await api('users', { method: 'POST', body: JSON.stringify({ username: $('np-user').value, password: $('np-pass').value, role: $('np-role').value }) });
-    showNotice(`Added ${$('np-user').value}. They'll set up two-step sign-in the first time they sign in.`);
+    toast(`Added ${$('np-user').value}. They set up two-step sign-in the first time they sign in.`, 'ok');
     e.target.reset();
+    closeDrawer();
     loadPeople();
   });
 
@@ -2500,9 +3181,11 @@
     e.preventDefault();
     const r = await api('api-keys', { method: 'POST', body: JSON.stringify({ name: $('nk-name').value, role: $('nk-role').value }) });
     const p = $('new-key');
-    p.replaceChildren('New key (copy it now, it won\'t be shown again): ', el('code', { class: 'wrap' }, r.key));
+    p.replaceChildren(icon('key-round', 'sm'), el('div', {}, el('strong', {}, 'Copy your new key now. It won\'t be shown again.'), el('br'), el('code', { class: 'wrap' }, r.key)),
+      el('button', { type: 'button', class: 'btn small', onclick: () => copyText(r.key, 'API key') }, icon('copy'), 'Copy'));
     p.hidden = false;
     e.target.reset();
+    closeDrawer();
     loadPeople();
   });
 
@@ -2510,10 +3193,14 @@
     e.preventDefault();
     try {
       await authCall('password', { currentPassword: $('pw-old').value, newPassword: $('pw-new').value });
-      showNotice('Password changed. Other sessions have been signed out.');
+      toast('Password changed. Your other sessions have been signed out.', 'ok');
       e.target.reset();
-    } catch (err) { showNotice(err.message, true); }
+      closeDrawer();
+    } catch (err) { toast(err.message, 'error'); }
   });
+
+  $('person-add').addEventListener('click', () => openDrawer($('person-form'), 'Add a person'));
+  $('key-add').addEventListener('click', () => openDrawer($('key-form'), 'Create an API key'));
 
   // ---------- Start ----------
 
