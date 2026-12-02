@@ -212,7 +212,7 @@ public static class ScriptLibrary
             $full = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue
             $cycles = Get-CimInstance -Namespace root\wmi -ClassName BatteryCycleCount -ErrorAction SilentlyContinue
             if (-not $design) { 'This PC has no battery.'; return }
-            for ($i = 0; $i -lt @($design).Count; $i++) {
+            $rows = for ($i = 0; $i -lt @($design).Count; $i++) {
                 $d = @($design)[$i].DesignedCapacity; $f = @($full)[$i].FullChargedCapacity
                 [pscustomobject]@{
                     Battery = $i + 1
@@ -221,7 +221,8 @@ public static class ScriptLibrary
                     Health = if ($d) { '{0:N0}%' -f (100 * $f / $d) } else { 'Unknown' }
                     Cycles = @($cycles)[$i].CycleCount
                 }
-            } | Format-Table -AutoSize | Out-String -Width 200
+            }
+            $rows | Format-Table -AutoSize | Out-String -Width 200
             """, 60, Quick: true),
 
         new("recent-crashes", "Health", "Crashes and unexpected shutdowns",
