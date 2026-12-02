@@ -188,11 +188,17 @@ public sealed class SecurityTests : IDisposable
 
         await worker.RunOnceAsync(CancellationToken.None);
         await worker.Runner.RunPendingAsync(CancellationToken.None);
-        await Task.Delay(200);
 
+        // The PC reports the failure in the background: wait for it rather than for a fixed time.
+        string? state = null;
+        for (var i = 0; i < 50 && state != "failed"; i++)
+        {
+            await Task.Delay(100);
+            var pc = await GetAsync($"/api/admin/devices/{id}/security");
+            state = pc.GetProperty("adminPassword").GetProperty("history")[0].GetProperty("state").GetString();
+        }
+        Assert.Equal("failed", state);
         Assert.Equal(HttpStatusCode.NotFound, (await _admin.PostAsync($"/api/admin/devices/{id}/admin-password/reveal", null)).StatusCode);
-        var pc = await GetAsync($"/api/admin/devices/{id}/security");
-        Assert.Equal("failed", pc.GetProperty("adminPassword").GetProperty("history")[0].GetProperty("state").GetString());
     }
 
     [Fact]
