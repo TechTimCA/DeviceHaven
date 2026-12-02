@@ -35,12 +35,18 @@ public sealed record AlertSettings(
     IReadOnlyList<string>? Kinds = null,
     int OfflineHours = 24,
     int RestartOverdueHours = 48,
-    bool NotifyResolved = true)
+    bool NotifyResolved = true,
+    int CpuPercent = 90,
+    int CpuMinutes = 15,
+    int MemoryPercent = 90,
+    int MemoryMinutes = 15,
+    int DefenderDays = 3)
 {
     public static IReadOnlyList<string> DefaultKinds { get; } =
     [
         ProblemKinds.LowDisk, ProblemKinds.DefenderOff, ProblemKinds.DriveProblem,
         ProblemKinds.BatteryWorn, ProblemKinds.UpdateFailed, ProblemKinds.RestartOverdue,
+        ProblemKinds.ThreatFound, ProblemKinds.DefenderOutdated,
     ];
 
     public AlertSettings Normalize() => this with
@@ -48,6 +54,11 @@ public sealed record AlertSettings(
         Kinds = (Kinds ?? DefaultKinds).Where(k => ProblemKinds.All.Contains(k)).Distinct().ToList(),
         OfflineHours = Math.Clamp(OfflineHours, 1, 24 * 14),
         RestartOverdueHours = Math.Clamp(RestartOverdueHours, 1, 24 * 14),
+        CpuPercent = Math.Clamp(CpuPercent is 0 ? 90 : CpuPercent, 50, 100),
+        CpuMinutes = Math.Clamp(CpuMinutes is 0 ? 15 : CpuMinutes, 5, 240),
+        MemoryPercent = Math.Clamp(MemoryPercent is 0 ? 90 : MemoryPercent, 50, 100),
+        MemoryMinutes = Math.Clamp(MemoryMinutes is 0 ? 15 : MemoryMinutes, 5, 240),
+        DefenderDays = Math.Clamp(DefenderDays is 0 ? 3 : DefenderDays, 1, 30),
     };
 }
 
@@ -184,6 +195,8 @@ public sealed partial class Store
                 }
             }
         }
+
+        found.AddRange(MonitoringProblems(settings, kinds));
 
         if (kinds.Contains(ProblemKinds.UpdateFailed))
         {

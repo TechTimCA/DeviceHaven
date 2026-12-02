@@ -34,9 +34,11 @@ public sealed class AgentWorker : BackgroundService
         CommandRunner? runner = null,
         ISystemActions? system = null,
         SelfUpdater? selfUpdater = null,
-        IPcSecurity? security = null)
+        IPcSecurity? security = null,
+        IMonitor? monitor = null)
     {
         _security = security;
+        _monitor = monitor;
         _selfUpdater = selfUpdater;
         _store = store;
         _collector = collector;
@@ -52,6 +54,7 @@ public sealed class AgentWorker : BackgroundService
 
     private readonly SelfUpdater? _selfUpdater;
     private readonly IPcSecurity? _security;
+    private readonly IMonitor? _monitor;
 
     /// <summary>The self-update started by the last check-in, if any (tests wait on it).</summary>
     public Task<bool>? LastSelfUpdate { get; private set; }
@@ -225,13 +228,28 @@ public sealed class AgentWorker : BackgroundService
         }
         var policyResult = state.PolicyResultSent ? null : state.PolicyResult;
 
+        // Performance minutes not sent yet, and Defender's state when it's due or something changed it.
+        var perf = _monitor?.PendingSamples();
+        DefenderReport? defender = null;
+        string? defenderHash = null;
+        if (_monitor is not null && (due || state.ForceDefender || state.AcceptedDefenderHash is null))
+        {
+            var read = _monitor.ReadDefender();
+            if (read is not null)
+            {
+                defenderHash = DefenderHash.Compute(read);
+                if (defenderHash != state.AcceptedDefenderHash || state.ForceDefender) defender = read;
+            }
+        }
+
         var results = state.PendingResults.ToList();
         var selfService = state.SelfServiceRequests.ToList();
         var sendUpdates = state.Updates is not null && state.UpdatesHash != state.AcceptedUpdatesHash;
         var request = new CheckInRequest(AgentInfo.Version, DateTimeOffset.UtcNow, hash, inventory,
             results.Count > 0 ? results : null, state.UpdatesHash, sendUpdates ? state.Updates : null,
             selfService.Count > 0 ? selfService : null, _runner.Capabilities(),
-            _security is null ? null : escrowHash, recoveryKeys, _security is null ? null : state.Policy?.Hash, policyResult);
+            _security is null ? null : escrowHash, recoveryKeys, _security is null ? null : state.Policy?.Hash, policyResult,
+            perf is { Count: > 0 } ? perf : null, defenderHash ?? state.AcceptedDefenderHash, defender);
 
         var response = await CheckInRoamingAsync(config, state, token, request, ct).ConfigureAwait(false);
 
@@ -255,7 +273,10 @@ public sealed class AgentWorker : BackgroundService
             if (response.EscrowRequested) s.AcceptedEscrowHash = null;
             if (policyResult is not null && s.PolicyResult == policyResult) s.PolicyResultSent = true;
             if (response.Policy is { } policy) s.Policy = policy;
+            if (defender is not null) { s.AcceptedDefenderHash = defenderHash; s.ForceDefender = false; }
+            if (response.DefenderRequested) s.AcceptedDefenderHash = null;
         });
+        if (perf is { Count: > 0 }) _monitor!.Sent(perf[^1].At);
 
         // The group's settings: put them on now if they changed, and check them again every few minutes.
         if (_security is not null && state.Policy is { } wanted

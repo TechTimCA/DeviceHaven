@@ -11,7 +11,7 @@ namespace DeviceHaven.Agent;
 /// saved until the server confirms it has them.
 /// </summary>
 public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null, PackageInstaller? packages = null, ImageBuilder? images = null,
-    IPcSecurity? security = null, Func<ServerClient>? server = null)
+    IPcSecurity? security = null, Func<ServerClient>? server = null, IMonitor? monitor = null)
 {
     private readonly Channel<AgentCommand> _queue = Channel.CreateUnbounded<AgentCommand>();
     private readonly HashSet<Guid> _seen = [];
@@ -331,6 +331,16 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             {
                 if (images is null) return new CommandResult(command.Id, false, "Images can only be built on Windows.", now);
                 return await images.RunAsync(command, Parse(command, ProtocolJson.Default.ImageBuildPayload), ct).ConfigureAwait(false);
+            }
+
+            case CommandKinds.Defender:
+            {
+                if (monitor is null) return new CommandResult(command.Id, false, "Defender actions need Windows.", now);
+                var payload = Parse(command, ProtocolJson.Default.DefenderPayload);
+                log.LogInformation("Defender: {Action}", payload.Action);
+                var (ok, result) = await monitor.RunDefenderAsync(payload.Action, ct).ConfigureAwait(false);
+                store.Update(s => s.ForceDefender = true);   // send what it found at the next check-in
+                return new CommandResult(command.Id, ok, result, DateTimeOffset.UtcNow);
             }
 
             case CommandKinds.ShellStart:

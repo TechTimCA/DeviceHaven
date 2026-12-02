@@ -67,6 +67,10 @@ public static class AgentEndpoints
             store.AutoApprove(device.Id);
 
             if (request.Capabilities is { } caps) store.SaveCapabilities(device.Id, caps);
+            if (request.Perf is { Count: > 0 } perf) store.SavePerf(device.Id, perf);
+            var defenderRequested = false;
+            if (request.Defender is { } defender) store.SaveDefender(device.Id, defender, request.DefenderHash);
+            else if (request.DefenderHash is { } heldDefender && !string.Equals(heldDefender, store.GetDefenderHash(device.Id), StringComparison.OrdinalIgnoreCase)) defenderRequested = true;
             if (request.SelfServiceRequests is { Count: > 0 } wanted) store.HandleSelfService(device.Id, device.Hostname, wanted);
 
             // Ask for a full inventory or update list if the server doesn't hold the version the agent has.
@@ -94,7 +98,7 @@ public static class AgentEndpoints
             var agentUpdate = updates.OfferFor(device.Id, request.AgentVersion);
             if (agentUpdate is null && store.AgentUpdateRequested(device.Id)) store.RequestAgentUpdate(device.Id, false);   // done (or nothing newer)
             return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id) with { ServerUrls = addresses.ForAgents() }, inventoryRequested,
-                store.TakePendingCommands(device.Id), updatesRequested, selfService, agentUpdate, escrowRequested, policy));
+                store.TakePendingCommands(device.Id), updatesRequested, selfService, agentUpdate, escrowRequested, policy, defenderRequested));
         }).WithMetadata(new RequestSizeLimitAttribute(MaxCheckInBytes));
 
         // The agent installer this server carries. Enrolled PCs only; same pinned connection as check-ins.

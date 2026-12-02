@@ -57,6 +57,9 @@ if (OperatingSystem.IsWindows())
         }, sp.GetRequiredService<ILogger<ImageBuilder>>());
     });
     builder.Services.AddSingleton<IPcSecurity, WindowsPcSecurity>();
+    builder.Services.AddSingleton<WindowsMonitor>();
+    builder.Services.AddSingleton<IMonitor>(sp => sp.GetRequiredService<WindowsMonitor>());
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<WindowsMonitor>());
     builder.Services.AddSingleton<Func<ServerClient>>(sp =>
     {
         var store = sp.GetRequiredService<AgentStore>();
@@ -80,7 +83,8 @@ builder.Services.AddHostedService(sp => new AgentWorker(
     selfUpdater: new SelfUpdater(sp.GetRequiredService<AgentStore>(),
         OperatingSystem.IsWindows() ? new MsiAgentInstaller() : null,
         sp.GetRequiredService<ILogger<SelfUpdater>>()),
-    security: sp.GetService<IPcSecurity>()));
+    security: sp.GetService<IPcSecurity>(),
+    monitor: sp.GetService<IMonitor>()));
 if (OperatingSystem.IsWindows()) builder.Services.AddHostedService<TrayPipeServer>();
 
 builder.Build().Run();

@@ -11,9 +11,13 @@ public static class ProblemKinds
     public const string BatteryWorn = "battery_worn";
     public const string UpdateFailed = "update_failed";
     public const string RestartOverdue = "restart_overdue";
+    public const string ThreatFound = "threat_found";
+    public const string DefenderOutdated = "defender_outdated";
+    public const string CpuHigh = "cpu_high";
+    public const string MemoryHigh = "memory_high";
 
     public static readonly IReadOnlyList<string> All =
-        [Offline, LowDisk, DefenderOff, BitLockerOff, DriveProblem, BatteryWorn, UpdateFailed, RestartOverdue];
+        [Offline, LowDisk, DefenderOff, BitLockerOff, DriveProblem, BatteryWorn, UpdateFailed, RestartOverdue, ThreatFound, DefenderOutdated, CpuHigh, MemoryHigh];
 }
 
 /// <summary>

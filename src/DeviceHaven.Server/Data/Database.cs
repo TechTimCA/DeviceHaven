@@ -384,6 +384,30 @@ public sealed class Database
             security.ExecuteNonQuery();
         }
 
+        // Version 0.11: performance history and Defender reports.
+        AddColumnIfMissing(connection, "devices", "defender_json", "TEXT");
+        AddColumnIfMissing(connection, "devices", "defender_hash", "TEXT");
+        AddColumnIfMissing(connection, "devices", "defender_at", "TEXT");
+        using (var perf = connection.CreateCommand())
+        {
+            perf.CommandText = """
+                CREATE TABLE IF NOT EXISTS perf_minute (
+                    device_id TEXT NOT NULL, at INTEGER NOT NULL,
+                    cpu REAL NOT NULL, cpu_max REAL NOT NULL, mem REAL NOT NULL, disk_free REAL NOT NULL,
+                    net_in INTEGER NOT NULL, net_out INTEGER NOT NULL,
+                    PRIMARY KEY (device_id, at)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS perf_hour (
+                    device_id TEXT NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL,
+                    cpu_sum REAL NOT NULL, cpu_max REAL NOT NULL, mem_sum REAL NOT NULL, mem_max REAL NOT NULL, disk_free REAL NOT NULL,
+                    net_in_sum INTEGER NOT NULL, net_out_sum INTEGER NOT NULL,
+                    PRIMARY KEY (device_id, at)
+                ) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS perf_minute_at ON perf_minute (at);
+                """;
+            perf.ExecuteNonQuery();
+        }
+
         // Version 0.11: asset details typed in for each PC (who has it, where, warranty).
         using (var assets = connection.CreateCommand())
         {

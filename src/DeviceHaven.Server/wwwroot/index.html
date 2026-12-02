@@ -171,6 +171,7 @@
       <div class="nav-group">
         <div class="nav-title">Security</div>
         <a href="#security" data-view="security"><svg class="i"><use href="#i-shield-check"/></svg>Security score</a>
+        <a href="#defender" data-view="defender"><svg class="i"><use href="#i-shield"/></svg>Defender <span id="nav-threats" class="badge warn" hidden></span></a>
         <a href="#groups" data-view="groups"><svg class="i"><use href="#i-layers"/></svg>Groups and policies</a>
       </div>
       <div class="nav-group">
@@ -546,7 +547,18 @@
               <label class="check"><input type="checkbox" data-kind="update_failed"> An approved update failed to install</label>
               <label class="check"><input type="checkbox" data-kind="restart_overdue"> Restart overdue</label>
               <label class="check"><input type="checkbox" data-kind="offline"> PC offline</label>
+              <label class="check"><input type="checkbox" data-kind="threat_found"> Defender found a threat it couldn't deal with</label>
+              <label class="check"><input type="checkbox" data-kind="defender_outdated"> Virus definitions out of date</label>
+              <label class="check"><input type="checkbox" data-kind="cpu_high"> CPU busy for a long time</label>
+              <label class="check"><input type="checkbox" data-kind="memory_high"> Memory nearly full for a long time</label>
             </fieldset>
+            <div class="grid3">
+              <label>CPU above (%) <input type="number" id="ar-cpu" min="50" max="100" required></label>
+              <label>for (minutes) <input type="number" id="ar-cpu-min" min="5" max="240" required></label>
+              <label>Definitions older than (days) <input type="number" id="ar-def" min="1" max="30" required></label>
+              <label>Memory above (%) <input type="number" id="ar-mem" min="50" max="100" required></label>
+              <label>for (minutes) <input type="number" id="ar-mem-min" min="5" max="240" required></label>
+            </div>
             <div class="grid2">
               <label>Alert when a PC has been offline for (hours)
                 <input type="number" id="ar-offline" min="1" max="336" required>
@@ -954,6 +966,33 @@
             <button class="btn primary" type="submit">Find</button></div>
           <div id="key-results"></div>
         </form>
+      </section>
+
+      <!-- Defender -->
+      <section id="view-defender" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Defender</h1><p>Microsoft Defender on every PC: what it found, whether it's up to date, and scans you can start from here.</p></div>
+          <div class="page-actions admin-only">
+            <button type="button" class="btn" id="df-update"><svg class="i"><use href="#i-refresh-cw"/></svg>Update definitions everywhere</button>
+            <button type="button" class="btn primary" id="df-scan"><svg class="i"><use href="#i-scan-search"/></svg>Quick scan every PC</button>
+          </div>
+        </div>
+        <div class="stats" id="df-stats"></div>
+        <div class="card">
+          <div class="card-head"><div><h2>Threats</h2><p class="muted small">Found in the last 30 days, newest first.</p></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Found</th><th>PC</th><th>Threat</th><th>Severity</th><th>Status</th><th>Where</th><th></th></tr></thead>
+            <tbody id="df-threats"></tbody>
+          </table></div>
+          <div id="df-no-threats" class="empty-state" hidden><svg class="i"><use href="#i-circle-check"/></svg><strong>Nothing found</strong><span>Defender hasn't found anything on any PC in the last 30 days.</span></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>PCs</h2><p class="muted small">PCs need agent 0.11 or newer to report here.</p></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>PC</th><th>Real-time protection</th><th>Definitions</th><th>Quick scan</th><th>Full scan</th><th>Tamper protection</th><th></th></tr></thead>
+            <tbody id="df-devices"></tbody>
+          </table></div>
+        </div>
       </section>
 
       <!-- Backup -->

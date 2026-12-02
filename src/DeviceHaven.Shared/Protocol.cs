@@ -46,7 +46,10 @@ public sealed record CheckInRequest(
     string? EscrowHash = null,
     IReadOnlyList<RecoveryKey>? RecoveryKeys = null,
     string? PolicyHash = null,
-    PolicyReport? PolicyResult = null);
+    PolicyReport? PolicyResult = null,
+    IReadOnlyList<PerfSample>? Perf = null,
+    string? DefenderHash = null,
+    DefenderReport? Defender = null);
 
 public sealed record CheckInResponse(
     AgentSettings Settings,
@@ -56,7 +59,8 @@ public sealed record CheckInResponse(
     IReadOnlyList<CatalogApp>? SelfService = null,
     AgentUpdateOffer? AgentUpdate = null,
     bool EscrowRequested = false,
-    PolicyPayload? Policy = null);
+    PolicyPayload? Policy = null,
+    bool DefenderRequested = false);
 
 /// <summary>
 /// A newer agent the PC should install. The agent downloads it from
@@ -107,6 +111,7 @@ public static class CommandKinds
     public const string ReadEventLog = "system.events";
     public const string RemoteStart = "remote.start";
     public const string ShellStart = "shell.start";
+    public const string Defender = "defender.action";
     public const string InstallPackage = "package.install";
     public const string UninstallPackage = "package.uninstall";
     public const string SendWake = "wake.send";
@@ -117,13 +122,13 @@ public static class CommandKinds
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart,
+        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
     public static readonly IReadOnlySet<string> Tools = new HashSet<string>(StringComparer.Ordinal)
     {
-        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart, SendWake, RotateAdminPassword, ShellStart,
+        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart, SendWake, RotateAdminPassword, ShellStart, Defender,
     };
 }
 
@@ -411,4 +416,7 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(PolicyPayload))]
 [JsonSerializable(typeof(PolicyReport))]
 [JsonSerializable(typeof(SecurityScore))]
+[JsonSerializable(typeof(PerfSample))]
+[JsonSerializable(typeof(DefenderReport))]
+[JsonSerializable(typeof(DefenderPayload))]
 public sealed partial class ProtocolJson : JsonSerializerContext;

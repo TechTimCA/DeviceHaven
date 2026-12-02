@@ -284,7 +284,7 @@
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps',
     packages: 'Packages', security: 'Security score', groups: 'Groups and policies', scripts: 'Scripts', schedules: 'Schedules',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'People and access',
-    audit: 'Audit log', backup: 'Backup and restore',
+    audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender',
   };
   const oldViews = { console: 'overview', messages: 'devices' };
 
@@ -321,6 +321,7 @@
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
     if (view === 'security') loadSecurity();
+    if (view === 'defender') loadDefender();
     if (view === 'backup') loadBackup();
   }
 
@@ -446,6 +447,9 @@
     $('s-score-note').textContent = avg == null ? 'Not reported yet' : 'Average, out of 100';
     $('nav-updates').textContent = waiting;
     $('nav-updates').hidden = waiting === 0;
+    const threats = problems.filter((p) => p.kind === 'threat_found').length;
+    $('nav-threats').textContent = threats;
+    $('nav-threats').hidden = threats === 0;
     $('nav-alerts').textContent = problems.length;
     $('nav-alerts').hidden = problems.length === 0;
   }
@@ -941,6 +945,7 @@
   const kindNames = {
     offline: 'PC offline', low_disk: 'Disk almost full', defender_off: 'Virus protection off', bitlocker_off: 'BitLocker off',
     drive_problem: 'Drive may be failing', battery_worn: 'Battery worn', update_failed: 'Update failed', restart_overdue: 'Restart overdue',
+    threat_found: 'Threat found', defender_outdated: 'Virus definitions out of date', cpu_high: 'CPU busy', memory_high: 'Memory nearly full',
   };
   const destNames = { discord: 'Discord', teams: 'Teams', webhook: 'Webhook', email: 'Email' };
   const destHelp = {
@@ -991,7 +996,12 @@
     $('ar-offline').value = s.offlineHours;
     $('ar-restart').value = s.restartOverdueHours;
     $('ar-resolved').checked = s.notifyResolved;
-    for (const id of ['ar-offline', 'ar-restart', 'ar-resolved']) $(id).disabled = !admin;
+    $('ar-cpu').value = s.cpuPercent;
+    $('ar-cpu-min').value = s.cpuMinutes;
+    $('ar-mem').value = s.memoryPercent;
+    $('ar-mem-min').value = s.memoryMinutes;
+    $('ar-def').value = s.defenderDays;
+    for (const id of ['ar-offline', 'ar-restart', 'ar-resolved', 'ar-cpu', 'ar-cpu-min', 'ar-mem', 'ar-mem-min', 'ar-def']) $(id).disabled = !admin;
 
     $('alert-history').replaceChildren(...a.history.map((h) => el('tr', {},
       el('td', {}, new Date(h.at).toLocaleString()),
@@ -1038,7 +1048,9 @@
     e.preventDefault();
     const kinds = [...document.querySelectorAll('#alert-rules input[data-kind]:checked')].map((b) => b.dataset.kind);
     await api('alerts/settings', { method: 'PUT', body: JSON.stringify({
-      kinds, offlineHours: Number($('ar-offline').value), restartOverdueHours: Number($('ar-restart').value), notifyResolved: $('ar-resolved').checked }) });
+      kinds, offlineHours: Number($('ar-offline').value), restartOverdueHours: Number($('ar-restart').value), notifyResolved: $('ar-resolved').checked,
+      cpuPercent: Number($('ar-cpu').value), cpuMinutes: Number($('ar-cpu-min').value), memoryPercent: Number($('ar-mem').value),
+      memoryMinutes: Number($('ar-mem-min').value), defenderDays: Number($('ar-def').value) }) });
     toast('Alert settings saved.', 'ok');
   });
 
@@ -2770,6 +2782,255 @@
       el('div', { class: 'card-foot d-section' }, el('div', { class: 'kv-list' }, ...rows), a.notes ? el('p', { class: 'asset-notes' }, a.notes) : null));
   }
 
+  // ---------- Charts ----------
+  // Small line charts drawn as SVG: one measure each (no second axis), a recessive grid,
+  // and a crosshair with a tooltip. Colours: --chart-1 teal, --chart-2 orange.
+
+  const rateText = (bps, axis = false) => {
+    const bits = bps * 8;
+    if (axis) return bits >= 1e9 ? `${+(bits / 1e9).toFixed(1)} Gb/s` : bits >= 1e6 ? `${+(bits / 1e6).toFixed(1)} Mb/s` : bits >= 1e3 ? `${Math.round(bits / 1e3)} kb/s` : `${Math.round(bits)} b/s`;
+    if (bits >= 1e9) return `${(bits / 1e9).toFixed(1)} Gbit/s`;
+    if (bits >= 1e6) return `${(bits / 1e6).toFixed(bits >= 1e8 ? 0 : 1)} Mbit/s`;
+    if (bits >= 1e3) return `${Math.round(bits / 1e3)} kbit/s`;
+    return `${Math.round(bits)} bit/s`;
+  };
+
+  function svgEl(tag, attrs = {}) {
+    const n = document.createElementNS(SVGNS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    return n;
+  }
+
+  /** A line chart. series: [{ name, cls, values }], times: Date[], max: fixed top (e.g. 100) or null to fit. */
+  function lineChart({ title, series, times, max = null, format, area = true }) {
+    const W = 640, H = 200, L = 58, R = 14, T = 12, B = 26;
+    const all = series.flatMap((s) => s.values).filter((v) => v != null);
+    let top = max ?? Math.max(1, ...all) * 1.15;
+    if (max == null) { const mag = 10 ** Math.floor(Math.log10(top)); top = Math.ceil(top / mag) * mag; }
+    const t0 = times[0].getTime(), t1 = times[times.length - 1].getTime();
+    const x = (t) => L + (t1 === t0 ? (W - L - R) / 2 : ((t.getTime() - t0) / (t1 - t0)) * (W - L - R));
+    const y = (v) => T + (1 - v / top) * (H - T - B);
+    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': title });
+    for (let i = 0; i <= 4; i++) {
+      const v = (top / 4) * i;
+      svg.append(svgEl('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: i === 0 ? 'axis' : 'grid' }));
+      const label = svgEl('text', { x: L - 8, y: y(v) + 4, class: 'tick', 'text-anchor': 'end' });
+      label.textContent = format(v, true);
+      svg.append(label);
+    }
+    const span = t1 - t0;
+    const fmt = span > 2 * 86400000 ? { month: 'short', day: 'numeric' } : { hour: 'numeric', minute: '2-digit' };
+    for (let i = 0; i <= 4; i++) {
+      const t = new Date(t0 + (span * i) / 4);
+      const label = svgEl('text', { x: x(t), y: H - 6, class: 'tick', 'text-anchor': i === 0 ? 'start' : i === 4 ? 'end' : 'middle' });
+      label.textContent = t.toLocaleString([], fmt);
+      svg.append(label);
+    }
+    const gapMs = Math.max(...times.slice(1).map((t, i) => t - times[i]), 0) > 0
+      ? Math.min(...times.slice(1).map((t, i) => t - times[i]).filter((d) => d > 0)) * 3 : Infinity;
+    for (const s of series) {
+      // Gaps (a PC switched off) break the line instead of drawing across them.
+      let d = '', fill = '', run = [];
+      const flush = () => {
+        if (run.length === 0) return;
+        d += run.map(([px, py], i) => `${i ? 'L' : 'M'}${px.toFixed(1)},${py.toFixed(1)}`).join('');
+        if (area) fill += `M${run[0][0].toFixed(1)},${y(0)}` + run.map(([px, py]) => `L${px.toFixed(1)},${py.toFixed(1)}`).join('') + `L${run[run.length - 1][0].toFixed(1)},${y(0)}Z`;
+        run = [];
+      };
+      s.values.forEach((v, i) => {
+        if (v == null) { flush(); return; }
+        if (i > 0 && times[i] - times[i - 1] > gapMs) flush();
+        run.push([x(times[i]), y(Math.min(v, top))]);
+      });
+      flush();
+      if (area && series.length === 1) svg.append(svgEl('path', { d: fill, class: `area ${s.cls}` }));
+      svg.append(svgEl('path', { d, class: `line ${s.cls}` }));
+    }
+    // Direct labels at the end of each line when there's more than one.
+    if (series.length > 1) {
+      series.forEach((s) => {
+        const last = [...s.values].reverse().find((v) => v != null);
+        if (last == null) return;
+        const label = svgEl('text', { x: W - R - 2, y: y(Math.min(last, top)) - 6, class: 'direct', 'text-anchor': 'end' });
+        label.textContent = s.name;
+        svg.append(label);
+      });
+    }
+    // Crosshair and tooltip.
+    const cross = svgEl('line', { y1: T, y2: H - B, class: 'cross', visibility: 'hidden' });
+    const dots = series.map((s) => svgEl('circle', { r: 4, class: `dot ${s.cls}`, visibility: 'hidden' }));
+    svg.append(cross, ...dots);
+    const tip = el('div', { class: 'chart-tip', hidden: '' });
+    const hit = svgEl('rect', { x: L, y: T, width: W - L - R, height: H - T - B, class: 'hit' });
+    svg.append(hit);
+    const move = (e) => {
+      const box = svg.getBoundingClientRect();
+      const px = ((e.clientX - box.left) / box.width) * W;
+      let best = 0;
+      times.forEach((t, i) => { if (Math.abs(x(t) - px) < Math.abs(x(times[best]) - px)) best = i; });
+      const cx = x(times[best]);
+      cross.setAttribute('x1', cx); cross.setAttribute('x2', cx); cross.setAttribute('visibility', 'visible');
+      series.forEach((s, i) => {
+        const v = s.values[best];
+        dots[i].setAttribute('visibility', v == null ? 'hidden' : 'visible');
+        if (v != null) { dots[i].setAttribute('cx', cx); dots[i].setAttribute('cy', y(Math.min(v, top))); }
+      });
+      tip.replaceChildren(el('strong', {}, times[best].toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })),
+        ...series.map((s) => el('div', { class: 'tip-row' }, el('span', { class: `swatch ${s.cls}` }), series.length > 1 ? `${s.name}: ` : '',
+          s.values[best] == null ? 'No data' : format(s.values[best]), s.extra ? s.extra(best) : null)));
+      tip.hidden = false;
+      const left = (cx / W) * box.width;
+      tip.style.left = `${Math.min(Math.max(left + 12, 0), box.width - 190)}px`;
+      tip.style.top = '8px';
+    };
+    hit.addEventListener('pointermove', move);
+    hit.addEventListener('pointerleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); dots.forEach((d) => d.setAttribute('visibility', 'hidden')); });
+    const legend = series.length > 1 ? el('div', { class: 'legend' }, ...series.map((s) => el('span', {}, el('span', { class: `swatch ${s.cls}` }), s.name))) : null;
+    return el('div', { class: 'card chart-card' }, el('div', { class: 'card-head' }, el('h2', {}, title), legend), el('div', { class: 'chart-wrap' }, svg, tip));
+  }
+
+  // ---------- Performance tab ----------
+
+  let perfRange = '24h';
+  function performancePane(d) {
+    const box = el('div', {}, el('div', { class: 'card' }, el('p', { class: 'empty' }, 'Loading…')));
+    const draw = async () => {
+      let r;
+      try { r = await api(`devices/${d.id}/performance?range=${perfRange}`); } catch { return; }
+      const ranges = [['1h', 'Last hour'], ['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']];
+      const tabs = el('div', { class: 'tabs', role: 'tablist' }, ...ranges.map(([k, label]) => el('button', {
+        type: 'button', role: 'tab', 'aria-selected': String(k === perfRange), onclick: () => { perfRange = k; draw(); } }, label)));
+      if (!r.points.length) {
+        box.replaceChildren(el('div', { class: 'toolbar' }, tabs), el('div', { class: 'card' }, el('div', { class: 'empty-state' }, icon('activity'),
+          el('strong', {}, 'No performance data yet'), el('span', {}, 'PCs with agent 0.11 or newer send it every minute. Older agents update themselves from your server.'))));
+        return;
+      }
+      const p = r.points;
+      const times = p.map((x) => new Date(x.at));
+      const l = r.latest;
+      const pct = (v, axis) => `${Math.round(v)}%`;
+      const stat = (label, value, note) => el('div', { class: 'card stat' }, el('div', { class: 'label' }, label), el('div', { class: 'value' }, value), el('div', { class: 'note' }, note));
+      const recent = (k) => (l ? `${Math.round(l[k])}%` : '–');
+      const peak = Math.max(...p.map((x) => x.cpuMax));
+      box.replaceChildren(
+        el('div', { class: 'toolbar' }, tabs, el('span', { class: 'muted small' }, l ? `Latest minute ${ago(l.at).toLowerCase()}` : 'Nothing in the last hour')),
+        el('div', { class: 'stats' },
+          stat('CPU now', recent('cpu'), `Peak ${Math.round(peak)}% in this range`),
+          stat('Memory in use', recent('memory'), `Highest ${Math.round(Math.max(...p.map((x) => x.memoryMax)))}%`),
+          stat('Free on the system drive', recent('diskFree'), `Lowest ${Math.round(Math.min(...p.map((x) => x.diskFree)))}%`),
+          stat('Network now', l ? rateText(l.netIn + l.netOut) : '–', l ? `${rateText(l.netIn)} in, ${rateText(l.netOut)} out` : '')),
+        el('div', { class: 'grid2 charts' },
+          lineChart({ title: 'CPU', series: [{ name: 'CPU', cls: 's1', values: p.map((x) => x.cpu), extra: (i) => el('span', { class: 'muted' }, ` (peak ${Math.round(p[i].cpuMax)}%)`) }], times, max: 100, format: pct }),
+          lineChart({ title: 'Memory in use', series: [{ name: 'Memory', cls: 's1', values: p.map((x) => x.memory) }], times, max: 100, format: pct }),
+          lineChart({ title: 'Network', series: [{ name: 'In', cls: 's1', values: p.map((x) => x.netIn) }, { name: 'Out', cls: 's2', values: p.map((x) => x.netOut) }], times, format: (v, axis) => rateText(v, axis), area: false }),
+          lineChart({ title: 'Free space on the system drive', series: [{ name: 'Free', cls: 's1', values: p.map((x) => x.diskFree) }], times, max: 100, format: pct })),
+        el('details', { class: 'card data-table' }, el('summary', {}, 'Show the numbers as a table'),
+          simpleTable(['Time', 'CPU', 'CPU peak', 'Memory', 'Free space', 'In', 'Out'], [...p].reverse().map((x) => el('tr', {},
+            el('td', {}, new Date(x.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })), el('td', {}, pct(x.cpu)), el('td', {}, pct(x.cpuMax)),
+            el('td', {}, pct(x.memory)), el('td', {}, pct(x.diskFree)), el('td', {}, rateText(x.netIn)), el('td', {}, rateText(x.netOut)))))));
+    };
+    draw();
+    return box;
+  }
+
+  // ---------- Defender ----------
+
+  const sevClass = (s) => ({ Severe: 'failed', High: 'failed', Moderate: 'warn', Low: '' }[s] ?? '');
+  const defenderActionNames = { quick: 'quick scan', full: 'full scan', update: 'definition update', remove: 'threat removal' };
+
+  async function defenderAction(action, ids) {
+    const what = defenderActionNames[action];
+    if (action === 'full' && !await ask(`Start a full scan on ${ids ? plural(ids.length, 'PC') : 'every PC'}?`, 'It checks every file and can take an hour or more. The PC stays usable but slower.', { ok: 'Start full scan' })) return;
+    if (action === 'remove' && !await ask(`Remove the threats Defender found on ${ids ? plural(ids.length, 'PC') : 'every PC'}?`, 'Defender deletes or quarantines what it found, as it would by itself.', { ok: 'Remove threats' })) return;
+    const r = await api('defender/actions', { method: 'POST', body: JSON.stringify({ action, deviceIds: ids }) });
+    toast(`Asked ${plural(r.devices, 'PC')} for a ${what}. Results show here when they report back.`, 'ok');
+  }
+
+  function defenderMenu(id, hostname) {
+    return moreMenu([
+      { label: 'Quick scan', icon: 'scan-search', onclick: () => defenderAction('quick', [id]) },
+      { label: 'Full scan', icon: 'scan-search', onclick: () => defenderAction('full', [id]) },
+      { label: 'Update definitions', icon: 'refresh-cw', onclick: () => defenderAction('update', [id]) },
+      { label: 'Remove threats', icon: 'trash-2', onclick: () => defenderAction('remove', [id]) },
+      '-',
+      { label: 'Open the PC', icon: 'chevron-right', href: `#device/${id}` },
+    ], `Defender actions for ${hostname}`);
+  }
+
+  async function loadDefender() {
+    const r = await api('defender');
+    const admin = state.me?.role === 'admin';
+    const reporting = r.devices.filter((d) => d.report && !d.report.error);
+    const stat = (name, label, value, cls, note) => el('div', { class: 'card stat' }, el('div', { class: 'label' }, icon(name), label), el('div', { class: `value ${cls}` }, value), el('div', { class: 'note' }, note));
+    $('df-stats').replaceChildren(
+      stat('shield-check', 'Real-time protection on', `${r.protectedCount}`, r.protectedCount === reporting.length && reporting.length ? 'ok' : '', `Of ${plural(reporting.length, 'PC')} reporting`),
+      stat('triangle-alert', 'Active threats', String(r.activeThreats), r.activeThreats ? 'bad' : 'ok', r.activeThreats ? 'Need dealing with' : 'None'),
+      stat('refresh-cw', 'Definitions out of date', String(r.outdated), r.outdated ? 'warn' : '', 'Older than 3 days'),
+      stat('monitor', 'Not reporting', String(r.devices.length - reporting.length), '', 'Another antivirus, or an older agent'));
+    const threats = r.devices.flatMap((d) => (d.report?.detections ?? []).map((t) => ({ ...t, device: d }))).sort((a, b) => new Date(b.detectedAt) - new Date(a.detectedAt));
+    $('df-threats').replaceChildren(...threats.map((t) => el('tr', {},
+      el('td', {}, ago(t.detectedAt)),
+      el('td', {}, el('a', { class: 'name', href: `#device/${t.device.id}` }, t.device.hostname)),
+      el('td', {}, el('span', { class: 'name' }, t.threat), el('span', { class: 'sub-line' }, t.category)),
+      el('td', {}, el('span', { class: `pill ${sevClass(t.severity)}` }, t.severity)),
+      el('td', {}, el('span', { class: `pill ${t.active ? 'failed' : 'ok'}` }, t.active ? `${t.status}: needs attention` : t.status)),
+      el('td', { class: 'small' }, t.resource ? el('code', { class: 'wrap' }, t.resource.replace(/^file:_/, '')) : '–'),
+      el('td', { class: 'actions-cell' }, admin ? defenderMenu(t.device.id, t.device.hostname) : null))));
+    $('df-no-threats').hidden = threats.length > 0;
+    const when = (iso) => (iso ? ago(iso) : 'Never');
+    $('df-devices').replaceChildren(...r.devices.map((d) => {
+      const rep = d.report;
+      const on = rep?.realTime;
+      return el('tr', {},
+        el('td', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname), el('span', { class: 'sub-line' }, d.group)),
+        el('td', {}, !rep ? el('span', { class: 'muted' }, 'Not reported') : rep.error ? el('span', { class: 'muted', title: rep.error }, 'Not available')
+          : el('span', { class: `status ${on ? 'ok' : 'warn'}` }, on ? 'On' : 'Off')),
+        el('td', {}, rep?.signatureVersion ?? '–', rep?.signatureAgeDays != null ? el('span', { class: `sub-line ${rep.signatureAgeDays > 3 ? 'warn' : ''}` }, rep.signatureAgeDays === 0 ? 'Updated today' : `${plural(rep.signatureAgeDays, 'day')} old`) : null),
+        el('td', {}, rep ? when(rep.quickScanAt) : '–'),
+        el('td', {}, rep ? when(rep.fullScanAt) : '–'),
+        el('td', {}, rep?.tamperProtected == null ? '–' : rep.tamperProtected ? 'On' : el('span', { class: 'warn' }, 'Off')),
+        el('td', { class: 'actions-cell' }, admin && rep && !rep.error ? defenderMenu(d.id, d.hostname) : null));
+    }));
+    $('nav-threats').textContent = r.activeThreats;
+    $('nav-threats').hidden = !r.activeThreats;
+  }
+  $('df-scan').addEventListener('click', async () => {
+    if (!await ask('Quick scan every PC?', 'A quick scan checks the places threats usually hide and takes a few minutes. People can keep working.', { ok: 'Quick scan every PC' })) return;
+    defenderAction('quick', null);
+  });
+  $('df-update').addEventListener('click', () => defenderAction('update', null));
+
+  /** Defender's card on a PC's Security tab. */
+  function defenderCard(d) {
+    const box = el('div', {});
+    api('defender').then((r) => {
+      const rep = r.devices.find((x) => x.id === d.id)?.report;
+      const admin = state.me?.role === 'admin';
+      if (!rep) { box.replaceChildren(cardWith('Microsoft Defender', null, el('p', { class: 'empty' }, 'Not reported yet. PCs need agent 0.11 or newer.'))); return; }
+      if (rep.error) { box.replaceChildren(cardWith('Microsoft Defender', null, el('p', { class: 'empty' }, `Not available: ${rep.error}`))); return; }
+      const row = (label, value) => [el('span', {}, label), el('span', {}, value)];
+      const actions = admin ? el('div', { class: 'row-actions left' },
+        el('button', { type: 'button', class: 'btn small', onclick: () => defenderAction('quick', [d.id]) }, icon('scan-search'), 'Quick scan'),
+        el('button', { type: 'button', class: 'btn small', onclick: () => defenderAction('full', [d.id]) }, 'Full scan'),
+        el('button', { type: 'button', class: 'btn small', onclick: () => defenderAction('update', [d.id]) }, icon('refresh-cw'), 'Update definitions'),
+        rep.detections.some((t) => t.active) ? el('button', { type: 'button', class: 'btn small danger', onclick: () => defenderAction('remove', [d.id]) }, 'Remove threats') : null) : null;
+      box.replaceChildren(cardWith('Microsoft Defender', rep.realTime ? 'Real-time protection is on.' : 'Real-time protection is off.',
+        el('div', { class: 'card-foot d-section' },
+          el('div', { class: 'kv-list' }, ...[
+            row('Definitions', `${rep.signatureVersion ?? '–'}${rep.signatureAgeDays != null ? ` (${rep.signatureAgeDays === 0 ? 'today' : `${plural(rep.signatureAgeDays, 'day')} old`})` : ''}`),
+            row('Last quick scan', rep.quickScanAt ? ago(rep.quickScanAt) : 'Never'),
+            row('Last full scan', rep.fullScanAt ? ago(rep.fullScanAt) : 'Never'),
+            row('Tamper protection', rep.tamperProtected ? 'On' : 'Off'),
+            row('Threats in 30 days', rep.detections.length ? `${rep.detections.length} (${rep.detections.filter((t) => t.active).length} need attention)` : 'None'),
+          ].flat()),
+          rep.detections.length ? simpleTable(['Found', 'Threat', 'Status'], rep.detections.map((t) => el('tr', {},
+            el('td', {}, ago(t.detectedAt)), el('td', { class: 'name' }, t.threat),
+            el('td', {}, el('span', { class: `pill ${t.active ? 'failed' : 'ok'}` }, t.status))))) : null,
+          actions)));
+    }).catch(() => box.replaceChildren());
+    return box;
+  }
+
   // ---------- One device's page ----------
 
   let pageDevice = null;
@@ -2877,13 +3138,14 @@
     // Tabs
     const apps = inv?.apps ?? [];
     const tabs = [
-      ['overview', 'Overview'], ['security', 'Security'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
+      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
       ['software', `Software${apps.length ? ` (${apps.length})` : ''}`], ['hardware', 'Hardware'],
       admin ? ['tools', 'Remote tools'] : null, ['activity', 'Activity'],
     ].filter(Boolean);
     if (!tabs.some(([k]) => k === deviceTab)) deviceTab = 'overview';
     const panes = {
       overview: overviewPane(d, inv, detail, probs),
+      performance: performancePane(d),
       security: sec ? securityPane(d, sec) : el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The security report couldn\'t be loaded.')),
       updates: updatesPane(d, upd),
       software: softwarePane(inv),
@@ -3016,6 +3278,7 @@
               await api(`devices/${d.id}/admin-password/rotate`, { method: 'POST' });
               toast('A new password is on its way to the PC.', 'ok');
             } }, icon('refresh-cw'), 'Change now') : null) : null)));
+    parts.splice(1, 0, defenderCard(d));
     return el('div', {}, ...parts);
   }
 
@@ -3255,6 +3518,7 @@
     'shell.file_uploaded': ['Sent a file to a PC', 'upload'], 'shell.deleted': ['Deleted a file or folder on a PC', 'trash-2'],
     'shell.renamed': ['Renamed a file or folder on a PC', 'pencil'], 'shell.folder_created': ['Made a folder on a PC', 'folder'],
     'asset.changed': ['Changed a PC\'s asset details', 'pencil'],
+    'defender.action': ['Started a Defender action', 'shield'],
     'command.notify': ['Sent a message', 'message-square'], 'command.restart.request': ['Requested a restart', 'rotate-ccw'],
     'command.updates.scan': ['Asked for an update scan', 'scan-search'], 'command.inventory.scan': ['Asked for an inventory scan', 'scan-search'],
   };

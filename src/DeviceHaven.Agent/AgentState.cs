@@ -43,6 +43,10 @@ public sealed class AgentStateData
     /// <summary>When each health problem was last shown, so the user is told at most once a day.</summary>
     public Dictionary<string, DateTimeOffset> HealthNotifiedAt { get; set; } = [];
     public bool ForceInventory { get; set; }
+
+    /// <summary>Defender's state as last sent and accepted; a scan or definition update asks for a fresh read.</summary>
+    public string? AcceptedDefenderHash { get; set; }
+    public bool ForceDefender { get; set; }
     public DateTimeOffset? LastCheckInAt { get; set; }
 
     /// <summary>Results of finished commands, kept until the server has them.</summary>
