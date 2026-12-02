@@ -673,6 +673,11 @@ jobs:
     needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: installer/Linux/proxmox-devicehaven.sh
+          sparse-checkout-cone-mode: false
+          path: src
       - uses: actions/download-artifact@v4
         with:
           path: out
@@ -681,7 +686,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cp src/installer/Linux/proxmox-devicehaven.sh out/
+          (cd out && sha256sum *.msi *.deb proxmox-devicehaven.sh > SHA256SUMS && cat SHA256SUMS)
           ls -la out
-          NOTES="Preview build. Windows server: DeviceHaven-Server.msi. Linux server (Debian/Ubuntu, Proxmox LXC): devicehaven-server_${VERSION}_amd64.deb. Each PC: DeviceHaven-Agent.msi. See the README and docs/INTERNET.md."
-          gh release create "v$VERSION" out/*.msi out/*.deb --repo "$GITHUB_REPOSITORY" \
+          NOTES="Preview build. Windows server: DeviceHaven-Server.msi. Linux server (Debian/Ubuntu, Proxmox LXC): devicehaven-server_${VERSION}_amd64.deb, or run proxmox-devicehaven.sh on the Proxmox host to make the container and install it. SHA256SUMS lists every file's hash. Each PC: DeviceHaven-Agent.msi. See the README and docs/INTERNET.md."
+          gh release create "v$VERSION" out/*.msi out/*.deb out/proxmox-devicehaven.sh out/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --title "DeviceHaven $VERSION (preview)" --notes "$NOTES" --generate-notes --prerelease --target "$GITHUB_SHA"

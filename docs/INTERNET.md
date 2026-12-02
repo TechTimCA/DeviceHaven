@@ -22,6 +22,25 @@ CDN provider, can read the traffic or pretend to be your server.
                                                                          8444: agents only
 ```
 
+## Quick way: one command on the Proxmox host
+
+Open the **Shell** of your Proxmox node (in the web UI, click the node, then **Shell**) and run:
+
+```
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/TechTimCA/DeviceHaven/main/installer/Linux/proxmox-devicehaven.sh)"
+```
+
+It asks for the container ID, name, address (give it a fixed one, like `192.168.6.80/24`), bridge,
+VLAN, storage and time zone, then makes a Debian 13 unprivileged container (1 core, 1 GB, 8 GB disk,
+starts with the host, automatic security updates), downloads the newest DeviceHaven Server, checks
+its SHA-256 and installs it. At the end it shows the console address, the one-time setup code and the
+certificate fingerprint. Then carry on at step 3 below.
+
+Run the same command again later to upgrade the server in that container. `--help` lists options
+for running it without questions (`--yes --ip 192.168.6.80/24 --gateway 192.168.6.1`).
+
+Prefer to do it by hand? Steps 1 and 2:
+
 ## 1. Create the container (Proxmox)
 
 In Proxmox, choose **Create CT**:
@@ -29,7 +48,7 @@ In Proxmox, choose **Create CT**:
 | Setting | Value |
 |---|---|
 | Template | Debian 13 (trixie) standard |
-| Unprivileged container | Yes (the default) |
+| Unprivileged container | Yes (the default), with **Nesting** on (Options → Features) |
 | Disk | 8 GB |
 | CPU | 1 core |
 | Memory | 1024 MB, swap 512 MB |
@@ -44,8 +63,8 @@ Download the `.deb` from the [Releases page](https://github.com/TechTimCA/Device
 
 ```
 apt update && apt install -y curl
-curl -LO https://github.com/TechTimCA/DeviceHaven/releases/download/v0.4.X/devicehaven-server_0.4.X_amd64.deb
-apt install -y ./devicehaven-server_0.4.X_amd64.deb
+curl -LO https://github.com/TechTimCA/DeviceHaven/releases/download/v0.10.X/devicehaven-server_0.10.X_amd64.deb
+apt install -y ./devicehaven-server_0.10.X_amd64.deb
 ```
 
 The installer creates a `devicehaven` service account, locks the data folder

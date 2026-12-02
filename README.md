@@ -62,6 +62,9 @@ msiexec /i DeviceHaven-Server.msi /qn
 | `PORT` | `8443` | HTTPS port for the console and agents. Opened in Windows Firewall for domain and private networks only. |
 | `PUBLICURL` | `https://<this PC's name>:8443` | The address agents use, if they reach the server by another name. |
 
+**Proxmox:** run this in the Proxmox host's shell; it makes the container and installs the server (run it again to upgrade):
+`bash -c "$(curl -fsSL https://raw.githubusercontent.com/TechTimCA/DeviceHaven/main/installer/Linux/proxmox-devicehaven.sh)"`
+
 **Linux server (Debian/Ubuntu, or a Proxmox LXC):** install `devicehaven-server_<version>_amd64.deb`
 from the Releases page with `apt install ./devicehaven-server_<version>_amd64.deb`. Then open
 `https://<server>:8443` from a PC on your network and enter the one-time code from
