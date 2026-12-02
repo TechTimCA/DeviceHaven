@@ -409,10 +409,21 @@ jobs:
             $p | Add-Member -Force registry @($registry)
             Invoke-RestMethod -Method Put "https://localhost:8443/api/admin/groups/$($everyone.id)" -Headers $script:auth -ContentType 'application/json' -Body (@{ name = $everyone.name; policy = $p } | ConvertTo-Json -Depth 6) | Out-Null
           }
-          SetPolicy @('autorun-off', 'smb1-off') @(@{ hive = 'SOFTWARE'; path = 'DeviceHavenCI'; name = 'Policy'; type = 'DWORD'; value = '7' }, @{ hive = 'DEFAULTUSER'; path = 'Software\DeviceHavenCI'; name = 'User'; type = 'SZ'; value = 'hello' })
+          SetPolicy @('autorun-off', 'smb1-off', 'lock-idle=10') @(@{ hive = 'SOFTWARE'; path = 'DeviceHavenCI'; name = 'Policy'; type = 'DWORD'; value = '7' }, @{ hive = 'DEFAULTUSER'; path = 'Software\DeviceHavenCI'; name = 'User'; type = 'SZ'; value = 'hello' })
           WaitFor { (Get-ItemProperty 'HKLM:\SOFTWARE\DeviceHavenCI' -ErrorAction Stop).Policy -eq 7 } 240 'group settings on the PC' | Out-Null
           if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer').NoDriveTypeAutoRun -ne 255) { throw 'AutoRun setting not applied' }
           if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters').SMB1 -ne 0) { throw 'SMBv1 setting not applied' }
+          if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').InactivityTimeoutSecs -ne 600) { throw 'Lock timeout (10 minutes) not applied' }
+          # Written to local Group Policy, the way gpedit.msc does
+          $machinePol = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes("$env:windir\System32\GroupPolicy\Machine\Registry.pol"))
+          $userPol = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes("$env:windir\System32\GroupPolicy\User\Registry.pol"))
+          foreach ($want in 'NoDriveTypeAutoRun', 'InactivityTimeoutSecs', 'DeviceHavenCI') { if (-not $machinePol.Contains($want)) { throw "Machine Registry.pol is missing $want" } }
+          if (-not $userPol.Contains('DeviceHavenCI')) { throw 'User Registry.pol is missing the per-user value' }
+          $gpt = Get-Content "$env:windir\System32\GroupPolicy\gpt.ini" -Raw
+          if ($gpt -notmatch 'D02B1F72-3407-48AE-BA88-E8213C6761F1' -or $gpt -notmatch 'Version=\d+') { throw "gpt.ini not set up for registry policy: $gpt" }
+          gpupdate /target:computer /force | Out-Null
+          if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System').InactivityTimeoutSecs -ne 600) { throw 'Windows Group Policy did not keep the setting' }
+          "Local Group Policy written (Registry.pol, gpt.ini) and applied by gpupdate"
           reg load HKU\DHCI_DEFAULT C:\Users\Default\NTUSER.DAT | Out-Null
           $newUser = (Get-ItemProperty 'Registry::HKEY_USERS\DHCI_DEFAULT\Software\DeviceHavenCI' -ErrorAction SilentlyContinue).User
           [gc]::Collect(); reg unload HKU\DHCI_DEFAULT | Out-Null
@@ -442,6 +453,8 @@ jobs:
           # Taking settings out puts the PC's own values back
           SetPolicy @() @()
           WaitFor { -not (Get-ItemProperty 'HKLM:\SOFTWARE\DeviceHavenCI' -Name Policy -ErrorAction SilentlyContinue) } 240 'setting taken back off the PC' | Out-Null
+          $machinePol = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes("$env:windir\System32\GroupPolicy\Machine\Registry.pol"))
+          if ($machinePol.Contains('DeviceHavenCI') -or $machinePol.Contains('InactivityTimeoutSecs')) { throw 'Removed settings are still in local Group Policy' }
           if ((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' -ErrorAction SilentlyContinue).NoDriveTypeAutoRun -ne $autorunBefore) { throw 'AutoRun setting not put back' }
           "Removed settings put back as they were"
 

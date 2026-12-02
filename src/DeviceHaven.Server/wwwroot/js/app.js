@@ -319,20 +319,74 @@
     $('gf-laps-wrap').hidden = !$('gf-laps').checked;
   }
   for (const id of ['gf-window-on', 'gf-apps', 'gf-win', 'gf-laps']) $(id).addEventListener('change', syncGroupForm);
+  $('gf-settings-search').addEventListener('input', filterPolicySettings);
+  $('gf-settings-on').addEventListener('change', filterPolicySettings);
 
   let policyCatalog = null;
+  /** The group's settings, as "id" or "id=value", shown as a searchable list with a value box where one is needed. */
   async function fillPolicySettings(chosen) {
     policyCatalog ??= await api('policy-catalog');
+    const picked = new Map(chosen.map((e) => { const i = e.indexOf('='); return i < 0 ? [e, null] : [e.slice(0, i), e.slice(i + 1)]; }));
+    const readOnly = state.me?.role !== 'admin';
     const groups = [...new Set(policyCatalog.map((t) => t.group))];
-    $('gf-settings').replaceChildren(...groups.map((g) => el('div', { class: 'tweak-group' },
-      el('h4', {}, g),
-      el('div', { class: 'tweak-list' }, ...policyCatalog.filter((t) => t.group === g).map((t) => {
-        const box = el('input', { type: 'checkbox', value: t.id });
-        box.checked = chosen.includes(t.id);
-        if (state.me?.role !== 'admin') box.disabled = true;
-        return el('label', {}, box, el('span', {}, t.title, t.description ? el('small', {}, t.description) : null));
-      })))));
+    $('gf-settings').replaceChildren(...groups.map((g) => {
+      const items = policyCatalog.filter((t) => t.group === g);
+      const count = items.filter((t) => picked.has(t.id)).length;
+      return el('details', { class: 'policy-group', open: count > 0 },
+        el('summary', {}, g, el('span', { class: 'muted small policy-count' }, count ? ` · ${count} on` : '')),
+        el('div', { class: 'policy-list' }, ...items.map((t) => {
+          const box = el('input', { type: 'checkbox', value: t.id, disabled: readOnly });
+          box.checked = picked.has(t.id);
+          let input = null;
+          const p = t.param;
+          if (p) {
+            const current = picked.get(t.id) ?? p.default;
+            if (p.kind === 'choice') {
+              input = el('select', { 'data-for': t.id, disabled: readOnly }, ...p.choices.map((c) => el('option', { value: c.value }, c.label)));
+              input.value = current;
+            } else if (p.kind === 'number') {
+              input = el('input', { type: 'number', 'data-for': t.id, min: p.min, max: p.max, value: current, disabled: readOnly });
+            } else {
+              input = el('input', { type: 'text', 'data-for': t.id, value: current ?? '', placeholder: p.placeholder ?? '', maxlength: 500, disabled: readOnly, ...(p.pattern ? { pattern: p.pattern } : {}) });
+            }
+            input.addEventListener('input', () => { box.checked = true; });
+          }
+          return el('div', { class: 'policy-item', 'data-text': `${g} ${t.title} ${t.description}`.toLowerCase() },
+            el('label', { class: 'policy-head' }, box, el('span', { class: 'policy-title' }, t.title),
+              t.locked ? el('span', { class: 'pill locked', title: 'Windows greys this out and says it\'s managed by your organization' }, '🔒 Locked')
+                : el('span', { class: 'pill', title: 'Windows has no lock for this. Group Policy puts it back if someone changes it.' }, 'Enforced')),
+            input ? el('label', { class: 'policy-value' }, el('span', { class: 'small muted' }, p.label), input) : null,
+            t.description ? el('small', { class: 'muted' }, t.description) : null,
+            t.note ? el('small', { class: 'warn-check' }, t.note) : null);
+        })));
+    }));
+    filterPolicySettings();
   }
+
+  function filterPolicySettings() {
+    const q = ($('gf-settings-search')?.value ?? '').trim().toLowerCase();
+    const onlyOn = $('gf-settings-on')?.checked;
+    $('gf-settings').querySelectorAll('.policy-group').forEach((group) => {
+      let shown = 0;
+      group.querySelectorAll('.policy-item').forEach((item) => {
+        const on = item.querySelector('input[type=checkbox]').checked;
+        const show = (!q || item.dataset.text.includes(q)) && (!onlyOn || on);
+        item.hidden = !show;
+        if (show) shown++;
+      });
+      group.hidden = shown === 0;
+      if (q && shown) group.open = true;
+    });
+  }
+
+  /** "id" or "id=value" for every ticked setting. */
+  function chosenPolicySettings() {
+    return [...$('gf-settings').querySelectorAll('input[type=checkbox]:checked')].map((b) => {
+      const input = $('gf-settings').querySelector(`[data-for="${b.value}"]`);
+      return input ? `${b.value}=${input.value.trim()}` : b.value;
+    });
+  }
+
 
   function editGroup(g) {
     editing = g;
@@ -392,7 +446,7 @@
         enabled: true, account: $('gf-laps-account').value.trim() || 'DHAdmin', length: Number($('gf-laps-length').value),
         rotateDays: Number($('gf-laps-days').value), afterRevealHours: Number($('gf-laps-after').value),
       } : null,
-      settings: [...$('gf-settings').querySelectorAll('input:checked')].map((b) => b.value),
+      settings: chosenPolicySettings(),
       registry: [],
     };
     try { policy.registry = parseRegistry($('gf-registry').value); } catch (err) { showNotice(err.message); return; }

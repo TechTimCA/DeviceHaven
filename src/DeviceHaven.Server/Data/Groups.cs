@@ -45,7 +45,8 @@ public sealed record UpdatePolicy(
         AppAllowList = (AppAllowList ?? []).Select(a => a.Trim()).Where(a => a.Length is > 0 and <= 128)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList(),
         AdminPassword = AdminPassword is { Enabled: true } a ? a.Normalize() : null,
-        Settings = (Settings ?? []).Where(Imaging.PolicyCatalog.IsKnown).Distinct(StringComparer.Ordinal).ToList(),
+        Settings = (Settings ?? []).Select(Imaging.PolicyCatalog.Normalize).OfType<string>()
+            .DistinctBy(e => e.Split('=')[0], StringComparer.Ordinal).ToList(),
         Registry = (Registry ?? []).Where(ImageRules.IsValid).Take(100).ToList(),
         Window = Window is { Days.Count: > 0 } w
             ? new MaintenanceWindow(w.Days.Where(d => d is >= 0 and <= 6).Distinct().Order().ToList(), Math.Clamp(w.StartHour, 0, 23), Math.Clamp(w.EndHour, 0, 23))

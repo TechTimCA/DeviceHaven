@@ -86,6 +86,11 @@ public sealed class AgentStateData
     public PolicyReport? PolicyResult { get; set; }
     public bool PolicyResultSent { get; set; }
 
+    /// <summary>The entries DeviceHaven owns in the PC's local Group Policy (key|value), and per-user policy values it wrote.</summary>
+    public List<string> GpoMachine { get; set; } = [];
+    public List<string> GpoUser { get; set; } = [];
+    public List<string> UserPolicyValues { get; set; } = [];
+
     /// <summary>Machine settings a policy changed, and what they were before.</summary>
     public Dictionary<string, PolicyBackup> PolicyBackups { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 

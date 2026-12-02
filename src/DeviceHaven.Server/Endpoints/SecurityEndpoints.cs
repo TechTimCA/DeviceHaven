@@ -36,7 +36,7 @@ public static class SecurityEndpoints
             });
         });
 
-        admin.MapGet("/policy-catalog", () => PolicyCatalog.Items.Select(t => new { t.Id, t.Group, t.Title, t.Description }));
+        admin.MapGet("/policy-catalog", () => PolicyCatalog.Items.Select(t => new { t.Id, t.Group, t.Title, t.Description, t.Locked, t.Param, t.Note }));
 
         // One PC: its score, settings, keys (never the keys themselves) and admin password state.
         admin.MapGet("/devices/{id:guid}/security", (Guid id, Store store) =>

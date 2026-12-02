@@ -221,7 +221,7 @@ public sealed class SecurityTests : IDisposable
         });
         await worker.RunOnceAsync(CancellationToken.None);
         var applied = security.Applied[^1];
-        Assert.Equal(5, applied.Values.Count);   // 3 firewall profiles + SMB1 + custom
+        Assert.Equal(8, applied.Values.Count);   // firewall on + block inbound for 3 profiles, SMB1, custom
         Assert.Contains(applied.Values, v => v.Name == "SMB1" && v.Hive == "SYSTEM");
 
         await worker.RunOnceAsync(CancellationToken.None);   // sends the result
@@ -306,9 +306,87 @@ public sealed class SecurityTests : IDisposable
     }
 
     [Fact]
-    public void Every_policy_setting_is_a_valid_registry_value()
+    public void Every_policy_setting_makes_valid_registry_values()
     {
-        Assert.All(PolicyCatalog.Items.SelectMany(i => i.Values), v => Assert.True(ImageRules.IsValid(v), $"{v.Hive}\\{v.Path}\\{v.Name}"));
         Assert.Equal(PolicyCatalog.Items.Count, PolicyCatalog.Items.Select(i => i.Id).Distinct().Count());
+        foreach (var setting in PolicyCatalog.Items)
+        {
+            var entry = setting.Param is not { } p ? setting.Id
+                : $"{setting.Id}={(p.Default.Length > 0 ? p.Default : p.Placeholder)}";
+            var normal = PolicyCatalog.Normalize(entry);
+            Assert.True(normal is not null, $"{entry} isn't accepted");
+            var resolved = PolicyCatalog.Resolve(new Data.UpdatePolicy(Settings: [normal!]));
+            Assert.NotEmpty(resolved.Values);
+            Assert.All(resolved.Values, v =>
+            {
+                Assert.True(ImageRules.IsValid(v), $"{setting.Id}: {v.Hive}\\{v.Path}\\{v.Name} = {v.Value}");
+                Assert.DoesNotContain("{value}", v.Value);
+                Assert.DoesNotContain("{v0}", v.Value);
+            });
+        }
+        Assert.True(PolicyCatalog.Items.Count >= 80);
+        Assert.True(PolicyCatalog.Items.Count(i => i.Locked) >= 70);   // nearly all are real Windows policies
+    }
+
+    [Fact]
+    public void Setting_values_are_checked_and_filled_in()
+    {
+        Assert.Equal("lock-idle=15", PolicyCatalog.Normalize("lock-idle"));                    // default
+        Assert.Null(PolicyCatalog.Normalize("lock-idle=999"));                                   // out of range
+        Assert.Null(PolicyCatalog.Normalize("edge-homepage=not a url"));
+        Assert.Null(PolicyCatalog.Normalize("made-up"));
+        var resolved = PolicyCatalog.Resolve(new Data.UpdatePolicy(Settings: ["lock-idle=10", "wu-active-hours=7|23", "edge-homepage=https://masonlab.dev"]));
+        Assert.Contains(resolved.Values, v => v.Name == "InactivityTimeoutSecs" && v.Value == "600");
+        Assert.Contains(resolved.Values, v => v.Name == "ActiveHoursStart" && v.Value == "7");
+        Assert.Contains(resolved.Values, v => v.Name == "ActiveHoursEnd" && v.Value == "23");
+        Assert.Contains(resolved.Values, v => v.Path.EndsWith("RestoreOnStartupURLs") && v.Value == "https://masonlab.dev");
+        Assert.True(PolicyCatalog.Find("lock-idle")!.Locked);
+        Assert.False(PolicyCatalog.Find("taskbar-left")!.Locked);
+    }
+
+    [Fact]
+    public void Registry_pol_files_match_the_gpedit_format()
+    {
+        // One DWORD entry, byte for byte as gpedit.msc writes it.
+        var entry = PolEntry.From(@"Software\Policies\Test", new RegistryValue("SOFTWARE", "x", "Val", "DWORD", "7"));
+        var bytes = PolFile.Write([entry]);
+        var expected = new List<byte> { 0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0 };
+        void Text(string t) => expected.AddRange(System.Text.Encoding.Unicode.GetBytes(t));
+        Text("["); Text(@"Software\Policies\Test" + "\0"); Text(";"); Text("Val\0"); Text(";");
+        expected.AddRange(BitConverter.GetBytes(4u)); Text(";"); expected.AddRange(BitConverter.GetBytes(4u)); Text(";");
+        expected.AddRange(BitConverter.GetBytes(7u)); Text("]");
+        Assert.Equal(expected.ToArray(), bytes);
+
+        var back = Assert.Single(PolFile.Read(bytes));
+        Assert.Equal(entry.Key, back.Key);
+        Assert.Equal(entry.Data, back.Data);
+    }
+
+    [Fact]
+    public void Local_group_policy_keeps_other_settings_and_bumps_the_version()
+    {
+        var root = Path.Combine(_agentDir, "GroupPolicy");
+        Directory.CreateDirectory(Path.Combine(root, "Machine"));
+        var theirs = new PolEntry(@"Software\Policies\Theirs", "Keep", PolEntry.RegDword, BitConverter.GetBytes(1u));
+        File.WriteAllBytes(Path.Combine(root, "Machine", "Registry.pol"), PolFile.Write([theirs]));
+        File.WriteAllText(Path.Combine(root, "gpt.ini"), "[General]\r\ngPCMachineExtensionNames=[{827D319E-6EAC-11D2-A4EA-00C04F79F83A}{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}]\r\nVersion=3\r\n");
+#pragma warning disable CA1416
+        var gpo = new LocalGpo(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, root);
+        var ours = new PolEntry(@"SOFTWARE\Policies\Microsoft\Windows\System", "EnableActivityFeed", PolEntry.RegDword, BitConverter.GetBytes(0u));
+        Assert.True(gpo.Update(true, [ours], new HashSet<string>()));
+        Assert.False(gpo.Update(true, [ours], new HashSet<string> { ours.Id }));   // nothing changed
+        var entries = PolFile.Read(File.ReadAllBytes(gpo.MachinePol));
+        Assert.Equal(2, entries.Count);
+        var ini = File.ReadAllText(Path.Combine(root, "gpt.ini"));
+        Assert.Contains("Version=4", ini);
+        Assert.Contains("{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}", ini);
+        Assert.Contains("{827D319E-6EAC-11D2-A4EA-00C04F79F83A}", ini);   // their extension kept
+
+        // Taking ours out leaves theirs.
+        Assert.True(gpo.Update(true, [], new HashSet<string> { ours.Id }));
+        Assert.Equal("Keep", Assert.Single(PolFile.Read(File.ReadAllBytes(gpo.MachinePol))).ValueName);
+        Assert.True(gpo.Update(false, [new PolEntry(@"Software\Policies\U", "A", PolEntry.RegDword, BitConverter.GetBytes(1u))], new HashSet<string>()));
+        Assert.Contains($"Version={(1 << 16) | 5}", File.ReadAllText(Path.Combine(root, "gpt.ini")));
+#pragma warning restore CA1416
     }
 }

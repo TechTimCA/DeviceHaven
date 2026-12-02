@@ -289,3 +289,21 @@ table.compact td { padding: 6px 8px; vertical-align: middle; }
 .stat .value.ok { color: var(--ok); } .stat .value.warn { color: var(--warn); } .stat .value.bad { color: var(--bad); }
 #view-security td.ok, #view-security td.warn, #view-security td.bad { font-weight: 600; }
 #rv-cad { font-weight: 700; }
+
+/* Group policies */
+#group-form.narrow { max-width: 860px; }
+.policy-groups { display: flex; flex-direction: column; gap: 6px; }
+details.policy-group { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; }
+details.policy-group summary { cursor: pointer; font-weight: 600; color: var(--heading); }
+.policy-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.policy-item { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--border); }
+.policy-item:first-child { border-top: 0; }
+.policy-item small { font-weight: 400; margin-left: 28px; }
+label.policy-head { flex-direction: row; align-items: center; gap: 10px; font-weight: 500; color: var(--text); }
+label.policy-head input { width: 18px; height: 18px; flex: none; }
+.policy-title { flex: 1; }
+label.policy-value { flex-direction: row; align-items: center; gap: 8px; margin-left: 28px; font-weight: 400; }
+label.policy-value input, label.policy-value select { height: 36px; max-width: 420px; }
+label.policy-value input[type=number] { max-width: 110px; }
+.pill.locked { color: var(--teal-text); border-color: currentColor; }
+.policy-tools { padding: 0; gap: 16px; align-items: center; }

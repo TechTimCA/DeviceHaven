@@ -321,10 +321,14 @@
           <small>The password goes to this server before the PC uses it, so it's never lost. See it on the PC's page; viewing it is logged.</small>
         </fieldset>
         <fieldset class="toggles">
-          <legend>Settings kept on these PCs</legend>
-          <small>Plain registry settings the agent puts on the PCs and puts back if someone changes them. Taking one out puts the PC's own setting back (per-user settings stay as they are).</small>
-          <div id="gf-settings" class="tweak-groups"></div>
-          <label>Your own registry values (one per line: hive\path | name | DWORD or SZ | value)
+          <legend>Policies for these PCs</legend>
+          <small>Applied through each PC's local Group Policy, exactly as gpedit.msc would: 🔒 Locked settings are greyed out on the PC and Windows says they're managed by your organization; they show in gpresult, and Windows reapplies them itself. Taking one out puts the PC's own setting back.</small>
+          <div class="inline-form policy-tools">
+            <label class="search"><span class="sr">Search policies</span><input type="search" id="gf-settings-search" placeholder="Search, e.g. sleep, update, Edge"></label>
+            <label class="check small"><input type="checkbox" id="gf-settings-on"> Only show what's on</label>
+          </div>
+          <div id="gf-settings" class="policy-groups"></div>
+          <label>Your own policy values (one per line: hive\path | name | DWORD or SZ | value)
             <textarea id="gf-registry" rows="3" spellcheck="false" placeholder="SOFTWARE\Policies\Google\Chrome | BrowserSignin | DWORD | 0"></textarea>
             <small>Hives: SOFTWARE and SYSTEM (the machine), DEFAULTUSER (every user).</small></label>
         </fieldset>

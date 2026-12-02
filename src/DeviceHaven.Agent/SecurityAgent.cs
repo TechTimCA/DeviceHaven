@@ -106,7 +106,8 @@ public static class SecurityFacts
             FirewallPublic: Firewall("PublicProfile", "PublicProfile"),
             UacOn: (Dword(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA") ?? 1) != 0,
             Smb1On: smb1Client || smb1Server,
-            RemoteDesktopOn: Dword(@"SYSTEM\CurrentControlSet\Control\Terminal Server", "fDenyTSConnections") is { } deny ? deny == 0 : null,
+            RemoteDesktopOn: (Dword(@"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services", "fDenyTSConnections")
+                ?? Dword(@"SYSTEM\CurrentControlSet\Control\Terminal Server", "fDenyTSConnections")) is { } deny ? deny == 0 : null,
             AutoRunOff: Dword(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoDriveTypeAutoRun") == 255,
             LsaProtection: Dword(@"SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPL") is 1 or 2,
             GuestEnabled: users?.FirstOrDefault(u => u.Rid == 501)?.Enabled ?? (users is null ? null : false),
@@ -124,15 +125,46 @@ public static class SecurityFacts
 [SupportedOSPlatform("windows")]
 public sealed partial class PolicyEngine(AgentStore store, ILogger log)
 {
+    private readonly LocalGpo _gpo = new(log);
+
+    /// <summary>A value under a Policies key: Windows treats it as policy (greyed out, "managed by your organization").</summary>
+    public static bool IsPolicyPath(string path) =>
+        path.StartsWith(@"Policies\", StringComparison.OrdinalIgnoreCase) || path.StartsWith(@"Software\Policies\", StringComparison.OrdinalIgnoreCase)
+        || path.Contains(@"\CurrentVersion\Policies\", StringComparison.OrdinalIgnoreCase);
+
     public PolicyReport Apply(PolicyPayload policy)
     {
         var applied = 0;
         var failed = 0;
         var errors = new List<string>();
-        var backups = store.ReadState().PolicyBackups;
+        var state = store.ReadState();
+        var backups = state.PolicyBackups;
         var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var valid = policy.Values.Where(ImageRules.IsValid).ToList();
 
-        foreach (var v in policy.Values.Where(ImageRules.IsValid))
+        // 1. Local Group Policy, exactly as gpedit.msc writes it: this is what makes Windows treat
+        //    the settings as policy, list them in gpresult and reapply them on its own.
+        try
+        {
+            var machine = valid.Where(v => v.Hive != "DEFAULTUSER").Select(v => PolEntry.From(MachinePath(v), v)).ToList();
+            var user = valid.Where(v => v.Hive == "DEFAULTUSER").Select(v => PolEntry.From(v.Path, v)).ToList();
+            var machineChanged = _gpo.Update(true, machine, state.GpoMachine.ToHashSet());
+            _gpo.Update(false, user, state.GpoUser.ToHashSet());
+            store.Update(s => { s.GpoMachine = machine.Select(e => e.Id).ToList(); s.GpoUser = user.Select(e => e.Id).ToList(); });
+            if (machineChanged) _gpo.Refresh();
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or InvalidDataException)
+        {
+            failed++;
+            errors.Add($"Local Group Policy: {ex.Message}");
+            log.LogError(ex, "Couldn't write local Group Policy");
+        }
+
+        // 2. The same values straight into the registry, so they take effect now (Group Policy
+        //    reaches signed-in users only at its next refresh) and are put back between refreshes.
+        var userWanted = valid.Where(v => v.Hive == "DEFAULTUSER" && IsPolicyPath(v.Path)).Select(v => $"{v.Path}|{v.Name}").ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var v in valid)
         {
             try
             {
@@ -176,7 +208,19 @@ public sealed partial class PolicyEngine(AgentStore store, ILogger log)
                 log.LogWarning(ex, "Couldn't put back {Setting}", key);
             }
         }
-        store.Update(s => s.PolicyBackups = backups);
+        // Per-user policies taken out of the set come off every profile (as Group Policy does). Per-user
+        // preferences that aren't policies are left as they are, like a GPO's.
+        foreach (var gone in state.UserPolicyValues.Where(k => !userWanted.Contains(k)).ToList())
+        {
+            var split = gone.LastIndexOf('|');
+            foreach (var (_, root) in UserHives())
+                using (root)
+                {
+                    try { using var key = root.OpenSubKey(gone[..split], writable: true); key?.DeleteValue(gone[(split + 1)..], throwOnMissingValue: false); }
+                    catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException) { log.LogDebug(ex, "Couldn't remove {Value}", gone); }
+                }
+        }
+        store.Update(s => { s.PolicyBackups = backups; s.UserPolicyValues = userWanted.ToList(); });
 
         if (failed > 0) log.LogWarning("Policy: {Failed} setting(s) couldn't be applied", failed);
         return new PolicyReport(policy.Hash, applied, failed, errors.Count > 0 ? errors : null, DateTimeOffset.UtcNow);
