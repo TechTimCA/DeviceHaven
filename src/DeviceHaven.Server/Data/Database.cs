@@ -411,6 +411,21 @@ public sealed class Database
             perf.ExecuteNonQuery();
         }
 
+        // Version 0.11: updates you've declined everywhere.
+        using (var declines = connection.CreateCommand())
+        {
+            declines.CommandText = """
+                CREATE TABLE IF NOT EXISTS update_declines (
+                    kind        TEXT NOT NULL,
+                    key         TEXT NOT NULL,
+                    declined_at TEXT NOT NULL,
+                    declined_by TEXT NOT NULL,
+                    PRIMARY KEY (kind, key)
+                ) WITHOUT ROWID;
+                """;
+            declines.ExecuteNonQuery();
+        }
+
         // Version 0.11: automations (when something happens to a PC, do things) and what they did.
         using (var automations = connection.CreateCommand())
         {

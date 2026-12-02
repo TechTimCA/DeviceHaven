@@ -697,21 +697,37 @@
     const wins = state.updates.filter((u) => u.kind === 'windows');
     const devicesCell = (u) => el('td', { title: u.devices.map((d) => d.hostname).join(', ') },
       u.devices.length === 1 ? u.devices[0].hostname : `${u.devices.length} PCs`);
-    const approveBtn = (u) => u.devices.every((d) => d.approvalStatus === 'approved') ? '' :
-      el('button', { type: 'button', class: 'btn small', onclick: () => approve([{ kind: u.kind, key: u.key }]) }, 'Approve');
+    const admin = state.me?.role === 'admin';
+    const declineItems = async (u, on) => {
+      if (on && !await ask(`Decline ${u.title}?`, 'It stops showing as waiting and no group rule approves it. PCs that were already sent it keep it. You can undo this.', { ok: 'Decline' })) return;
+      await api(on ? 'updates/decline' : 'updates/undecline', { method: 'POST', body: JSON.stringify({ items: [{ kind: u.kind, key: u.key }] }) });
+      toast(on ? `Declined ${u.title}.` : `${u.title} is waiting for approval again.`, 'ok');
+      loadUpdates();
+    };
+    const actionsCell = (u) => el('td', { class: 'actions-cell' }, !admin ? null : u.declinedAt
+      ? el('button', { type: 'button', class: 'btn small', onclick: () => declineItems(u, false) }, 'Undo decline')
+      : [u.devices.every((d) => d.approvalStatus === 'approved') ? null
+          : el('button', { type: 'button', class: 'btn small', onclick: () => approve([{ kind: u.kind, key: u.key }]) }, 'Approve'),
+        moreMenu([{ label: 'Decline everywhere', icon: 'ban', onclick: () => declineItems(u, true) }], `More for ${u.title}`)]);
+    const statusCell = (u) => el('td', {}, u.declinedAt
+      ? el('span', { class: 'pill paused', title: `Declined by ${u.declinedBy} ${ago(u.declinedAt).toLowerCase()}` }, 'Declined')
+      : statusPill(u.devices));
+    const byDecline = (a, b) => (a.declinedAt ? 1 : 0) - (b.declinedAt ? 1 : 0);
+    apps.sort(byDecline);
+    wins.sort(byDecline);
 
-    $('app-updates').replaceChildren(...apps.map((u) => el('tr', {},
+    $('app-updates').replaceChildren(...apps.map((u) => el('tr', { class: u.declinedAt ? 'declined' : null },
       el('td', { class: 'name' }, u.title),
       el('td', {}, `${u.devices[0]?.currentVersion ?? '?'} → ${u.availableVersion ?? '?'}`),
-      devicesCell(u), el('td', {}, statusPill(u.devices)), el('td', {}, approveBtn(u)))));
-    $('windows-updates').replaceChildren(...wins.map((u) => el('tr', {},
+      devicesCell(u), statusCell(u), actionsCell(u))));
+    $('windows-updates').replaceChildren(...wins.map((u) => el('tr', { class: u.declinedAt ? 'declined' : null },
       el('td', { class: 'name' }, u.title), el('td', {}, u.kb ?? '–'), el('td', {}, severityPill(u.severity)),
-      devicesCell(u), el('td', {}, statusPill(u.devices)), el('td', {}, approveBtn(u)))));
+      devicesCell(u), statusCell(u), actionsCell(u))));
 
     $('no-app-updates').hidden = apps.length > 0;
     $('no-windows-updates').hidden = wins.length > 0;
-    const pendingApps = apps.filter((u) => u.devices.some((d) => d.approvalStatus !== 'approved'));
-    const pendingWins = wins.filter((u) => u.devices.some((d) => d.approvalStatus !== 'approved'));
+    const pendingApps = apps.filter((u) => !u.declinedAt && u.devices.some((d) => d.approvalStatus !== 'approved'));
+    const pendingWins = wins.filter((u) => !u.declinedAt && u.devices.some((d) => d.approvalStatus !== 'approved'));
     $('approve-all-apps').hidden = pendingApps.length < 2;
     $('approve-all-windows').hidden = pendingWins.length < 2;
     $('approve-all-apps').onclick = () => approve(pendingApps.map((u) => ({ kind: u.kind, key: u.key })));
@@ -3804,7 +3820,7 @@
 
   function updatesPane(d, upd) {
     const admin = state.me?.role === 'admin';
-    const waiting = upd.updates.filter((u) => u.approvalStatus !== 'approved');
+    const waiting = upd.updates.filter((u) => u.approvalStatus !== 'approved' && u.approvalStatus !== 'declined');
     const head = el('div', { class: 'card-head' },
       el('div', {}, el('h2', {}, upd.updates.length ? `${plural(upd.updates.length, 'update')} waiting` : 'Up to date'),
         el('p', { class: 'muted small' }, upd.scannedAt ? `Last checked ${ago(upd.scannedAt).toLowerCase()}` : 'Not checked yet. Choose Scan now.')),
@@ -3824,8 +3840,9 @@
         el('td', {}, u.kind === 'app' ? 'App' : 'Windows'),
         el('td', {}, u.kind === 'app' ? `${u.currentVersion ?? '?'} → ${u.availableVersion ?? '?'}` : [u.kb, u.severity].filter(Boolean).join(', ') || '–'),
         el('td', {}, u.approvalStatus === 'approved' ? el('span', { class: 'pill approved' }, 'Approved')
-          : u.approvalStatus === 'failed' ? el('span', { class: 'pill failed', title: u.approvalMessage ?? '' }, 'Failed') : el('span', { class: 'pill' }, 'Waiting')),
-        el('td', { class: 'actions-cell' }, u.approvalStatus === 'approved' || !admin ? null : el('button', { type: 'button', class: 'btn small', onclick: async () => {
+          : u.approvalStatus === 'failed' ? el('span', { class: 'pill failed', title: u.approvalMessage ?? '' }, 'Failed')
+          : u.approvalStatus === 'declined' ? el('span', { class: 'pill paused', title: 'Declined on the Updates page' }, 'Declined') : el('span', { class: 'pill' }, 'Waiting')),
+        el('td', { class: 'actions-cell' }, u.approvalStatus === 'approved' || u.approvalStatus === 'declined' || !admin ? null : el('button', { type: 'button', class: 'btn small', onclick: async () => {
           await approve([{ kind: u.kind, key: u.key, deviceIds: [d.id] }]);
           openDevice(d.id);
         } }, 'Approve')))))

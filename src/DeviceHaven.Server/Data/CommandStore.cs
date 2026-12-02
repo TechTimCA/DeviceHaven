@@ -45,7 +45,9 @@ public sealed record UpdateGroup(
     string? AvailableVersion,
     string? Severity,
     string? Kb,
-    IReadOnlyList<UpdateGroupDevice> Devices);
+    IReadOnlyList<UpdateGroupDevice> Devices,
+    DateTimeOffset? DeclinedAt = null,
+    string? DeclinedBy = null);
 
 public sealed record UpdateGroupDevice(Guid Id, string Hostname, string? CurrentVersion, string? ApprovalStatus, string? ApprovalMessage);
 
@@ -324,9 +326,11 @@ public sealed partial class Store
 
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
-            SELECT u.kind, u.key, u.title, u.current_version, u.available_version, u.severity, u.kb, u.size_bytes, u.may_restart, a.status, a.message
+            SELECT u.kind, u.key, u.title, u.current_version, u.available_version, u.severity, u.kb, u.size_bytes, u.may_restart,
+                   COALESCE(a.status, CASE WHEN x.key IS NOT NULL THEN 'declined' END), a.message
             FROM device_updates u
             LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
+            LEFT JOIN update_declines x ON x.kind = u.kind AND x.key = u.key
             WHERE u.device_id = $d ORDER BY u.kind, u.title COLLATE NOCASE
             """;
         cmd.Parameters.AddWithValue("$d", deviceId.ToString());
@@ -349,10 +353,12 @@ public sealed partial class Store
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
-            SELECT u.kind, u.key, u.title, u.available_version, u.severity, u.kb, d.id, d.hostname, u.current_version, a.status, a.message
+            SELECT u.kind, u.key, u.title, u.available_version, u.severity, u.kb, d.id, d.hostname, u.current_version, a.status, a.message,
+                   x.declined_at, x.declined_by
             FROM device_updates u
             JOIN devices d ON d.id = u.device_id AND d.revoked = 0
             LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
+            LEFT JOIN update_declines x ON x.kind = u.kind AND x.key = u.key
             ORDER BY u.kind, u.title COLLATE NOCASE, d.hostname COLLATE NOCASE
             """;
         using var r = cmd.ExecuteReader();
@@ -365,7 +371,8 @@ public sealed partial class Store
             {
                 var devices = new List<UpdateGroupDevice>();
                 entry = (new UpdateGroup(key.Item1, key.Item2, r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
-                    r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5), devices), devices);
+                    r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5), devices,
+                    ParseDate(r, 11), r.IsDBNull(12) ? null : r.GetString(12)), devices);
                 groups[key] = entry;
                 order.Add(key);
             }
@@ -380,6 +387,32 @@ public sealed partial class Store
     /// approved update for that PC. Only updates the PC actually reported are
     /// approved, so nothing can be pushed that the PC didn't list.
     /// </summary>
+    /// <summary>
+    /// Declines updates everywhere: they stop showing as waiting and no rule approves them. PCs that were
+    /// already sent the install keep it. Approving one by hand later takes the decline away.
+    /// </summary>
+    public int Decline(IReadOnlyList<ApprovalItem> items, string actor, bool declined = true)
+    {
+        using var c = Db.Open();
+        using var tx = c.BeginTransaction();
+        var count = 0;
+        foreach (var item in items.Where(i => i.Kind is UpdateKinds.Windows or UpdateKinds.App && !string.IsNullOrWhiteSpace(i.Key)).DistinctBy(i => (i.Kind, i.Key)))
+        {
+            using var cmd = c.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = declined
+                ? "INSERT OR IGNORE INTO update_declines (kind, key, declined_at, declined_by) VALUES ($k, $key, $now, $by)"
+                : "DELETE FROM update_declines WHERE kind = $k AND key = $key";
+            cmd.Parameters.AddWithValue("$k", item.Kind);
+            cmd.Parameters.AddWithValue("$key", item.Key);
+            cmd.Parameters.AddWithValue("$now", Now);
+            cmd.Parameters.AddWithValue("$by", actor);
+            count += cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return count;
+    }
+
     public int Approve(IReadOnlyList<ApprovalItem> items, string actor)
     {
         using var c = Db.Open();

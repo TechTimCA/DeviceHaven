@@ -695,8 +695,23 @@ public static class AdminEndpoints
 
         admin.MapGet("/updates", (Store store) => store.ListUpdateGroups());
 
+        admin.MapPost("/updates/decline", (ApproveRequest request, Store store) =>
+        {
+            var count = store.Decline(request.Items ?? [], Actor!);
+            store.Audit(Actor, "updates.declined", null, string.Join(", ", (request.Items ?? []).Take(20).Select(i => $"{i.Kind}:{i.Key}")));
+            return Results.Ok(new { declined = count });
+        });
+
+        admin.MapPost("/updates/undecline", (ApproveRequest request, Store store) =>
+        {
+            var count = store.Decline(request.Items ?? [], Actor!, declined: false);
+            store.Audit(Actor, "updates.undeclined", null, string.Join(", ", (request.Items ?? []).Take(20).Select(i => $"{i.Kind}:{i.Key}")));
+            return Results.Ok(new { restored = count });
+        });
+
         admin.MapPost("/updates/approve", (ApproveRequest request, Store store) =>
         {
+            store.Decline(request.Items ?? [], Actor!, declined: false);   // approving by hand takes a decline away
             var count = store.Approve(request.Items ?? [], Actor);
             store.Audit(Actor, "updates.approved", null,
                 string.Join(", ", (request.Items ?? []).Take(20).Select(i => $"{i.Kind}:{i.Key}")) + $" ({count} install(s))");

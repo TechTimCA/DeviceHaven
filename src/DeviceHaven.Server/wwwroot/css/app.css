@@ -792,3 +792,5 @@ td.nowrap { white-space: nowrap; }
 .pill-button:hover { filter: brightness(.97); }
 .danger-zone legend { color: var(--bad); }
 .lost-status { display: grid; gap: 2px; }
+tr.declined td { color: var(--muted); }
+tr.declined td.name { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }

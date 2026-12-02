@@ -364,6 +364,29 @@ public sealed class UpdatesAndCommandsTests : IDisposable
     }
 
     [Fact]
+    public async Task A_declined_update_is_never_auto_approved_until_approved_by_hand()
+    {
+        var (worker, _, updates, _, deviceId) = await EnrolledAgentAsync();
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsJsonAsync("/api/admin/updates/decline",
+            new { items = new[] { new { kind = "windows", key = CumulativeUpdate } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PutAsJsonAsync("/api/admin/groups/1", new { policy = new { windowsAuto = "all" } })).StatusCode);
+
+        await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Equal("declined", (await UpdatesFor(deviceId)).Updates.Single(u => u.Key == CumulativeUpdate).ApprovalStatus);
+        var list = await _admin.GetFromJsonAsync<List<UpdateGroup>>("/api/admin/updates");
+        Assert.NotNull(list!.Single(u => u.Key == CumulativeUpdate).DeclinedAt);
+        await CycleAsync(worker);
+        Assert.Empty(updates.InstalledWindows);
+
+        // Approving it by hand takes the decline away and installs it.
+        await _admin.PostAsJsonAsync("/api/admin/updates/approve", new { items = new[] { new { kind = "windows", key = CumulativeUpdate } } });
+        await CycleAsync(worker);
+        Assert.Equal([CumulativeUpdate], updates.InstalledWindows);
+        Assert.Contains("updates.declined", await _admin.GetStringAsync("/api/admin/audit"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Ring_delays_hold_updates_until_they_have_been_out_long_enough()
     {
         var (worker, _, updates, _, deviceId) = await EnrolledAgentAsync();

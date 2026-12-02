@@ -209,6 +209,7 @@ public sealed partial class Store
                 LEFT JOIN update_first_seen f ON f.kind = u.kind AND f.key = u.key
                 WHERE u.device_id = $d
                   AND NOT EXISTS (SELECT 1 FROM update_approvals a WHERE a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key)
+                  AND NOT EXISTS (SELECT 1 FROM update_declines x WHERE x.kind = u.kind AND x.key = u.key)
                 """;
             cmd.Parameters.AddWithValue("$d", deviceId.ToString());
             using var r = cmd.ExecuteReader();
