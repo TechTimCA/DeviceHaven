@@ -353,4 +353,10 @@ internal static unsafe partial class Native
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetUserObjectInformationW(nint handle, int index, char* info, uint length, out uint needed);
+
+    public const uint SYNCHRONIZE = 0x00100000;
+
+    /// <summary>Opens a named event; 0 if it doesn't exist (yet) or access is refused. Never throws.</summary>
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial nint OpenEventW(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, string name);
 }

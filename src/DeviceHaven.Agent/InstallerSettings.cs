@@ -72,6 +72,11 @@ public static class InstallerSettings
             return "FINGERPRINT must be the server's SHA-256 fingerprint, shown in the console with each code";
 
         var config = store.LoadConfig();
+        // A code for a different server (another fingerprint) means "move this PC there": forget the old
+        // enrolment so it enrols with the new one. The same server with a code just keeps its enrolment.
+        var newServer = config.Fingerprint is { Length: > 0 } old && !string.Equals(Fingerprint.Normalize(old), fingerprint, StringComparison.OrdinalIgnoreCase);
+        // (A new fingerprint without a code is the same server with a renewed certificate: keep the enrolment.)
+        if (newServer && !string.IsNullOrWhiteSpace(pending.EnrollmentCode)) store.ForgetEnrolment();
         config.ServerUrl = uri.GetLeftPart(UriPartial.Authority);
         config.OtherServerUrls = parsed.Count > 1 ? parsed.Skip(1).Select(u => u.GetLeftPart(UriPartial.Authority)).Distinct().ToList() : null;
         config.Fingerprint = fingerprint;

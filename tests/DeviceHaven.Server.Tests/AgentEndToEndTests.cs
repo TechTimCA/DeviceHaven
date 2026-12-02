@@ -145,6 +145,45 @@ public sealed class AgentEndToEndTests : IDisposable
     }
 
     [Fact]
+    public async Task Installing_with_a_code_for_another_server_moves_the_PC_there()
+    {
+        // Enrolled with an old server (as on a PC that once ran a test server of its own)...
+        var store = new AgentStore(_agentDir);
+        store.SaveConfig(new AgentConfig { ServerUrl = "https://old-pc:8443", Fingerprint = new string('B', 64) });
+        store.SaveToken("old-token");
+        store.Update(s => { s.DeviceId = Guid.NewGuid(); s.ActiveServerUrl = "https://old-pc:8443"; });
+
+        // ...then installed again with this server's address, fingerprint and a code.
+        var code = await _factory.CreateCodeAsync();
+        var installer = new FakeInstallerSettings(new PendingConfig("https://devicehaven.test:8443", FakeFingerprint, code));
+        var worker = new AgentWorker(store, new FixedCollector(ServerSecurityTests.SampleInventory()), NullLogger<AgentWorker>.Instance,
+            config => new ServerClient(config.ServerUrl!, config.Fingerprint!, _factory.Server.CreateHandler()), installer);
+        await worker.RunOnceAsync(CancellationToken.None);
+
+        Assert.NotEqual("old-token", store.LoadToken());
+        Assert.Equal("https://devicehaven.test:8443", store.LoadConfig().ServerUrl);
+        using var admin = _factory.CreateAdminClient();
+        var devices = await admin.GetStringAsync("/api/admin/devices");
+        Assert.Contains(store.LoadState().DeviceId!.Value.ToString(), devices);
+    }
+
+    [Fact]
+    public async Task Reinstalling_for_the_same_server_keeps_the_enrolment()
+    {
+        var code = await _factory.CreateCodeAsync();
+        var (worker, store, _) = CreateAgent(code);
+        await worker.RunOnceAsync(CancellationToken.None);
+        var id = store.LoadState().DeviceId;
+
+        var again = await _factory.CreateCodeAsync();
+        var installer = new FakeInstallerSettings(new PendingConfig("https://devicehaven.test:8443", FakeFingerprint, again));
+        var worker2 = new AgentWorker(store, new FixedCollector(ServerSecurityTests.SampleInventory()), NullLogger<AgentWorker>.Instance,
+            config => new ServerClient(config.ServerUrl!, config.Fingerprint!, _factory.Server.CreateHandler()), installer);
+        await worker2.RunOnceAsync(CancellationToken.None);
+        Assert.Equal(id, store.LoadState().DeviceId);
+    }
+
+    [Fact]
     public void Installer_settings_are_validated()
     {
         var store = new AgentStore(_agentDir);

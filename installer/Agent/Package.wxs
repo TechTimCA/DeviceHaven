@@ -141,6 +141,8 @@
 
       <Component Id="AgentAppSettings" Directory="INSTALLFOLDER" Bitness="always64">
         <File Id="AgentAppSettingsFile" Source="$(var.AgentDir)\appsettings.json" KeyPath="yes" />
+        <!-- After an uninstall, installing again asks for the server (or takes new SERVERURL/FINGERPRINT/ENROLLCODE). -->
+        <RemoveRegistryKey Root="HKLM" Key="SOFTWARE\DeviceHaven\Agent" Action="removeOnUninstall" />
       </Component>
 
       <!-- The agent's own folder: only SYSTEM and Administrators can open it. Kept on uninstall. -->

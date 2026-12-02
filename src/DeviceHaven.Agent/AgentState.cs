@@ -228,6 +228,23 @@ public sealed class AgentStore
         lock (_stateLock) return LoadState();
     }
 
+    /// <summary>Drops this PC's enrolment (token and identity) so it enrols again, for example with a new server.</summary>
+    public void ForgetEnrolment()
+    {
+        if (File.Exists(TokenPath)) File.Delete(TokenPath);
+        Update(s =>
+        {
+            s.DeviceId = null;
+            s.ActiveServerUrl = null;
+            s.LastInventoryHash = null;
+            s.LastInventoryAt = null;
+            s.AcceptedUpdatesHash = null;
+            s.AcceptedEscrowHash = null;
+            s.PolicyResultSent = false;
+            s.PendingResults.Clear();
+        });
+    }
+
     public string? LoadToken()
     {
         if (!File.Exists(TokenPath)) return null;

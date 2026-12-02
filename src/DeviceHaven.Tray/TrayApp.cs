@@ -39,7 +39,7 @@ internal sealed unsafe class TrayApp
     private readonly Queue<(string Title, string Text)> _notices = new();
     private RemoteSession? _remote;
     private nint _banner;
-    private EventWaitHandle? _wake;
+    private nint _wake;   // the agent's wake signal, opened for waiting only
     private long _wakeQuietUntil;
 
     public TrayApp()
@@ -73,9 +73,10 @@ internal sealed unsafe class TrayApp
         {
             // The agent's wake signal (a remote request) is watched too, except for a moment after it fired:
             // it stays set for a few seconds, and one look is enough.
-            _wake ??= EventWaitHandle.TryOpenExisting(RemoteProtocol.TrayWakeEvent, out var opened) ? opened : null;
-            var watchWake = _wake is not null && Environment.TickCount64 > _wakeQuietUntil;
-            if (watchWake) handles[1] = _wake!.SafeWaitHandle.DangerousGetHandle();
+            // Opened for SYNCHRONIZE only: that's all the agent grants signed-in users (asking for more is refused).
+            if (_wake == 0) _wake = OpenEventW(SYNCHRONIZE, false, RemoteProtocol.TrayWakeEvent);
+            var watchWake = _wake != 0 && Environment.TickCount64 > _wakeQuietUntil;
+            if (watchWake) handles[1] = _wake;
             var wait = MsgWaitForMultipleObjects(watchWake ? 2u : 1u, handles, false, watchWake ? INFINITE : 1000, QS_ALLINPUT);
             if (wait == WAIT_OBJECT_0)
             {

@@ -240,6 +240,12 @@ jobs:
           if ($run -notlike '*DeviceHaven.Tray.exe*') { throw "Tray app doesn't start at sign-in: '$run'" }
           if (-not (Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\DeviceHaven.lnk")) { throw 'No Start menu entry' }
           "Tray app installed, starts at sign-in, in the Start menu"
+          # The tray must not crash at start (0.10.55 did, on the agent's wake signal).
+          Start-Sleep 20
+          $trayCrash = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime', 'Application Error'; StartTime = (Get-Date).AddMinutes(-15) } -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -like '*DeviceHaven.Tray*' } | Select-Object -First 1
+          if ($trayCrash) { throw "The tray app crashed: $($trayCrash.Message)" }
+          "Tray app: no crash ($(@(Get-Process DeviceHaven.Tray -ErrorAction SilentlyContinue).Count) running)"
 
           $id = $upgraded.id
           Post "devices/$id/commands" '{"kind":"notify","title":"Test","message":"Hello from the build"}' | Out-Null
