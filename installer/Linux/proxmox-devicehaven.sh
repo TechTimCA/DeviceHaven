@@ -12,6 +12,10 @@
 #
 # Run it again and it finds the container (by its name) and upgrades the server to the newest version.
 set -euo pipefail
+# pct exec passes this shell's language settings into the container, where only C.UTF-8 exists:
+# use it everywhere so Debian's tools don't warn about missing locales.
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
+unset LANGUAGE
 
 REPO="TechTimCA/DeviceHaven"
 CT_ID="" HOSTNAME_CT="devicehaven" IP="dhcp" GATEWAY="" BRIDGE="vmbr0" VLAN=""
@@ -104,7 +108,7 @@ install_in_container() {
   local id="$1"
   pct push "$id" "$WORK/$DEB_NAME" "/root/$DEB_NAME"
   say "Installing DeviceHaven Server $VERSION in container $id"
-  pct exec "$id" -- bash -c "export DEBIAN_FRONTEND=noninteractive; apt-get install -y -q /root/$DEB_NAME >/dev/null && rm -f /root/$DEB_NAME" \
+  pct exec "$id" -- bash -c "export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none; dpkg --configure -a >/dev/null 2>&1 || true; apt-get -o DPkg::Lock::Timeout=600 install -y -q /root/$DEB_NAME >/dev/null && rm -f /root/$DEB_NAME" \
     || die "Installing the package failed. See: pct exec $id -- journalctl -u devicehaven-server"
   for _ in $(seq 1 60); do
     if pct exec "$id" -- curl -fsk -o /dev/null https://localhost:8443/api/health 2>/dev/null; then return 0; fi
@@ -196,10 +200,13 @@ done
 pct exec "$CT_ID" -- getent hosts deb.debian.org >/dev/null 2>&1 || die "Container $CT_ID has no internet. Check the address, gateway and VLAN, then run: pct destroy $CT_ID"
 
 say "Updating Debian"
-pct exec "$CT_ID" -- bash -c "export DEBIAN_FRONTEND=noninteractive
-  apt-get update -q >/dev/null
-  apt-get -y -q -o Dpkg::Options::=--force-confold dist-upgrade >/dev/null
-  apt-get install -y -q curl ca-certificates unattended-upgrades >/dev/null
+pct exec "$CT_ID" -- bash -c "export DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none
+  # A fresh container may be running its own first update: wait for it rather than interrupt it.
+  apt() { apt-get -o DPkg::Lock::Timeout=600 \"\$@\"; }
+  dpkg --configure -a >/dev/null 2>&1 || true
+  apt update -q >/dev/null
+  apt -y -q -o Dpkg::Options::=--force-confold dist-upgrade >/dev/null
+  apt install -y -q curl ca-certificates unattended-upgrades >/dev/null
   echo unattended-upgrades unattended-upgrades/enable_auto_updates boolean true | debconf-set-selections
   dpkg-reconfigure -f noninteractive unattended-upgrades >/dev/null 2>&1 || true
   timedatectl set-timezone '$TIMEZONE' 2>/dev/null || ln -sf '/usr/share/zoneinfo/$TIMEZONE' /etc/localtime"
