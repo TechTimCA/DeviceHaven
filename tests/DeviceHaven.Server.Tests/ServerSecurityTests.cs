@@ -76,6 +76,15 @@ public sealed class ServerSecurityTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("DeviceHaven Console", html, StringComparison.Ordinal);
         Assert.Contains("default-src 'self'", response.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
+
+        // After an update the page asks for the new script and styles by name, so nothing cached can be paired with it.
+        Assert.Matches(@"src=""js/app\.js\?v=[0-9a-f]{12}""", html);
+        Assert.Matches(@"href=""css/app\.css\?v=[0-9a-f]{12}""", html);
+        Assert.Equal("no-cache", response.Headers.CacheControl?.ToString());
+        var again = new HttpRequestMessage(HttpMethod.Get, "/index.html");
+        again.Headers.IfNoneMatch.Add(response.Headers.ETag!);
+        Assert.Equal(HttpStatusCode.NotModified, (await _client.SendAsync(again)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/js/app.js?v=anything")).StatusCode);
     }
 
     [Fact]

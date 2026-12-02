@@ -170,6 +170,12 @@ app.UseRateLimiter();
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
 
 // The web console: static files only. All data comes from the admin API.
+var consolePage = ConsolePage.Load(app.Environment.WebRootPath);
+app.Use(async (context, next) =>
+{
+    if (consolePage is not null && ConsolePage.IsPage(context.Request)) await consolePage.WriteAsync(context);
+    else await next();
+});
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
