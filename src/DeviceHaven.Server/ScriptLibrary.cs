@@ -101,7 +101,17 @@ public static class ScriptLibrary
             $searcher = $session.CreateUpdateSearcher()
             $count = $searcher.GetTotalHistoryCount()
             $results = @{ 1 = 'In progress'; 2 = 'Succeeded'; 3 = 'Succeeded with errors'; 4 = 'Failed'; 5 = 'Aborted' }
-            $searcher.QueryHistory(0, [Math]::Min(25, $count)) | Where-Object { $_.Title } | ForEach-Object {
+            $history = @()
+            if ($count -gt 0) {
+                try { $history = @($searcher.QueryHistory(0, [Math]::Min(25, $count))) }
+                catch { $history = @() }   # Windows Update's history can be shorter than its count says
+            }
+            if ($history.Count -eq 0) {
+                'Windows Update has no history here. Installed updates, from Windows:'
+                Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 25 HotFixID, Description, InstalledOn | Format-Table -AutoSize | Out-String -Width 200
+                return
+            }
+            $history | Where-Object { $_.Title } | ForEach-Object {
                 [pscustomobject]@{ Date = $_.Date.ToLocalTime().ToString('yyyy-MM-dd HH:mm'); Result = $results[[int]$_.ResultCode]; Update = $_.Title }
             } | Format-Table -AutoSize -Wrap | Out-String -Width 200
             """, 120, Quick: true),

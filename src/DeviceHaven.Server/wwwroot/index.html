@@ -181,6 +181,7 @@
         <div class="nav-title">Automation</div>
         <a href="#scripts" data-view="scripts"><svg class="i"><use href="#i-square-terminal"/></svg>Scripts</a>
         <a href="#schedules" data-view="schedules"><svg class="i"><use href="#i-calendar-clock"/></svg>Schedules</a>
+        <a href="#automations" data-view="automations"><svg class="i"><use href="#i-zap"/></svg>Automations</a>
       </div>
       <div class="nav-group">
         <div class="nav-title">Deployment</div>
@@ -851,6 +852,80 @@
       </section>
 
       <!-- Scheduled jobs -->
+      <section id="view-automations" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Automations</h1><p>When something happens to a PC, DeviceHaven deals with it: free up a full disk, welcome a new PC, scan after a threat. Every run is logged.</p></div>
+          <div class="page-actions admin-only"><button type="button" class="btn primary" id="au-new"><svg class="i"><use href="#i-plus"/></svg>New automation</button></div>
+        </div>
+        <div class="card">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Automation</th><th>When</th><th>Does</th><th>For</th><th>Last run</th><th></th></tr></thead>
+            <tbody id="automations"></tbody>
+          </table></div>
+          <div id="no-automations" class="empty-state" hidden><svg class="i"><use href="#i-zap"/></svg><strong>No automations yet</strong><span>Start from one of these, then change it to suit you.</span><div class="chips admin-only" id="au-starters"></div></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Recent runs</h2><p class="muted small">Newest first, kept for 90 days. What each run queued shows on the PC's Activity tab.</p></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>When</th><th>Automation</th><th>PC</th><th>Why</th><th>What it did</th></tr></thead>
+            <tbody id="automation-runs"></tbody>
+          </table></div>
+          <p id="no-automation-runs" class="empty" hidden>Nothing has run yet.</p>
+        </div>
+
+        <form class="dest-form admin-only" id="automation-form" hidden>
+          <label id="au-example-wrap">Start from an example <select id="au-example"></select></label>
+          <label>Name <input id="au-name" required maxlength="100" placeholder="e.g. Free up space on full disks"></label>
+          <fieldset class="toggles">
+            <legend>When</legend>
+            <label>This happens
+              <select id="au-trigger">
+                <option value="problem">A problem starts on a PC</option>
+                <option value="enrolled">A new PC enrols</option>
+                <option value="joined">A PC is moved into a group</option>
+              </select></label>
+            <label id="au-problem-wrap">Problem <select id="au-problem"></select>
+              <small>Uses the limits on the Alerts page (free space, hours offline, CPU). Works whether or not you get alerts for it. PCs that already have the problem when you save count as starting now.</small></label>
+            <label id="au-joined-wrap" hidden>Group <select id="au-joined"></select></label>
+          </fieldset>
+          <fieldset class="toggles">
+            <legend>Only for PCs in</legend>
+            <div id="au-groups" class="check-grid"></div>
+            <small>Leave them all unticked for every PC.</small>
+          </fieldset>
+          <fieldset class="toggles">
+            <legend>Do this, in order</legend>
+            <div id="au-actions" class="step-list"></div>
+            <div><button type="button" class="btn" id="au-add-step"><svg class="i"><use href="#i-plus"/></svg>Add a step</button></div>
+          </fieldset>
+          <fieldset class="toggles">
+            <legend>Repeats</legend>
+            <label>Don't run again on the same PC for
+              <select id="au-cooldown">
+                <option value="0">No wait</option>
+                <option value="60">1 hour</option>
+                <option value="360">6 hours</option>
+                <option value="1440">1 day</option>
+                <option value="10080">1 week</option>
+              </select></label>
+            <label class="check"><input type="checkbox" id="au-enabled" checked> Turned on</label>
+          </fieldset>
+          <div class="row-actions left sticky-actions">
+            <button type="submit" class="btn primary">Save automation</button>
+            <button type="button" class="btn" id="au-cancel">Close</button>
+          </div>
+        </form>
+
+        <form class="dest-form admin-only" id="automation-try" hidden>
+          <p class="muted">Runs every step on one PC now, whatever starts it, its groups or its wait. The run shows in Recent runs.</p>
+          <label>PC <select id="at-device"></select></label>
+          <div class="row-actions left">
+            <button type="submit" class="btn primary"><svg class="i"><use href="#i-play"/></svg>Run on this PC</button>
+          </div>
+          <p id="at-result" class="small" hidden></p>
+        </form>
+      </section>
+
       <section id="view-schedules" class="view" hidden>
         <div class="page-head">
           <div><h1>Schedules</h1><p>Scripts, installs, restarts and wake-ups that run on their own. <span id="sj-zone"></span></p></div>

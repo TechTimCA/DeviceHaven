@@ -14,7 +14,7 @@ public static class AgentEndpoints
     {
         var agent = app.MapGroup("/api/agent");
 
-        agent.MapPost("/enroll", (EnrollRequest request, HttpContext http, Store store, ILogger<Program> log) =>
+        agent.MapPost("/enroll", (EnrollRequest request, HttpContext http, Store store, ILogger<Program> log, AutomationEngine automation) =>
         {
             if (string.IsNullOrWhiteSpace(request.EnrollmentCode) || string.IsNullOrWhiteSpace(request.Hostname))
                 return Error(StatusCodes.Status400BadRequest, "invalid_request", "Enrolment code and hostname are required.");
@@ -35,6 +35,7 @@ public static class AgentEndpoints
 
             store.Audit($"agent@{ip}", "device.enrolled", result.DeviceId.ToString(), request.Hostname);
             log.LogInformation("Enrolled {Host} as {DeviceId}", request.Hostname, result.DeviceId);
+            automation.Fire(AutomationTriggers.Enrolled, result.DeviceId);   // what it does waits for the PC's first check-in
             return Results.Ok(result);
         }).RequireRateLimiting(EnrollRateLimit);
 

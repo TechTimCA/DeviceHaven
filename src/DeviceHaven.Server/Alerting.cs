@@ -210,7 +210,7 @@ public sealed class AlertSender(IHttpClientFactory http) : IAlertSender
 /// </summary>
 public sealed class AlertMonitor(
     Store store, AlertDestinations destinations, IAlertSender sender, TimeProvider time,
-    Microsoft.Extensions.Options.IOptions<ServerOptions> options, ILogger<AlertMonitor> log) : BackgroundService
+    Microsoft.Extensions.Options.IOptions<ServerOptions> options, ILogger<AlertMonitor> log, IServiceProvider services) : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
 
@@ -263,7 +263,12 @@ public sealed class AlertMonitor(
                 : "Not sent (fixed alerts are off)";
             store.AddAlertHistory(p.DeviceId, p.Hostname, p.Kind, p.Title, message, resolved: true, delivery);
         }
+
+        // Automations that start when a problem does (they watch their own problem kinds, alerted or not).
+        services.GetService<AutomationEngine>()?.CheckProblems(settings);
     }
+
+    public string PublicUrl => ConsoleUrl();
 
     public async Task<string> DeliverAsync(AlertMessage alert, CancellationToken ct, long? onlyDestination = null)
     {

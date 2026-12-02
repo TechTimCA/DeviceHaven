@@ -89,7 +89,13 @@ public sealed class GroupItemsTests : IDisposable
 
         // Not stored in plain text either.
         foreach (var file in Directory.GetFiles(_factory.DataDirectory, "devicehaven.db*"))
-            Assert.DoesNotContain(secret, Encoding.UTF8.GetString(await File.ReadAllBytesAsync(file)), StringComparison.Ordinal);
+        {
+            // The server has it open (Windows locks it), so read it the way SQLite shares it.
+            await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var copy = new MemoryStream();
+            await stream.CopyToAsync(copy);
+            Assert.DoesNotContain(secret, Encoding.UTF8.GetString(copy.ToArray()), StringComparison.Ordinal);
+        }
 
         // PCs get the password; saving again without one keeps it.
         var store = _factory.Services.GetService(typeof(Store)) as Store;

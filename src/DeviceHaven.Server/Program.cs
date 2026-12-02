@@ -55,6 +55,7 @@ builder.Services.AddHttpClient(AlertSender.HttpClientName, c => c.Timeout = Time
 builder.Services.AddSingleton<AlertDestinations>();
 builder.Services.AddSingleton<IAlertSender, AlertSender>();
 builder.Services.AddSingleton<AlertMonitor>();
+builder.Services.AddSingleton<AutomationEngine>();
 builder.Services.AddSingleton<LiveHub>();
 builder.Services.AddSingleton<AccessGate>();
 builder.Services.AddSingleton<WakeService>();

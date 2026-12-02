@@ -282,7 +282,7 @@
 
   const titles = {
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps',
-    packages: 'Packages', security: 'Security score', groups: 'Groups and policies', scripts: 'Scripts', schedules: 'Schedules',
+    packages: 'Packages', security: 'Security score', groups: 'Groups and policies', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'People and access',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender',
   };
@@ -317,6 +317,7 @@
     if (view === 'apps') loadCatalog();
     if (view === 'packages') loadPackages();
     if (view === 'schedules') loadSchedules();
+    if (view === 'automations') loadAutomations();
     if (view === 'imaging') loadImaging();
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
@@ -1637,6 +1638,230 @@
   });
 
   $('if-delete').addEventListener('click', () => { if (editingImage) deleteImage(editingImage); });
+
+  // ---------- Automations ----------
+
+  const stepNames = {
+    library: 'Run a ready-made script', script: 'Run one of my scripts', app: 'Install an app', package: 'Install a package',
+    message: 'Show a message', restart: 'Ask for a restart', defender: 'Microsoft Defender', group: 'Move to a group', notify: 'Send me an alert',
+  };
+  const defenderSteps = { quick: 'Quick scan', full: 'Full scan', update: 'Update virus definitions' };
+  const automationStarters = [
+    { name: 'Free up space on full disks', trigger: { kind: 'problem', problemKind: 'low_disk' }, cooldownMinutes: 1440,
+      actions: [{ kind: 'library', target: 'clean-temp' }, { kind: 'library', target: 'empty-recycle-bins' }, { kind: 'library', target: 'clear-update-cache' }] },
+    { name: 'Full scan when Defender finds a threat', trigger: { kind: 'problem', problemKind: 'threat_found' }, cooldownMinutes: 360,
+      actions: [{ kind: 'defender', target: 'full' }, { kind: 'notify', text: 'Defender found a threat it couldn\'t deal with, so a full scan has started.' }] },
+    { name: 'Update old virus definitions', trigger: { kind: 'problem', problemKind: 'defender_outdated' }, cooldownMinutes: 360,
+      actions: [{ kind: 'defender', target: 'update' }] },
+    { name: 'Welcome new PCs', trigger: { kind: 'enrolled' }, cooldownMinutes: 0,
+      actions: [{ kind: 'message', title: 'Welcome', text: 'This PC is now looked after by IT. Updates and messages from us will show here.' }, { kind: 'notify', text: 'A new PC has enrolled.' }] },
+    { name: 'Remind people to restart', trigger: { kind: 'problem', problemKind: 'restart_overdue' }, cooldownMinutes: 1440,
+      actions: [{ kind: 'restart', minutes: 240, text: 'Updates are waiting for a restart.' }] },
+    { name: 'Tell me when a PC goes offline', trigger: { kind: 'problem', problemKind: 'offline' }, cooldownMinutes: 0,
+      actions: [{ kind: 'notify', text: '' }] },
+  ];
+  const auChoices = { scripts: [], library: [], apps: [], packages: [] };
+  let editingAutomation = null;
+  let auSteps = [];
+  let tryingAutomation = null;
+
+  const groupName = (id) => state.groups.find((g) => g.id === id)?.name ?? 'a deleted group';
+  function triggerText(t) {
+    if (t.kind === 'problem') return kindNames[t.problemKind] ?? t.problemKind;
+    if (t.kind === 'enrolled') return 'A new PC enrols';
+    return t.groupId ? `A PC is moved to ${groupName(t.groupId)}` : 'A PC changes group';
+  }
+  function stepText(a) {
+    switch (a.kind) {
+      case 'library': return auChoices.library.find((x) => x.id === a.target)?.title ?? 'A ready-made script';
+      case 'script': return auChoices.scripts.find((x) => String(x.id) === a.target)?.name ?? 'A deleted script';
+      case 'app': return `Install ${auChoices.apps.find((x) => x.id === a.target)?.name ?? a.target}`;
+      case 'package': return `Install ${auChoices.packages.find((x) => x.id === a.target)?.name ?? 'a package'}`;
+      case 'message': return 'Show a message';
+      case 'restart': return `Restart within ${a.minutes >= 60 ? plural(Math.round(a.minutes / 60), 'hour') : `${a.minutes} minutes`}`;
+      case 'defender': return defenderSteps[a.target] ?? 'Defender';
+      case 'group': return `Move to ${groupName(Number(a.target))}`;
+      case 'notify': return 'Alert me';
+      default: return a.kind;
+    }
+  }
+
+  async function loadAutomations() {
+    const [data, scripts, library, catalog, packages] = await Promise.all([
+      api('automations'), api('scripts'), loadLibrary(), api('catalog'), api('packages')]);
+    if (!state.groups.length) state.groups = await api('groups');
+    if (!state.devices.length) state.devices = await api('devices');
+    Object.assign(auChoices, { scripts, library, apps: catalog.apps, packages: packages.packages });
+    state.automations = data.rules;
+    const admin = state.me?.role === 'admin';
+    $('automations').replaceChildren(...data.rules.map((r) => clickableRow(el('tr', {},
+      el('td', {}, el('span', { class: 'name' }, r.spec.name), r.spec.enabled ? null : el('span', { class: 'pill paused' }, 'Paused')),
+      el('td', {}, triggerText(r.spec.trigger)),
+      el('td', { class: 'wrap-cell' }, r.spec.actions.map(stepText).join(', then ')),
+      el('td', { class: 'nowrap' }, r.spec.groupIds?.length ? r.spec.groupIds.map(groupName).join(', ') : 'Every PC'),
+      el('td', { class: 'nowrap' }, r.lastRunAt ? ago(r.lastRunAt) : el('span', { class: 'muted' }, 'Not yet'), r.runs ? el('span', { class: 'sub-line' }, plural(r.runs, 'run')) : null),
+      el('td', { class: 'actions-cell' }, moreMenu([
+        { label: admin ? 'Edit' : 'View', icon: admin ? 'pencil' : 'eye', onclick: () => openAutomation(r) },
+        admin ? { label: 'Try it on a PC', icon: 'play', onclick: () => tryAutomation(r) } : null,
+        admin ? { label: r.spec.enabled ? 'Pause' : 'Turn on', icon: r.spec.enabled ? 'pause' : 'play', onclick: () => saveAutomationSpec(r.id, { ...r.spec, enabled: !r.spec.enabled }) } : null,
+        admin ? '-' : null,
+        admin ? { label: 'Delete automation', icon: 'trash-2', danger: true, onclick: async () => {
+          if (!await ask(`Delete "${r.spec.name}"?`, 'Its run history is kept.', { ok: 'Delete automation', danger: true })) return;
+          await api(`automations/${r.id}`, { method: 'DELETE' });
+          loadAutomations();
+        } } : null,
+      ], `Actions for ${r.spec.name}`))), () => openAutomation(r))));
+    $('no-automations').hidden = data.rules.length > 0;
+    $('au-starters').replaceChildren(...automationStarters.map((s) => el('button', { type: 'button', onclick: () => openAutomation(null, s) }, s.name)));
+    $('automation-runs').replaceChildren(...data.runs.map((x) => el('tr', {},
+      el('td', { class: 'nowrap' }, ago(x.at)),
+      el('td', {}, x.ruleName),
+      el('td', {}, el('a', { href: `#device/${x.deviceId}` }, x.hostname)),
+      el('td', { class: 'wrap-cell' }, x.reason),
+      el('td', { class: 'wrap-cell' }, x.ok ? null : el('span', { class: 'pill failed' }, 'Something was skipped'), ' ', x.result))));
+    $('no-automation-runs').hidden = data.runs.length > 0;
+  }
+
+  async function saveAutomationSpec(id, spec) {
+    await api(id ? `automations/${id}` : 'automations', { method: id ? 'PUT' : 'POST', body: JSON.stringify(spec) });
+    await loadAutomations();
+  }
+
+  // The editor
+  $('au-example').replaceChildren(el('option', { value: '' }, 'Nothing: a blank automation'), ...automationStarters.map((s, i) => el('option', { value: i }, s.name)));
+  $('au-problem').replaceChildren(...Object.entries(kindNames).map(([v, t]) => el('option', { value: v }, t)));
+  $('au-example').addEventListener('change', () => {
+    const s = automationStarters[Number($('au-example').value)];
+    fillAutomation(s ?? { name: '', enabled: true, trigger: { kind: 'problem', problemKind: 'low_disk' }, actions: [{ kind: 'library', target: 'clean-temp' }], groupIds: [], cooldownMinutes: 60 });
+  });
+  $('au-trigger').addEventListener('change', syncAutomationForm);
+  function syncAutomationForm() {
+    $('au-problem-wrap').hidden = $('au-trigger').value !== 'problem';
+    $('au-joined-wrap').hidden = $('au-trigger').value !== 'joined';
+  }
+
+  function fillAutomation(spec) {
+    $('au-name').value = spec.name ?? '';
+    $('au-trigger').value = spec.trigger.kind;
+    $('au-problem').value = spec.trigger.problemKind ?? 'low_disk';
+    $('au-joined').replaceChildren(el('option', { value: '' }, 'Any group'), ...state.groups.map((g) => el('option', { value: g.id }, g.name)));
+    $('au-joined').value = spec.trigger.groupId ?? '';
+    $('au-groups').replaceChildren(...state.groups.map((g) => el('label', { class: 'check' },
+      el('input', { type: 'checkbox', value: g.id, checked: (spec.groupIds ?? []).includes(g.id) ? '' : null }), ` ${g.name}`)));
+    $('au-cooldown').value = String(spec.cooldownMinutes ?? 60);
+    if (!$('au-cooldown').value) $('au-cooldown').value = '60';
+    $('au-enabled').checked = spec.enabled !== false;
+    auSteps = structuredClone(spec.actions ?? []);
+    renderSteps();
+    syncAutomationForm();
+  }
+
+  async function openAutomation(rule, starter = null) {
+    if (!auChoices.library.length) await loadAutomations();
+    editingAutomation = rule;
+    $('au-example-wrap').hidden = !!rule;
+    $('au-example').value = starter ? String(automationStarters.indexOf(starter)) : '';
+    fillAutomation(rule ? rule.spec : starter ?? { name: '', enabled: true, trigger: { kind: 'problem', problemKind: 'low_disk' }, actions: [{ kind: 'library', target: 'clean-temp' }], cooldownMinutes: 60 });
+    const readOnly = state.me?.role !== 'admin';
+    $('automation-form').querySelectorAll('input, select, textarea, button').forEach((x) => { if (readOnly && x.id !== 'au-cancel') x.disabled = true; });
+    openDrawer($('automation-form'), rule ? rule.spec.name : 'New automation', { wide: true, onClose: () => { editingAutomation = null; } });
+  }
+  $('au-new').addEventListener('click', () => openAutomation(null));
+  $('au-cancel').addEventListener('click', () => closeDrawer());
+
+  function stepField(step, prop, control, parse = (v) => v) {
+    control.value = step[prop] ?? control.value;
+    control.addEventListener('input', () => { step[prop] = parse(control.value); });
+    control.addEventListener('change', () => { step[prop] = parse(control.value); });
+    if (step[prop] == null && control.value !== '') step[prop] = parse(control.value);
+    return control;
+  }
+  const pick = (label, options, empty) => options.length
+    ? el('select', { 'aria-label': label }, ...options)
+    : el('p', { class: 'muted small' }, empty);
+
+  function stepFields(step) {
+    switch (step.kind) {
+      case 'library': {
+        const cats = [...new Set(auChoices.library.map((x) => x.category))];
+        return [stepField(step, 'target', el('select', { 'aria-label': 'Ready-made script' }, ...cats.map((c) => el('optgroup', { label: c },
+          ...auChoices.library.filter((x) => x.category === c).map((x) => el('option', { value: x.id }, x.title))))))];
+      }
+      case 'script': {
+        const c = pick('Script', auChoices.scripts.map((x) => el('option', { value: String(x.id) }, x.name)), 'No saved scripts yet. Save one on the Scripts page.');
+        return [c.tagName === 'SELECT' ? stepField(step, 'target', c) : c];
+      }
+      case 'app': {
+        const c = pick('App', auChoices.apps.map((x) => el('option', { value: x.id }, x.name)), 'No apps in the catalog yet. Add them on the Apps page.');
+        return [c.tagName === 'SELECT' ? stepField(step, 'target', c) : c];
+      }
+      case 'package': {
+        const c = pick('Package', auChoices.packages.map((x) => el('option', { value: x.id }, x.name)), 'No packages yet. Upload one on the Packages page.');
+        return [c.tagName === 'SELECT' ? stepField(step, 'target', c) : c];
+      }
+      case 'message':
+        return [stepField(step, 'title', el('input', { maxlength: 80, placeholder: 'Message from IT', 'aria-label': 'Title' })),
+          stepField(step, 'text', el('textarea', { rows: 2, maxlength: 500, placeholder: 'What the person at the PC sees', 'aria-label': 'Message' }))];
+      case 'restart':
+        return [el('label', { class: 'inline' }, 'Within (minutes) ', stepField(step, 'minutes', el('input', { type: 'number', min: 5, max: 10080, value: 240 }), Number)),
+          stepField(step, 'text', el('input', { maxlength: 200, placeholder: 'Reason (optional)', 'aria-label': 'Reason' }))];
+      case 'defender':
+        return [stepField(step, 'target', el('select', { 'aria-label': 'Defender' }, ...Object.entries(defenderSteps).map(([v, t]) => el('option', { value: v }, t))))];
+      case 'group':
+        return [stepField(step, 'target', el('select', { 'aria-label': 'Group' }, ...state.groups.map((g) => el('option', { value: String(g.id) }, g.name))))];
+      case 'notify':
+        return [stepField(step, 'text', el('input', { maxlength: 300, placeholder: 'Optional: what to say. The reason it ran is added.', 'aria-label': 'Alert text' }))];
+      default:
+        return [];
+    }
+  }
+
+  function renderSteps() {
+    $('au-actions').replaceChildren(...auSteps.map((step, i) => {
+      const kind = el('select', { 'aria-label': `Step ${i + 1}` }, ...Object.entries(stepNames).map(([v, t]) => el('option', { value: v }, t)));
+      kind.value = step.kind;
+      kind.addEventListener('change', () => { auSteps[i] = { kind: kind.value }; renderSteps(); });
+      return el('div', { class: 'step-row' },
+        el('span', { class: 'step-num' }, String(i + 1)),
+        el('div', { class: 'step-body' }, kind, ...stepFields(step)),
+        el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': `Remove step ${i + 1}`, title: 'Remove', disabled: auSteps.length === 1 ? '' : null,
+          onclick: () => { auSteps.splice(i, 1); renderSteps(); } }, icon('x')));
+    }));
+    $('au-add-step').disabled = auSteps.length >= 6;
+  }
+  $('au-add-step').addEventListener('click', () => { auSteps.push({ kind: 'notify' }); renderSteps(); });
+
+  $('automation-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const trigger = { kind: $('au-trigger').value };
+    if (trigger.kind === 'problem') trigger.problemKind = $('au-problem').value;
+    if (trigger.kind === 'joined' && $('au-joined').value) trigger.groupId = Number($('au-joined').value);
+    const spec = {
+      name: $('au-name').value.trim(), enabled: $('au-enabled').checked, trigger,
+      actions: auSteps.map((s) => ({ ...s, minutes: s.minutes == null ? null : Number(s.minutes) })),
+      groupIds: [...$('au-groups').querySelectorAll('input:checked')].map((b) => Number(b.value)),
+      cooldownMinutes: Number($('au-cooldown').value),
+    };
+    await saveAutomationSpec(editingAutomation?.id, spec);
+    toast(`Saved ${spec.name}.${spec.enabled ? '' : ' It\'s paused until you turn it on.'}`, 'ok');
+    closeDrawer();
+  });
+
+  function tryAutomation(r) {
+    tryingAutomation = r;
+    $('at-device').replaceChildren(...state.devices.filter((d) => !d.revoked).map((d) => el('option', { value: d.id }, d.hostname)));
+    $('at-result').hidden = true;
+    openDrawer($('automation-try'), `Try ${r.spec.name}`);
+  }
+  $('automation-try').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!tryingAutomation || !$('at-device').value) return;
+    const r = await api(`automations/${tryingAutomation.id}/run`, { method: 'POST', body: JSON.stringify({ deviceId: $('at-device').value }) });
+    $('at-result').textContent = r.result;
+    $('at-result').className = `small ${r.ok ? 'ok' : 'warn-text'}`;
+    $('at-result').hidden = false;
+    loadAutomations();
+  });
 
   // ---------- Scheduled jobs ----------
 

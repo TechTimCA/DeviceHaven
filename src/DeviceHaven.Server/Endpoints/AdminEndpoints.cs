@@ -423,6 +423,7 @@ public static class AdminEndpoints
         SecurityEndpoints.MapSecurityAdmin(admin);
         DeviceToolsEndpoints.MapDeviceToolsAdmin(admin);
         MonitoringEndpoints.MapMonitoringAdmin(admin);
+        AutomationEndpoints.MapAutomationAdmin(admin);
         BackupEndpoints.MapBackupAdmin(admin);
         ImagingEndpoints.MapNetworkBootAdmin(admin);
 
@@ -681,11 +682,13 @@ public static class AdminEndpoints
             return Results.NoContent();
         });
 
-        admin.MapPut("/devices/{id:guid}/group", (Guid id, DeviceGroupRequest request, Store store) =>
+        admin.MapPut("/devices/{id:guid}/group", (Guid id, DeviceGroupRequest request, Store store, AutomationEngine automation) =>
         {
             var group = store.ListGroups().FirstOrDefault(g => g.Id == request.GroupId);
+            var before = store.GetDevice(id)?.Device.GroupId;
             if (group is null || !store.SetDeviceGroup(id, request.GroupId)) return Results.NotFound();
             store.Audit(Actor, "device.group_changed", id.ToString(), group.Name);
+            if (before != request.GroupId) automation.Fire(AutomationTriggers.JoinedGroup, id, request.GroupId);
             return Results.NoContent();
         });
 

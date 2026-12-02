@@ -408,6 +408,38 @@ public sealed class Database
             perf.ExecuteNonQuery();
         }
 
+        // Version 0.11: automations (when something happens to a PC, do things) and what they did.
+        using (var automations = connection.CreateCommand())
+        {
+            automations.CommandText = """
+                CREATE TABLE IF NOT EXISTS automation_rules (
+                    id         INTEGER PRIMARY KEY,
+                    spec       TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    updated_by TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS automation_runs (
+                    id        INTEGER PRIMARY KEY,
+                    rule_id   INTEGER NOT NULL,
+                    rule_name TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    hostname  TEXT NOT NULL,
+                    at        TEXT NOT NULL,
+                    reason    TEXT NOT NULL,
+                    result    TEXT NOT NULL,
+                    ok        INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS automation_runs_rule ON automation_runs (rule_id, device_id, at);
+                CREATE TABLE IF NOT EXISTS automation_seen (
+                    rule_id     INTEGER NOT NULL,
+                    device_id   TEXT NOT NULL,
+                    problem_key TEXT NOT NULL,
+                    PRIMARY KEY (rule_id, device_id, problem_key)
+                ) WITHOUT ROWID;
+                """;
+            automations.ExecuteNonQuery();
+        }
+
         // Version 0.11: asset details typed in for each PC (who has it, where, warranty).
         using (var assets = connection.CreateCommand())
         {
