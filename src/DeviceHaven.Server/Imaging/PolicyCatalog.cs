@@ -476,6 +476,7 @@ public static partial class PolicyCatalog
             }));
         }
         values.AddRange((policy.Registry ?? []).Where(ImageRules.IsValid));
+        values.AddRange((policy.BlockedApps ?? []).Select(AppBlocking.Value));
         values = values.Where(ImageRules.IsValid)
             .GroupBy(v => (v.Hive, v.Path.ToUpperInvariant(), v.Name.ToUpperInvariant())).Select(g => g.Last()).ToList();
         var text = string.Join('\n', values.Select(v => $"{v.Hive}|{v.Path}|{v.Name}|{v.Type}|{v.Value}"));

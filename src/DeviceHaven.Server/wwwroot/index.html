@@ -58,6 +58,7 @@
 <symbol id="i-triangle-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" /> <path d="M12 9v4" /> <path d="M12 17h.01" /></symbol>
 <symbol id="i-hard-drive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16h.01" /> <path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /> <path d="M21.946 12.013H2.054" /> <path d="M6 16h.01" /></symbol>
 <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20v2" /> <path d="M12 2v2" /> <path d="M17 20v2" /> <path d="M17 2v2" /> <path d="M2 12h2" /> <path d="M2 17h2" /> <path d="M2 7h2" /> <path d="M20 12h2" /> <path d="M20 17h2" /> <path d="M20 7h2" /> <path d="M7 20v2" /> <path d="M7 2v2" /> <rect x="4" y="4" width="16" height="16" rx="2" /> <rect x="8" y="8" width="8" height="8" rx="1" /></symbol>
+<symbol id="i-ban" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="m4.9 4.9 14.2 14.2" /></symbol>
 <symbol id="i-printer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /> <path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" /> <rect x="6" y="14" width="12" height="8" rx="1" /></symbol>
 <symbol id="i-badge-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z" /> <path d="m9 12 2 2 4-4" /></symbol>
 <symbol id="i-wifi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01" /> <path d="M2 8.82a15 15 0 0 1 20 0" /> <path d="M5 12.859a10 10 0 0 1 14 0" /> <path d="M8.5 16.429a5 5 0 0 1 7 0" /></symbol>
@@ -478,6 +479,26 @@
               <label>Change again after someone views it (hours) <input type="number" id="gf-laps-after" min="1" max="720"></label>
             </div>
             <small>The password reaches this server before the PC uses it, so it's never lost. See it on the PC's page. Viewing it is logged.</small>
+          </fieldset>
+          <fieldset class="toggles">
+            <legend>Programs and USB drives</legend>
+            <label>USB drives and memory cards
+              <select id="gf-usb">
+                <option value="allow">Allowed</option>
+                <option value="read">Read-only: files can be opened, not copied onto them</option>
+                <option value="block">Blocked</option>
+              </select>
+              <small>Keyboards, mice, printers and phones charging keep working either way.</small></label>
+            <div>
+              <strong class="small">Blocked programs</strong>
+              <small class="block-hint">Blocked for everyone on these PCs, whichever folder they're in. People see a message saying you've turned the program off. Someone could get round it by renaming the file, so use it to keep honest people honest, alongside standard (non-admin) accounts.</small>
+            </div>
+            <div id="gf-blocked" class="item-list"></div>
+            <div class="add-row group-edit">
+              <label>Program file name <input id="gfb-name" maxlength="100" list="gfb-common" placeholder="steam.exe" spellcheck="false"></label>
+              <datalist id="gfb-common"></datalist>
+              <button type="button" class="btn" id="gfb-add"><svg class="i"><use href="#i-plus"/></svg>Block program</button>
+            </div>
           </fieldset>
           <fieldset class="toggles">
             <legend>Printers</legend>

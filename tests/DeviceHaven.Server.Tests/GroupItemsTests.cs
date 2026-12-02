@@ -114,6 +114,53 @@ public sealed class GroupItemsTests : IDisposable
     }
 
     [Fact]
+    public async Task Blocked_programs_become_image_file_execution_options_and_windows_own_are_refused()
+    {
+        var response = await _admin.PutAsJsonAsync("/api/admin/groups/1", new { name = "Everyone", policy = new { blockedApps = new[] { "Steam.exe", "discord.exe", "steam.exe" } } });
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var store = (Store)_factory.Services.GetService(typeof(Store))!;
+        var policy = store.ListGroups().First(g => g.Id == 1).Policy;
+        Assert.Equal(["discord.exe", "steam.exe"], policy.BlockedApps!);
+        var value = Assert.Single(PolicyCatalog.Resolve(policy).Values, v => v.Path.EndsWith(@"\steam.exe", StringComparison.Ordinal));
+        Assert.Equal(("SOFTWARE", @"Microsoft\Windows NT\CurrentVersion\Image File Execution Options\steam.exe", "Debugger"), (value.Hive, value.Path, value.Name));
+        Assert.Equal("\"{agentdir}DeviceHaven.Tray.exe\" --blocked", value.Value);
+
+        foreach (var bad in new[] { "explorer.exe", "PowerShell.exe", "DeviceHaven.Agent.exe", "..\\evil.exe", "notes.txt" })
+        {
+            response = await _admin.PutAsJsonAsync("/api/admin/groups/1", new { name = "Everyone", policy = new { blockedApps = new[] { bad } } });
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
+        Assert.Equal(2, store.ListGroups().First(g => g.Id == 1).Policy.BlockedApps!.Count);   // unchanged
+    }
+
+    [Fact]
+    public void On_windows_a_blocked_program_points_at_the_tray_and_comes_off_again()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+#pragma warning disable CA1416 // Windows only, checked above
+        var dir = Path.Combine(Path.GetTempPath(), "dh-block-" + Guid.NewGuid().ToString("N"));
+        const string key = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\dh-blocked-test.exe";
+        try
+        {
+            var engine = new DeviceHaven.Agent.PolicyEngine(new DeviceHaven.Agent.AgentStore(dir), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+            var report = engine.Apply(new PolicyPayload("block", [AppBlocking.Value("dh-blocked-test.exe")]));
+            Assert.True(report.Failed == 0, string.Join("\n", report.Errors ?? []));
+            using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(key))
+                Assert.Equal($"\"{AppContext.BaseDirectory}DeviceHaven.Tray.exe\" --blocked", k?.GetValue("Debugger") as string);
+
+            engine.Apply(new PolicyPayload("none", []));
+            using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(key))
+                Assert.Null(k?.GetValue("Debugger"));
+        }
+        finally
+        {
+            try { Microsoft.Win32.Registry.LocalMachine.DeleteSubKeyTree(key, false); } catch (UnauthorizedAccessException) { }
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+#pragma warning restore CA1416
+    }
+
+    [Fact]
     public void Fingerprint_only_changes_when_printers_wifi_or_certificates_are_added()
     {
         var plain = new UpdatePolicy(Settings: ["lock-idle=10"]);

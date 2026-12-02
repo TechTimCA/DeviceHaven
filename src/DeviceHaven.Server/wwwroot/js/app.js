@@ -748,6 +748,7 @@
     $('groups').replaceChildren(...state.groups.map((g) => {
       const policies = (g.policy.settings?.length ?? 0) + (g.policy.registry?.length ?? 0);
       const extras = [g.policy.adminPassword?.enabled ? 'Admin password' : null, g.policy.remoteUnattended ? 'Unattended remote' : null,
+        g.policy.blockedApps?.length ? `${g.policy.blockedApps.length} blocked` : null,
         g.policy.printers?.length ? plural(g.policy.printers.length, 'printer') : null, g.policy.wifi?.length ? 'Wi-Fi' : null,
         g.policy.certificates?.length ? plural(g.policy.certificates.length, 'certificate') : null].filter(Boolean);
       return clickableRow(el('tr', {},
@@ -895,6 +896,42 @@
       if (list.length === 0) $(id).replaceChildren(el('p', { class: 'muted small item-empty' }, word));
   }
 
+  // Blocked programs and USB drives. USB maps onto the two USB policies, so both places agree.
+  let blockedApps = [];
+  const commonBlocked = ['steam.exe', 'EpicGamesLauncher.exe', 'Discord.exe', 'qbittorrent.exe', 'utorrent.exe', 'tor.exe', 'AnyDesk.exe', 'TeamViewer.exe', 'RobloxPlayerBeta.exe', 'Minecraft.exe'];
+  $('gfb-common').replaceChildren(...commonBlocked.map((x) => el('option', { value: x })));
+  const protectedApps = new Set(['explorer.exe', 'svchost.exe', 'winlogon.exe', 'powershell.exe', 'pwsh.exe', 'cmd.exe', 'msiexec.exe', 'rundll32.exe', 'conhost.exe', 'dwm.exe', 'lsass.exe', 'csrss.exe', 'services.exe', 'netsh.exe', 'winget.exe']);
+
+  function renderBlocked() {
+    $('gf-blocked').replaceChildren(...(blockedApps.length ? blockedApps.map((x, i) => extraRow('ban', x, 'Blocked for everyone',
+      () => { blockedApps.splice(i, 1); renderBlocked(); })) : [el('p', { class: 'muted small item-empty' }, 'No blocked programs')]));
+  }
+  $('gfb-add').addEventListener('click', () => {
+    let name = $('gfb-name').value.trim().split(/[\\/]/).pop().toLowerCase();
+    if (!name) return;
+    if (!name.endsWith('.exe')) name += '.exe';
+    if (!/^[a-z0-9][a-z0-9 _.()+-]{0,95}\.exe$/.test(name)) { showNotice('Use the program\'s file name, like steam.exe (find it in Task Manager > Details).'); return; }
+    if (protectedApps.has(name) || name.startsWith('devicehaven')) { showNotice(`${name} is part of Windows or DeviceHaven, so it can't be blocked.`); return; }
+    if (!blockedApps.includes(name)) blockedApps.push(name);
+    blockedApps.sort();
+    $('gfb-name').value = '';
+    renderBlocked();
+  });
+  $('gfb-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('gfb-add').click(); } });
+
+  const usbBox = (id) => $('gf-settings').querySelector(`input[type=checkbox][value="${id}"]`);
+  function syncUsbSelect() {
+    $('gf-usb').value = usbBox('usb-block')?.checked ? 'block' : usbBox('usb-read-only')?.checked ? 'read' : 'allow';
+  }
+  $('gf-usb').addEventListener('change', () => {
+    const v = $('gf-usb').value;
+    for (const [id, on] of [['usb-block', v === 'block'], ['usb-read-only', v === 'read']]) {
+      const box = usbBox(id);
+      if (box && box.checked !== on) { box.checked = on; box.dispatchEvent(new Event('change', { bubbles: true })); }
+    }
+  });
+  $('gf-settings').addEventListener('change', (e) => { if (e.target.value === 'usb-block' || e.target.value === 'usb-read-only') syncUsbSelect(); });
+
   $('gfp-add').addEventListener('click', () => {
     const name = $('gfp-name').value.trim(), address = $('gfp-address').value.trim().replace(/\//g, '\\'), driver = $('gfp-driver').value.trim();
     if (!name || !address) { showNotice('Give the printer a name and an address.'); return; }
@@ -942,6 +979,8 @@
     extras.printers = structuredClone(g.policy.printers ?? []);
     extras.wifi = (g.policy.wifi ?? []).map((w) => ({ ssid: w.ssid, security: w.security, hidden: w.hidden, autoConnect: w.autoConnect, password: null }));
     extras.certificates = structuredClone(g.policy.certificates ?? []);
+    blockedApps = [...(g.policy.blockedApps ?? [])];
+    renderBlocked();
     renderExtras();
     syncWifiAdd();
     $('group-saved').hidden = true;
@@ -965,6 +1004,7 @@
     $('gf-laps-days').value = laps.rotateDays;
     $('gf-laps-after').value = laps.afterRevealHours;
     fillPolicySettings(p.settings ?? []);
+    syncUsbSelect();
     $('gf-registry').value = (p.registry ?? []).map((v) => `${v.hive}\\${v.path} | ${v.name} | ${v.type} | ${v.value}`).join('\n');
     const w = p.window ?? { days: [1, 2, 3, 4, 5], startHour: 22, endHour: 5 };
     $('gf-days').querySelectorAll('input').forEach((b) => { b.checked = w.days.includes(Number(b.value)); });
@@ -1003,6 +1043,7 @@
       } : null,
       settings: chosenPolicySettings(),
       registry: [],
+      blockedApps,
       printers: extras.printers,
       wifi: extras.wifi,
       certificates: extras.certificates,

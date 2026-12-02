@@ -773,3 +773,4 @@ a.name { white-space: nowrap; }
 .add-row > label.check { flex: 0 0 auto; padding-bottom: 9px; }
 .add-row > .btn { flex: none; }
 .warn-text { color: var(--warn); margin: 6px 0 0; }
+.block-hint { display: block; margin-top: 2px; }

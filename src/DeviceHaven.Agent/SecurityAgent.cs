@@ -141,7 +141,10 @@ public sealed partial class PolicyEngine(AgentStore store, ILogger log)
         var state = store.ReadState();
         var backups = state.PolicyBackups;
         var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var valid = policy.Values.Where(ImageRules.IsValid).ToList();
+        // Values that name the agent's own folder (blocked programs run the tray's message) get it filled in here.
+        var valid = policy.Values.Where(ImageRules.IsValid)
+            .Select(v => v.Value.Contains(AppBlocking.AgentDirToken, StringComparison.Ordinal) ? v with { Value = v.Value.Replace(AppBlocking.AgentDirToken, AppContext.BaseDirectory, StringComparison.Ordinal) } : v)
+            .ToList();
 
         // 1. Local Group Policy, exactly as gpedit.msc writes it: this is what makes Windows treat
         //    the settings as policy, list them in gpresult and reapply them on its own.

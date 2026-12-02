@@ -635,6 +635,7 @@ public static class AdminEndpoints
             if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 64)
                 return AgentEndpoints.Error(400, "invalid_name", "Give the group a name of up to 64 characters.");
             UpdatePolicy? policy = null;
+            if (BlockedAppProblem(request.Policy) is { } blockedProblem) return AgentEndpoints.Error(400, "invalid_app", blockedProblem);
             if (request.Policy is not null)
             {
                 var (sealedPolicy, error) = wifi.Seal(request.Policy, UpdatePolicy.Default);
@@ -654,6 +655,7 @@ public static class AdminEndpoints
             var name = string.IsNullOrWhiteSpace(request.Name) ? existing.Name : request.Name.Trim();
             if (name.Length > 64) return AgentEndpoints.Error(400, "invalid_name", "Group names can be up to 64 characters.");
             var policy = request.Policy ?? existing.Policy;
+            if (BlockedAppProblem(request.Policy) is { } blockedProblem) return AgentEndpoints.Error(400, "invalid_app", blockedProblem);
             if (request.Policy is not null)
             {
                 var (sealedPolicy, error) = wifi.Seal(request.Policy, existing.Policy);
@@ -664,7 +666,7 @@ public static class AdminEndpoints
             if (!store.UpdateGroup(id, name, policy)) return AgentEndpoints.Error(409, "exists", "There's already a group with that name.");
             store.Audit(Actor, "group.policy_changed", name,
                 $"Windows {policy.WindowsAuto} after {policy.WindowsDelayDays}d{(policy.SkipDrivers ? ", no drivers" : "")}; apps {policy.AppsAuto} after {policy.AppDelayDays}d; window {policy.Window?.Describe() ?? "any time"}; " +
-                $"settings {policy.Settings?.Count ?? 0} + {policy.Registry?.Count ?? 0} registry; printers {policy.Printers?.Count ?? 0}; Wi-Fi {string.Join(", ", (policy.Wifi ?? []).Select(w => w.Ssid))}; " +
+                $"settings {policy.Settings?.Count ?? 0} + {policy.Registry?.Count ?? 0} registry; blocked programs {string.Join(", ", policy.BlockedApps ?? [])}; printers {policy.Printers?.Count ?? 0}; Wi-Fi {string.Join(", ", (policy.Wifi ?? []).Select(w => w.Ssid))}; " +
                 $"certificates {string.Join(", ", (policy.Certificates ?? []).Select(c => $"{c.Subject} ({c.Store}, {c.Thumbprint[..8]})"))}; admin passwords {(policy.AdminPassword is { } a ? $"on ({a.Account}, {a.RotateDays}d)" : "off")}; remote at sign-in {(policy.RemoteAtSignIn ? "on" : "off")}");
             return Results.NoContent();
         });
@@ -716,6 +718,18 @@ public static class AdminEndpoints
         Uri.TryCreate(http.Request.Headers.Origin.ToString(), UriKind.Absolute, out var origin)
         && string.Equals(origin.Authority, http.Request.Host.Value, StringComparison.OrdinalIgnoreCase)
         && origin.Scheme == Uri.UriSchemeHttps;
+
+    /// <summary>Why a blocked-program entry can't be used, so the console can say so instead of dropping it.</summary>
+    private static string? BlockedAppProblem(UpdatePolicy? policy)
+    {
+        foreach (var raw in policy?.BlockedApps ?? [])
+        {
+            var name = AppBlocking.Normalize(raw);
+            if (!AppBlocking.IsFileName(name)) return $"\"{raw}\" isn't a program file name. Use the name of the .exe, like steam.exe.";
+            if (AppBlocking.IsProtected(name)) return $"{name} is part of Windows or DeviceHaven, so it can't be blocked.";
+        }
+        return (policy?.BlockedApps?.Count ?? 0) > AppBlocking.MaxApps ? $"A group can block up to {AppBlocking.MaxApps} programs." : null;
+    }
 
     private static IResult SaveScript(long? id, ScriptSaveRequest request, Store store)
     {

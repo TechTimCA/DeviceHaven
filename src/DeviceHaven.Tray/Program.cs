@@ -3,6 +3,18 @@ using DeviceHaven.Tray;
 // Sharp on high-DPI screens, and true pixel sizes for remote screen sessions.
 DeviceHaven.Tray.Native.SetProcessDpiAwarenessContext(-4);   // per-monitor aware v2
 
+// A program this PC's group blocks: Windows starts this instead of it (Image File Execution
+// Options), with the program's path after --blocked. Say so, and stop.
+if (args is ["--blocked", var blockedPath, ..])
+{
+    string name;
+    try { name = System.Diagnostics.FileVersionInfo.GetVersionInfo(blockedPath).FileDescription is { Length: > 0 } d ? d.Trim() : Path.GetFileNameWithoutExtension(blockedPath); }
+    catch (Exception ex) when (ex is FileNotFoundException or ArgumentException) { name = Path.GetFileNameWithoutExtension(blockedPath); }
+    DeviceHaven.Tray.Native.MessageBox(0, $"{name} is blocked on this PC.\n\nYour IT administrator has turned it off. Ask them if you need it.", "DeviceHaven",
+        0x40 | 0x10000 | 0x40000);   // information icon, in front of other windows
+    return;
+}
+
 // The screen part of a remote session, started by the agent as SYSTEM in this session
 // so it can also see the sign-in screen and admin prompts. No icon, no windows.
 if (args is ["--screen", var id] && Guid.TryParse(id, out var sessionId))
