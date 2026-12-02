@@ -921,6 +921,29 @@
           </div>
         </form>
 
+        <form class="dest-form admin-only" id="lost-form" hidden>
+          <div id="lf-status"></div>
+          <fieldset class="toggles" id="lf-on">
+            <legend>Lost mode</legend>
+            <small>The sign-in screen shows your message before anything else, and anyone who signs in is locked out again within seconds. The PC stays online for DeviceHaven, so you still see where it connects from and can reset it. You can turn it off again.</small>
+            <label>Message on the sign-in screen
+              <textarea id="lf-message" rows="3" maxlength="500" required></textarea></label>
+            <label class="check" id="lf-bitlocker-wrap"><input type="checkbox" id="lf-bitlocker"> Also lock it with BitLocker: it restarts and asks for its recovery key</label>
+            <small id="lf-bitlocker-note"></small>
+            <div class="row-actions left"><button type="submit" class="btn primary" id="lf-turn-on"><svg class="i"><use href="#i-lock"/></svg>Turn on lost mode</button></div>
+          </fieldset>
+          <div id="lf-off" hidden>
+            <div class="row-actions left"><button type="button" class="btn" id="lf-turn-off">Turn off lost mode</button></div>
+          </div>
+          <fieldset class="toggles danger-zone">
+            <legend>Erase this PC</legend>
+            <small>Resets Windows to factory settings and removes every account, file and app. It can't be undone, and DeviceHaven stops managing the PC once it starts. If the PC is off, it resets the next time it comes online (within 60 days).</small>
+            <label><span>Type <strong id="lf-name"></strong> to confirm</span> <input id="lf-confirm" autocomplete="off" spellcheck="false"></label>
+            <p id="lf-wipe-note" class="small warn-text" hidden></p>
+            <div class="row-actions left"><button type="button" class="btn danger" id="lf-wipe" disabled><svg class="i"><use href="#i-trash-2"/></svg>Erase this PC</button></div>
+          </fieldset>
+        </form>
+
         <form class="dest-form admin-only" id="automation-try" hidden>
           <p class="muted">Runs every step on one PC now, whatever starts it, its groups or its wait. The run shows in Recent runs.</p>
           <label>PC <select id="at-device"></select></label>

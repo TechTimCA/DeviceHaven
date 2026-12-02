@@ -11,7 +11,7 @@ namespace DeviceHaven.Agent;
 /// saved until the server confirms it has them.
 /// </summary>
 public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null, PackageInstaller? packages = null, ImageBuilder? images = null,
-    IPcSecurity? security = null, Func<ServerClient>? server = null, IMonitor? monitor = null)
+    IPcSecurity? security = null, Func<ServerClient>? server = null, IMonitor? monitor = null, ILostDevice? lost = null)
 {
     private readonly Channel<AgentCommand> _queue = Channel.CreateUnbounded<AgentCommand>();
     private readonly HashSet<Guid> _seen = [];
@@ -331,6 +331,30 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             {
                 if (images is null) return new CommandResult(command.Id, false, "Images can only be built on Windows.", now);
                 return await images.RunAsync(command, Parse(command, ProtocolJson.Default.ImageBuildPayload), ct).ConfigureAwait(false);
+            }
+
+            case CommandKinds.LostOn:
+            {
+                if (lost is null) return new CommandResult(command.Id, false, "Lost mode needs Windows.", now);
+                var payload = Parse(command, ProtocolJson.Default.LostModePayload);
+                lost.Enter(Clip(payload.Message, 500));
+                if (!payload.BitLockerLock) return new CommandResult(command.Id, true, "Lost mode is on: the message is on the sign-in screen and anyone who signs in is locked out", now);
+                var (ok, result) = lost.BitLockerLock();
+                return new CommandResult(command.Id, ok, $"Lost mode is on. {result}", DateTimeOffset.UtcNow);
+            }
+
+            case CommandKinds.LostOff:
+                if (lost is null) return new CommandResult(command.Id, false, "Lost mode needs Windows.", now);
+                lost.Leave();
+                return new CommandResult(command.Id, true, "Lost mode is off", now);
+
+            case CommandKinds.Wipe:
+            {
+                if (lost is null) return new CommandResult(command.Id, false, "Resetting needs Windows.", now);
+                if (!store.LoadConfig().ScriptsAllowed)
+                    return new CommandResult(command.Id, false, "This PC was installed with remote scripts turned off, so it won't reset itself remotely.", now);
+                var (ok, result) = lost.StartWipe();
+                return new CommandResult(command.Id, ok, result, now);
             }
 
             case CommandKinds.Defender:

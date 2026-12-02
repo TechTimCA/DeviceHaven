@@ -103,6 +103,9 @@ public sealed class AgentStateData
     /// was set up), so it only ever changes or removes its own.
     /// </summary>
     public Dictionary<string, string> ManagedPrinters { get; set; } = [];
+
+    /// <summary>Lost mode, while it's on: the message, and the sign-in notice it replaced (put back when it ends).</summary>
+    public LostState? Lost { get; set; }
     public Dictionary<string, string> ManagedWifi { get; set; } = [];
     public List<string> ManagedCertificates { get; set; } = [];
 
@@ -312,3 +315,5 @@ public sealed class AgentStore
 }
 
 public sealed record RemoteAnswerState(Guid SessionId, bool Allow);
+
+public sealed record LostState(string Message, DateTimeOffset Since, string? OldCaption, string? OldText);

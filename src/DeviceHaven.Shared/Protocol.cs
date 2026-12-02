@@ -117,20 +117,27 @@ public static class CommandKinds
     public const string SendWake = "wake.send";
     public const string BuildImage = "image.build";
     public const string RotateAdminPassword = "admin.rotate";
+    public const string LostOn = "lost.on";      // lost mode: a message on the sign-in screen, and anyone signing in is locked out
+    public const string LostOff = "lost.off";
+    public const string Wipe = "device.wipe";    // reset Windows to factory settings, removing everything
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender,
+        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
     public static readonly IReadOnlySet<string> Tools = new HashSet<string>(StringComparer.Ordinal)
     {
         ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart, SendWake, RotateAdminPassword, ShellStart, Defender,
+        LostOn, LostOff, Wipe,
     };
 }
+
+/// <summary>Lost mode. BitLockerLock also makes the PC ask for its BitLocker recovery key when it next starts, and restarts it.</summary>
+public sealed record LostModePayload(string Message, bool BitLockerLock = false);
 
 /// <summary>Payloads, one per command kind.</summary>
 public sealed record InstallUpdatesPayload(IReadOnlyList<string> Keys);
@@ -419,4 +426,5 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(PerfSample))]
 [JsonSerializable(typeof(DefenderReport))]
 [JsonSerializable(typeof(DefenderPayload))]
+[JsonSerializable(typeof(LostModePayload))]
 public sealed partial class ProtocolJson : JsonSerializerContext;

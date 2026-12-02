@@ -60,6 +60,9 @@ if (OperatingSystem.IsWindows())
     builder.Services.AddSingleton<WindowsMonitor>();
     builder.Services.AddSingleton<IMonitor>(sp => sp.GetRequiredService<WindowsMonitor>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<WindowsMonitor>());
+    builder.Services.AddSingleton<WindowsLostDevice>();
+    builder.Services.AddSingleton<ILostDevice>(sp => sp.GetRequiredService<WindowsLostDevice>());
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<WindowsLostDevice>());
     builder.Services.AddSingleton<Func<ServerClient>>(sp =>
     {
         var store = sp.GetRequiredService<AgentStore>();

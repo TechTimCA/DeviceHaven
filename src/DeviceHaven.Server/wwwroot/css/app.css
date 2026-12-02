@@ -788,3 +788,7 @@ td.nowrap { white-space: nowrap; }
 .managed-switch .warn-text { margin: 4px 0 0; }
 .policy-item.overruled { opacity: .55; }
 .policy-item.overruled .policy-title::after { content: " (overruled: only DeviceHaven installs updates)"; font-weight: 400; color: var(--muted); }
+.pill-button { font: inherit; font-size: 12px; cursor: pointer; border: 0; }
+.pill-button:hover { filter: brightness(.97); }
+.danger-zone legend { color: var(--bad); }
+.lost-status { display: grid; gap: 2px; }

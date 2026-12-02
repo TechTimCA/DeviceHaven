@@ -424,6 +424,7 @@ public static class AdminEndpoints
         DeviceToolsEndpoints.MapDeviceToolsAdmin(admin);
         MonitoringEndpoints.MapMonitoringAdmin(admin);
         AutomationEndpoints.MapAutomationAdmin(admin);
+        LostEndpoints.MapLostAdmin(admin);
         BackupEndpoints.MapBackupAdmin(admin);
         ImagingEndpoints.MapNetworkBootAdmin(admin);
 

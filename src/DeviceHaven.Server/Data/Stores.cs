@@ -20,7 +20,10 @@ public sealed record DeviceSummary(
     long GroupId = 1,
     string? GroupName = null,
     bool? ScriptsAllowed = null,
-    bool Live = false);
+    bool Live = false,
+    DateTimeOffset? LostAt = null,
+    string? LostMessage = null,
+    DateTimeOffset? WipeRequestedAt = null);
 
 public sealed record DeviceDetail(DeviceSummary Device, InventorySnapshot? Inventory, DateTimeOffset? InventoryAt);
 
@@ -192,8 +195,8 @@ public sealed partial class Store
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;
         var summary = ReadSummary(r);
-        var inventory = r.IsDBNull(13) ? null : JsonSerializer.Deserialize(r.GetString(13), ProtocolJson.Default.InventorySnapshot);
-        return new DeviceDetail(summary, inventory, ParseDate(r, 14));
+        var inventory = r.IsDBNull(16) ? null : JsonSerializer.Deserialize(r.GetString(16), ProtocolJson.Default.InventorySnapshot);
+        return new DeviceDetail(summary, inventory, ParseDate(r, 17));
     }
 
     public bool RevokeDevice(Guid id)
@@ -207,13 +210,40 @@ public sealed partial class Store
 
     private const string SummaryColumns =
         "id, hostname, os_name, os_version, agent_version, enrolled_at, last_seen, last_ip, revoked, primary_ip, " +
-        "COALESCE(group_id, 1), (SELECT g.name FROM device_groups g WHERE g.id = COALESCE(devices.group_id, 1)), caps_scripts";
+        "COALESCE(group_id, 1), (SELECT g.name FROM device_groups g WHERE g.id = COALESCE(devices.group_id, 1)), caps_scripts, " +
+        "lost_at, lost_message, wipe_requested_at";
 
     private static DeviceSummary ReadSummary(SqliteDataReader r) => new(
         Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4),
         ParseDate(r, 5)!.Value, ParseDate(r, 6), r.IsDBNull(7) ? null : r.GetString(7), r.GetInt64(8) != 0,
         r.IsDBNull(9) ? null : r.GetString(9), r.GetInt64(10), r.IsDBNull(11) ? null : r.GetString(11),
-        r.IsDBNull(12) ? null : r.GetInt64(12) != 0);
+        r.IsDBNull(12) ? null : r.GetInt64(12) != 0, false,
+        ParseDate(r, 13), r.IsDBNull(14) ? null : r.GetString(14), ParseDate(r, 15));
+
+    // ---------- Lost and reset ----------
+
+    public void SetLost(Guid id, string? message)
+    {
+        using var c = _db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = message is null
+            ? "UPDATE devices SET lost_at = NULL, lost_message = NULL WHERE id = $id"
+            : "UPDATE devices SET lost_at = COALESCE(lost_at, $now), lost_message = $m WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id.ToString());
+        cmd.Parameters.AddWithValue("$now", Now);
+        cmd.Parameters.AddWithValue("$m", (object?)message ?? DBNull.Value);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void SetWipeRequested(Guid id)
+    {
+        using var c = _db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE devices SET wipe_requested_at = $now WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id.ToString());
+        cmd.Parameters.AddWithValue("$now", Now);
+        cmd.ExecuteNonQuery();
+    }
 
     // ---------- Settings ----------
 

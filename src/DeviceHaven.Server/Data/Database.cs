@@ -257,6 +257,9 @@ public sealed class Database
         AddColumnIfMissing(connection, "devices", "updates_at", "TEXT");
         AddColumnIfMissing(connection, "devices", "group_id", "INTEGER");
         AddColumnIfMissing(connection, "devices", "caps_scripts", "INTEGER");
+        AddColumnIfMissing(connection, "devices", "lost_at", "TEXT");             // 0.11: lost mode
+        AddColumnIfMissing(connection, "devices", "lost_message", "TEXT");
+        AddColumnIfMissing(connection, "devices", "wipe_requested_at", "TEXT");   // 0.11: reset to factory settings
         AddColumnIfMissing(connection, "devices", "agent_update_requested", "INTEGER");
         AddColumnIfMissing(connection, "commands", "output", "TEXT");
         AddColumnIfMissing(connection, "device_updates", "categories", "TEXT");

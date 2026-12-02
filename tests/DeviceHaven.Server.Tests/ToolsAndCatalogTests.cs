@@ -29,7 +29,7 @@ public sealed class ToolsAndCatalogTests : IDisposable
         try { Directory.Delete(_agentDir, recursive: true); } catch (IOException) { }
     }
 
-    private sealed class FakeTools : IRemoteTools
+    internal sealed class FakeTools : IRemoteTools
     {
         public List<string> Ran { get; } = [];
         public List<int> Stopped { get; } = [];

@@ -1660,6 +1660,66 @@
 
   $('if-delete').addEventListener('click', () => { if (editingImage) deleteImage(editingImage); });
 
+  // ---------- Lost or stolen PCs ----------
+
+  const dayText = (iso) => new Date(iso).toLocaleDateString([], { dateStyle: 'medium' });
+  let lostDevice = null;
+  function openLost(d, sec) {
+    lostDevice = d;
+    const keys = (sec?.recoveryKeys ?? []).filter((k) => !k.removedAt);
+    $('lf-status').replaceChildren(d.lostAt
+      ? el('div', { class: 'callout bad' }, icon('lock', 'sm'), el('div', { class: 'lost-status' }, el('strong', {}, `Lost mode since ${dayText(d.lostAt)}`),
+        el('span', {}, `Sign-in screen: “${d.lostMessage ?? ''}”`),
+        el('span', {}, `Last seen ${ago(d.lastSeen).toLowerCase()}, from ${d.lastIp ?? 'an unknown address'}`)))
+      : null);
+    $('lf-on').hidden = !!d.lostAt;
+    $('lf-off').hidden = !d.lostAt;
+    $('lf-message').value = d.lostMessage ?? 'This PC has been reported lost. If you found it, please call ';
+    $('lf-bitlocker').checked = false;
+    $('lf-bitlocker').disabled = keys.length === 0;
+    $('lf-bitlocker-note').textContent = keys.length ? 'DeviceHaven has its recovery key, on the Security tab.' : 'Not available: DeviceHaven doesn\'t have this PC\'s BitLocker recovery key.';
+    $('lf-name').textContent = d.hostname;
+    $('lf-confirm').value = '';
+    const blocked = d.wipeRequestedAt ? `A reset was sent ${ago(d.wipeRequestedAt).toLowerCase()}.`
+      : d.scriptsAllowed === false ? 'This PC was installed with remote scripts turned off, so it won\'t reset itself remotely.' : '';
+    $('lf-wipe-note').textContent = blocked;
+    $('lf-wipe-note').hidden = !blocked;
+    $('lf-confirm').disabled = !!blocked;
+    $('lf-wipe').disabled = true;
+    openDrawer($('lost-form'), `${d.hostname}: lost or stolen`, { onClose: () => { lostDevice = null; } });
+  }
+  $('lf-confirm').addEventListener('input', () => {
+    $('lf-wipe').disabled = !lostDevice || $('lf-confirm').value.trim().toLowerCase() !== lostDevice.hostname.toLowerCase();
+  });
+  $('lost-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const d = lostDevice;
+    if (!d) return;
+    const bitlocker = $('lf-bitlocker').checked;
+    if (bitlocker && !await ask(`Lock ${d.hostname} with BitLocker?`, 'It restarts in a minute and won\'t start Windows without its recovery key, which is on its Security tab here.', { ok: 'Lock it' })) return;
+    await api(`devices/${d.id}/lost`, { method: 'POST', body: JSON.stringify({ message: $('lf-message').value.trim(), bitLockerLock: bitlocker }) });
+    toast(`Lost mode is on for ${d.hostname}${isOnline(d) ? '' : '. It starts the moment the PC comes online'}.`, 'ok');
+    closeDrawer();
+    openDevice(d.id);
+  });
+  $('lf-turn-off').addEventListener('click', async () => {
+    const d = lostDevice;
+    if (!d) return;
+    await api(`devices/${d.id}/lost`, { method: 'DELETE' });
+    toast(`Lost mode is off for ${d.hostname}.`, 'ok');
+    closeDrawer();
+    openDevice(d.id);
+  });
+  $('lf-wipe').addEventListener('click', async () => {
+    const d = lostDevice;
+    if (!d) return;
+    if (!await ask(`Erase ${d.hostname}?`, 'Windows resets to factory settings and everything on the PC is removed. This can\'t be undone.', { ok: 'Erase this PC', danger: true })) return;
+    await api(`devices/${d.id}/wipe`, { method: 'POST', body: JSON.stringify({ confirm: $('lf-confirm').value.trim() }) });
+    toast(`${d.hostname} will reset ${isOnline(d) ? 'in about a minute' : 'when it next comes online'}.`, 'ok');
+    closeDrawer();
+    openDevice(d.id);
+  });
+
   // ---------- Automations ----------
 
   const stepNames = {
@@ -3561,6 +3621,8 @@
           el('span', { class: `status ${on ? 'ok' : 'off'}` }, on ? 'Online' : 'Offline'),
           d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null,
           outdated(d) ? el('span', { class: 'pill' }, 'Agent update available') : null,
+          d.wipeRequestedAt ? el('span', { class: 'pill bad', title: `Reset sent ${ago(d.wipeRequestedAt).toLowerCase()}` }, 'Erasing') : null,
+          d.lostAt && !d.wipeRequestedAt ? el('button', { type: 'button', class: 'pill bad pill-button', title: d.lostMessage ?? '', onclick: () => openLost(d, sec) }, `Lost since ${dayText(d.lostAt)}`) : null,
           ...(warrantyState(assetOf(d.id))?.cls === 'ok' || !warrantyState(assetOf(d.id)) ? [] : [el('span', { class: `pill ${warrantyState(assetOf(d.id)).cls}` }, warrantyState(assetOf(d.id)).text)]),
           ...probs.map((p) => el('span', { class: 'pill warn', title: p.message }, kindNames[p.kind] ?? p.title))),
         el('div', { class: 'dev-meta' },
@@ -3587,6 +3649,7 @@
           } } : null,
           admin ? { label: 'Move to group', icon: 'layers', onclick: () => groupMenu(b, [d.id]) } : null,
           admin ? '-' : null,
+          admin ? { label: d.lostAt ? 'Lost mode is on' : 'Lost or stolen', icon: 'lock', onclick: () => openLost(d, sec) } : null,
           admin ? { label: 'Remove device', icon: 'trash-2', danger: true, onclick: () => removeDevice(d) } : null,
           !admin ? { label: 'Read-only access', disabled: true } : null,
         ], `More actions for ${d.hostname}`)));
