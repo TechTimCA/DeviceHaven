@@ -450,7 +450,8 @@ public static partial class PolicyCatalog
     }
 
     /// <summary>The registry values a group's PCs should have, and a fingerprint of the set.</summary>
-    public static PolicyPayload Resolve(UpdatePolicy policy)
+    /// <param name="openWifi">Decrypts a network's password for the PC; without it, only the fingerprint is right.</param>
+    public static PolicyPayload Resolve(UpdatePolicy policy, Func<WifiNetwork, string?>? openWifi = null)
     {
         var chosen = new Dictionary<string, string?>(StringComparer.Ordinal);
         foreach (var entry in policy.Settings ?? [])
@@ -478,6 +479,19 @@ public static partial class PolicyCatalog
         values = values.Where(ImageRules.IsValid)
             .GroupBy(v => (v.Hive, v.Path.ToUpperInvariant(), v.Name.ToUpperInvariant())).Select(g => g.Last()).ToList();
         var text = string.Join('\n', values.Select(v => $"{v.Hive}|{v.Path}|{v.Name}|{v.Type}|{v.Value}"));
-        return new PolicyPayload(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..32], values);
+
+        // Printers, Wi-Fi and certificates. Groups without any keep the fingerprint they always had.
+        var printers = policy.Printers ?? [];
+        var wifi = policy.Wifi ?? [];
+        var certificates = policy.Certificates ?? [];
+        foreach (var p in printers) text += $"\nprinter|{p.Name}|{p.Address}|{p.Driver}";
+        foreach (var w in wifi)
+            text += $"\nwifi|{w.Ssid}|{w.Security}|{w.Hidden}|{w.AutoConnect}|{(w.Secret is null ? "" : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(w.Secret))))}";
+        foreach (var c in certificates) text += $"\ncert|{c.Store}|{c.Thumbprint}";
+
+        var sendWifi = wifi.Select(w => new WifiSetting(w.Ssid, w.Security, w.Security == DeployRules.Security.Open ? null : openWifi?.Invoke(w), w.Hidden, w.AutoConnect))
+            .Where(w => w.Security == DeployRules.Security.Open || w.Password is not null).ToList();
+        return new PolicyPayload(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..32], values,
+            printers.Count > 0 ? printers : null, openWifi is null || sendWifi.Count == 0 ? null : sendWifi, certificates.Count > 0 ? certificates : null);
     }
 }

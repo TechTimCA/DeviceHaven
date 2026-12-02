@@ -17,10 +17,11 @@ public sealed record AdminPasswordEscrow(Guid RotationId, string Account, string
 public sealed record AdminPasswordApplied(Guid RotationId, bool Applied, string? Message);
 
 /// <summary>The settings a PC's group wants on it. Hash identifies the set, so unchanged sets aren't sent again.</summary>
-public sealed record PolicyPayload(string Hash, IReadOnlyList<RegistryValue> Values);
+public sealed record PolicyPayload(string Hash, IReadOnlyList<RegistryValue> Values,
+    IReadOnlyList<PrinterSetting>? Printers = null, IReadOnlyList<WifiSetting>? Wifi = null, IReadOnlyList<CertificateSetting>? Certificates = null);
 
-/// <summary>How applying the group's settings went.</summary>
-public sealed record PolicyReport(string Hash, int Applied, int Failed, IReadOnlyList<string>? Errors, DateTimeOffset At);
+/// <summary>How applying the group's settings went. Extras: the agent also puts on printers, Wi-Fi and certificates.</summary>
+public sealed record PolicyReport(string Hash, int Applied, int Failed, IReadOnlyList<string>? Errors, DateTimeOffset At, bool Extras = false);
 
 /// <summary>Security facts the agent reads with the inventory. Null means "couldn't tell".</summary>
 public sealed record SecurityInfo(

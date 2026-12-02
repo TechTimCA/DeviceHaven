@@ -248,7 +248,7 @@ public sealed partial class WindowsMonitor(ILogger<WindowsMonitor> log) : Backgr
     };
 
     /// <summary>Runs a fixed PowerShell script (UTF-8 output), returning its exit code and output.</summary>
-    private static (int Exit, string Output) RunPowerShell(string script, TimeSpan timeout)
+    internal static (int Exit, string Output) RunPowerShell(string script, TimeSpan timeout)
     {
         var powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
         var psi = new ProcessStartInfo(powershell)

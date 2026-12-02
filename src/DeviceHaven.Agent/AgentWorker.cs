@@ -272,7 +272,7 @@ public sealed class AgentWorker : BackgroundService
             if (recoveryKeys is not null) s.AcceptedEscrowHash = escrowHash;
             if (response.EscrowRequested) s.AcceptedEscrowHash = null;
             if (policyResult is not null && s.PolicyResult == policyResult) s.PolicyResultSent = true;
-            if (response.Policy is { } policy) s.Policy = policy;
+            if (response.Policy is { } policy) s.Policy = AgentStore.SealSecrets(policy);
             if (defender is not null) { s.AcceptedDefenderHash = defenderHash; s.ForceDefender = false; }
             if (response.DefenderRequested) s.AcceptedDefenderHash = null;
         });

@@ -38,7 +38,7 @@ public static class AgentEndpoints
             return Results.Ok(result);
         }).RequireRateLimiting(EnrollRateLimit);
 
-        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses, AgentUpdateRules updates, Security.EscrowService escrow) =>
+        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses, AgentUpdateRules updates, Security.EscrowService escrow, Security.WifiSecrets wifiSecrets) =>
         {
             var device = store.Authenticate(BearerToken(http));
             if (device is null)
@@ -89,7 +89,7 @@ public static class AgentEndpoints
             PolicyPayload? policy = null;
             if (request.EscrowHash is not null)
             {
-                var groupPolicy = Imaging.PolicyCatalog.Resolve(store.GetDeviceGroup(device.Id).Policy);
+                var groupPolicy = Imaging.PolicyCatalog.Resolve(store.GetDeviceGroup(device.Id).Policy, wifiSecrets.Open);
                 if (!string.Equals(request.PolicyHash, groupPolicy.Hash, StringComparison.Ordinal)) policy = groupPolicy;
             }
 

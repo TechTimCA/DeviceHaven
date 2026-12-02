@@ -747,7 +747,9 @@
     const admin = state.me?.role === 'admin';
     $('groups').replaceChildren(...state.groups.map((g) => {
       const policies = (g.policy.settings?.length ?? 0) + (g.policy.registry?.length ?? 0);
-      const extras = [g.policy.adminPassword?.enabled ? 'Admin password' : null, g.policy.remoteUnattended ? 'Unattended remote' : null].filter(Boolean);
+      const extras = [g.policy.adminPassword?.enabled ? 'Admin password' : null, g.policy.remoteUnattended ? 'Unattended remote' : null,
+        g.policy.printers?.length ? plural(g.policy.printers.length, 'printer') : null, g.policy.wifi?.length ? 'Wi-Fi' : null,
+        g.policy.certificates?.length ? plural(g.policy.certificates.length, 'certificate') : null].filter(Boolean);
       return clickableRow(el('tr', {},
         el('td', {}, el('span', { class: 'name' }, g.name), g.isDefault ? el('span', { class: 'sub-line' }, 'New PCs join this group') : null),
         el('td', {}, g.deviceCount),
@@ -861,8 +863,87 @@
   }
 
 
+  // Printers, Wi-Fi and certificates being edited (saved with the group)
+  const extras = { printers: [], wifi: [], certificates: [] };
+  const certStores = { Root: 'Trusted root certificates', CA: 'Intermediate certificates', TrustedPublisher: 'Trusted publishers', TrustedPeople: 'Trusted people' };
+  const wifiNames = { wpa2: 'WPA2-Personal', wpa3: 'WPA3-Personal', open: 'Open' };
+  $('gfp-drivers').replaceChildren(...['Microsoft PCL6 Class Driver', 'Microsoft PS Class Driver', 'Microsoft IPP Class Driver', 'Generic / Text Only'].map((x) => el('option', { value: x })));
+  $('gfc-store').replaceChildren(...Object.entries(certStores).map(([v, t]) => el('option', { value: v }, t)));
+
+  function extraRow(iconName, title, detail, onRemove, badge = null) {
+    const canEdit = state.me?.role === 'admin';
+    return el('div', { class: 'item-row' },
+      el('span', { class: 'item-icon' }, icon(iconName)),
+      el('div', { class: 'item-text' }, el('strong', {}, title, badge), el('span', { class: 'muted small' }, detail)),
+      canEdit ? el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': `Remove ${title}`, title: 'Remove', onclick: onRemove }, icon('x')) : null);
+  }
+
+  function renderExtras() {
+    const isShared = (a) => a.startsWith('\\\\');
+    $('gf-printers').replaceChildren(...extras.printers.map((p, i) => extraRow('printer', p.name,
+      isShared(p.address) ? `Shared printer ${p.address}` : `${p.address}, ${p.driver || 'Microsoft PCL6 Class Driver'}`,
+      () => { extras.printers.splice(i, 1); renderExtras(); })));
+    $('gf-wifi').replaceChildren(...extras.wifi.map((w, i) => extraRow('wifi', w.ssid,
+      `${wifiNames[w.security] ?? w.security}${w.hidden ? ', hidden' : ''}${w.password ? ', new password (saved when you save the group)' : w.security === 'open' ? '' : ', password saved'}`,
+      () => { extras.wifi.splice(i, 1); renderExtras(); })));
+    const soon = Date.now() + 60 * 86400000;
+    $('gf-certs').replaceChildren(...extras.certificates.map((c, i) => extraRow('badge-check', c.subject,
+      `${certStores[c.store] ?? c.store}, expires ${new Date(c.notAfter).toLocaleDateString()}, thumbprint ${c.thumbprint.slice(0, 8)}`,
+      () => { extras.certificates.splice(i, 1); renderExtras(); },
+      new Date(c.notAfter).getTime() < soon ? el('span', { class: `pill tag ${new Date(c.notAfter).getTime() < Date.now() ? 'bad' : 'warn'}` }, new Date(c.notAfter).getTime() < Date.now() ? 'Expired' : 'Expires soon') : null)));
+    for (const [id, list, word] of [['gf-printers', extras.printers, 'No printers'], ['gf-wifi', extras.wifi, 'No Wi-Fi networks'], ['gf-certs', extras.certificates, 'No certificates']])
+      if (list.length === 0) $(id).replaceChildren(el('p', { class: 'muted small item-empty' }, word));
+  }
+
+  $('gfp-add').addEventListener('click', () => {
+    const name = $('gfp-name').value.trim(), address = $('gfp-address').value.trim().replace(/\//g, '\\'), driver = $('gfp-driver').value.trim();
+    if (!name || !address) { showNotice('Give the printer a name and an address.'); return; }
+    if (/[\\,"]/.test(name)) { showNotice('Printer names can\'t contain \\, commas or quotes.'); return; }
+    if (!/^\\\\[A-Za-z0-9][A-Za-z0-9.-]*\\[^\\]+$/.test(address) && !/^[A-Za-z0-9.:-]+$/.test(address)) { showNotice('Use an IP address, a printer name like printer1.office.lan, or a shared printer like \\\\server\\Office.'); return; }
+    if (extras.printers.length >= 20 && !extras.printers.some((p) => p.name.toLowerCase() === name.toLowerCase())) { showNotice('A group can have up to 20 printers.'); return; }
+    extras.printers = extras.printers.filter((p) => p.name.toLowerCase() !== name.toLowerCase());
+    extras.printers.push({ name, address, driver: address.startsWith('\\\\') ? null : driver || null });
+    for (const id of ['gfp-name', 'gfp-address', 'gfp-driver']) $(id).value = '';
+    renderExtras();
+  });
+
+  const syncWifiAdd = () => { $('gfw-password').disabled = $('gfw-security').value === 'open'; };
+  $('gfw-security').addEventListener('change', syncWifiAdd);
+  $('gfw-add').addEventListener('click', () => {
+    const ssid = $('gfw-ssid').value, security = $('gfw-security').value, password = $('gfw-password').value;
+    if (!ssid.trim()) { showNotice('Enter the network name exactly as it appears, capitals included.'); return; }
+    if (ssid.includes('"') || new TextEncoder().encode(ssid).length > 32) { showNotice('Wi-Fi names are up to 32 characters, without quotes.'); return; }
+    if (security !== 'open' && !(password.length >= 8 && password.length <= 63) && !/^[0-9a-fA-F]{64}$/.test(password)) { showNotice('Wi-Fi passwords are 8 to 63 characters.'); return; }
+    if (extras.wifi.length >= 10 && !extras.wifi.some((w) => w.ssid === ssid)) { showNotice('A group can have up to 10 Wi-Fi networks.'); return; }
+    extras.wifi = extras.wifi.filter((w) => w.ssid !== ssid);
+    extras.wifi.push({ ssid, security, hidden: $('gfw-hidden').checked, autoConnect: true, password: security === 'open' ? null : password });
+    $('gfw-ssid').value = ''; $('gfw-password').value = ''; $('gfw-hidden').checked = false;
+    renderExtras();
+  });
+
+  $('gfc-file').addEventListener('change', async () => {
+    const file = $('gfc-file').files[0];
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = '';
+      for (const b of bytes) binary += String.fromCharCode(b);
+      const cert = await api('certificates/inspect', { method: 'POST', body: JSON.stringify({ store: $('gfc-store').value, file: btoa(binary) }) });
+      if (extras.certificates.some((c) => c.thumbprint === cert.thumbprint && c.store === cert.store)) { showNotice(`${cert.subject} is already on the list.`); return; }
+      if (extras.certificates.length >= 20) { showNotice('A group can have up to 20 certificates.'); return; }
+      extras.certificates.push(cert);
+      renderExtras();
+    } catch { /* the server said why */ }
+    finally { $('gfc-file').value = ''; }
+  });
+
   function editGroup(g) {
     editing = g;
+    extras.printers = structuredClone(g.policy.printers ?? []);
+    extras.wifi = (g.policy.wifi ?? []).map((w) => ({ ssid: w.ssid, security: w.security, hidden: w.hidden, autoConnect: w.autoConnect, password: null }));
+    extras.certificates = structuredClone(g.policy.certificates ?? []);
+    renderExtras();
+    syncWifiAdd();
     $('group-saved').hidden = true;
     const p = g.policy;
     $('gf-title').textContent = g.name;
@@ -922,12 +1003,16 @@
       } : null,
       settings: chosenPolicySettings(),
       registry: [],
+      printers: extras.printers,
+      wifi: extras.wifi,
+      certificates: extras.certificates,
     };
     try { policy.registry = parseRegistry($('gf-registry').value); } catch (err) { showNotice(err.message); return; }
     await api(`groups/${editing.id}`, { method: 'PUT', body: JSON.stringify({ name: $('gf-name').value.trim(), policy }) });
     toast(`Saved ${$('gf-name').value.trim()}. Its PCs pick up the changes at their next check-in.`, 'ok');
     await loadGroups();
     editing = state.groups.find((g) => g.id === editing?.id) ?? null;
+    if (editing) { extras.wifi = (editing.policy.wifi ?? []).map((w) => ({ ...w, password: null })); renderExtras(); }
     if (editing) { $('gf-title').textContent = editing.name; drawerTitle(editing.name); }
   });
 
@@ -3322,9 +3407,10 @@
       checks.length ? el('ul', { class: 'checklist' }, ...checks.map((c) =>
         el('li', { class: c.passed ? 'ok' : 'bad' }, el('span', {}, c.title), c.passed ? null : el('small', { class: 'muted' }, c.fix))))
         : el('p', { class: 'empty' }, 'Nothing reported yet.'),
-      r.policy.settings + r.policy.registry > 0 ? el('div', { class: 'card-foot small' },
+      r.policy.settings + r.policy.registry + r.policy.printers + r.policy.wifi + r.policy.certificates > 0 ? el('div', { class: 'card-foot small' },
         el('strong', {}, 'Group policies: '), policyText[r.policy.state] ?? r.policy.state,
         res ? `. ${res.applied} applied${res.failed ? `, ${res.failed} failed` : ''}, checked ${ago(res.at).toLowerCase()}.` : '',
+        r.policy.extrasNeedNewerAgent ? el('p', { class: 'warn-text' }, 'This PC\'s agent is too old for the group\'s printers, Wi-Fi and certificates. Update the agent from the PC\'s menu.') : null,
         res?.errors?.length ? el('pre', { class: 'output' }, res.errors.join('\n')) : null) : null));
 
     const keys = r.recoveryKeys;

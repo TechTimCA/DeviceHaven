@@ -47,7 +47,13 @@ public static class SecurityEndpoints
             {
                 score = pc.Score.Score,
                 checks = pc.Score.Checks,
-                policy = new { state = PolicyState(pc), result = pc.Policy, settings = policy.Settings?.Count ?? 0, registry = policy.Registry?.Count ?? 0 },
+                policy = new
+                {
+                    state = PolicyState(pc), result = pc.Policy, settings = policy.Settings?.Count ?? 0, registry = policy.Registry?.Count ?? 0,
+                    printers = policy.Printers?.Count ?? 0, wifi = policy.Wifi?.Count ?? 0, certificates = policy.Certificates?.Count ?? 0,
+                    // Agents older than 0.11 apply the settings but not printers, Wi-Fi or certificates.
+                    extrasNeedNewerAgent = (policy.Printers?.Count ?? 0) + (policy.Wifi?.Count ?? 0) + (policy.Certificates?.Count ?? 0) > 0 && pc.Policy is { Extras: false },
+                },
                 recoveryKeys = store.ListRecoveryKeys(id),
                 adminPassword = new
                 {

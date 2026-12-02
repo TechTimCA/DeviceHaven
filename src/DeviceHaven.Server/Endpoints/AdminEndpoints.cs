@@ -34,6 +34,7 @@ public sealed record RoleRequest(string? Role);
 public sealed record NewApiKeyRequest(string? Name, string? Role);
 public sealed record Me(string Name, string Role);
 public sealed record GroupRequest(string? Name, UpdatePolicy? Policy);
+public sealed record CertificateInspectRequest(string? Store, string? File);
 public sealed record DeviceGroupRequest(long GroupId);
 public sealed record DestinationRequest(string? Name, string? Kind, DestinationConfig? Config);
 public sealed record DestinationUpdate(bool Enabled);
@@ -617,29 +618,54 @@ public static class AdminEndpoints
 
         // ---------- Groups and update policies ----------
 
-        admin.MapGet("/groups", (Store store) => store.ListGroups());
+        admin.MapGet("/groups", (Store store) => store.ListGroups().Select(g => g with { Policy = Security.WifiSecrets.ForConsole(g.Policy) }));
 
-        admin.MapPost("/groups", (GroupRequest request, Store store) =>
+        // Reads a certificate file the console is about to add to a group, so what's shown is what the file says.
+        admin.MapPost("/certificates/inspect", (CertificateInspectRequest request) =>
+        {
+            byte[] file;
+            try { file = Convert.FromBase64String(request.File ?? ""); }
+            catch (FormatException) { return AgentEndpoints.Error(400, "invalid_certificate", "That file couldn't be read."); }
+            var (certificate, error) = Security.Certificates.FromFile(request.Store ?? "", file);
+            return certificate is null ? AgentEndpoints.Error(400, "invalid_certificate", error!) : Results.Ok(certificate);
+        });
+
+        admin.MapPost("/groups", (GroupRequest request, Store store, Security.WifiSecrets wifi) =>
         {
             if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 64)
                 return AgentEndpoints.Error(400, "invalid_name", "Give the group a name of up to 64 characters.");
+            UpdatePolicy? policy = null;
+            if (request.Policy is not null)
+            {
+                var (sealedPolicy, error) = wifi.Seal(request.Policy, UpdatePolicy.Default);
+                if (error is not null) return AgentEndpoints.Error(400, "invalid_wifi", error);
+                policy = sealedPolicy;
+            }
             if (store.CreateGroup(request.Name) is not { } id) return AgentEndpoints.Error(409, "exists", "There's already a group with that name.");
-            if (request.Policy is not null) store.UpdateGroup(id, request.Name, request.Policy);
+            if (policy is not null) store.UpdateGroup(id, request.Name, policy);
             store.Audit(Actor, "group.created", request.Name.Trim());
             return Results.Ok(new { id });
         });
 
-        admin.MapPut("/groups/{id:long}", (long id, GroupRequest request, Store store) =>
+        admin.MapPut("/groups/{id:long}", (long id, GroupRequest request, Store store, Security.WifiSecrets wifi) =>
         {
             var existing = store.ListGroups().FirstOrDefault(g => g.Id == id);
             if (existing is null) return Results.NotFound();
             var name = string.IsNullOrWhiteSpace(request.Name) ? existing.Name : request.Name.Trim();
             if (name.Length > 64) return AgentEndpoints.Error(400, "invalid_name", "Group names can be up to 64 characters.");
-            var policy = (request.Policy ?? existing.Policy).Normalize();
+            var policy = request.Policy ?? existing.Policy;
+            if (request.Policy is not null)
+            {
+                var (sealedPolicy, error) = wifi.Seal(request.Policy, existing.Policy);
+                if (error is not null) return AgentEndpoints.Error(400, "invalid_wifi", error);
+                policy = sealedPolicy;
+            }
+            policy = policy.Normalize();
             if (!store.UpdateGroup(id, name, policy)) return AgentEndpoints.Error(409, "exists", "There's already a group with that name.");
             store.Audit(Actor, "group.policy_changed", name,
                 $"Windows {policy.WindowsAuto} after {policy.WindowsDelayDays}d{(policy.SkipDrivers ? ", no drivers" : "")}; apps {policy.AppsAuto} after {policy.AppDelayDays}d; window {policy.Window?.Describe() ?? "any time"}; " +
-                $"settings {policy.Settings?.Count ?? 0} + {policy.Registry?.Count ?? 0} registry; admin passwords {(policy.AdminPassword is { } a ? $"on ({a.Account}, {a.RotateDays}d)" : "off")}; remote at sign-in {(policy.RemoteAtSignIn ? "on" : "off")}");
+                $"settings {policy.Settings?.Count ?? 0} + {policy.Registry?.Count ?? 0} registry; printers {policy.Printers?.Count ?? 0}; Wi-Fi {string.Join(", ", (policy.Wifi ?? []).Select(w => w.Ssid))}; " +
+                $"certificates {string.Join(", ", (policy.Certificates ?? []).Select(c => $"{c.Subject} ({c.Store}, {c.Thumbprint[..8]})"))}; admin passwords {(policy.AdminPassword is { } a ? $"on ({a.Account}, {a.RotateDays}d)" : "off")}; remote at sign-in {(policy.RemoteAtSignIn ? "on" : "off")}");
             return Results.NoContent();
         });
 

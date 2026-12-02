@@ -126,6 +126,7 @@ public static class SecurityFacts
 public sealed partial class PolicyEngine(AgentStore store, ILogger log)
 {
     private readonly LocalGpo _gpo = new(log);
+    private readonly DeviceItems _items = new(store, log);
 
     /// <summary>A value under a Policies key: Windows treats it as policy (greyed out, "managed by your organization").</summary>
     public static bool IsPolicyPath(string path) =>
@@ -222,8 +223,22 @@ public sealed partial class PolicyEngine(AgentStore store, ILogger log)
         }
         store.Update(s => { s.PolicyBackups = backups; s.UserPolicyValues = userWanted.ToList(); });
 
+        // 3. Printers, Wi-Fi networks and certificates.
+        try
+        {
+            var (itemsApplied, itemsFailed) = _items.Apply(policy, errors);
+            applied += itemsApplied;
+            failed += itemsFailed;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            failed++;
+            errors.Add($"Printers, Wi-Fi and certificates: {ex.Message}");
+            log.LogError(ex, "Couldn't apply printers, Wi-Fi or certificates");
+        }
+
         if (failed > 0) log.LogWarning("Policy: {Failed} setting(s) couldn't be applied", failed);
-        return new PolicyReport(policy.Hash, applied, failed, errors.Count > 0 ? errors : null, DateTimeOffset.UtcNow);
+        return new PolicyReport(policy.Hash, applied, failed, errors.Count > 0 ? errors.Take(10).ToList() : null, DateTimeOffset.UtcNow, Extras: true);
     }
 
     private static string MachinePath(RegistryValue v) => v.Hive == "SYSTEM"

@@ -761,3 +761,15 @@ a.name { white-space: nowrap; }
 #sc-tabs { margin-bottom: 14px; }
 #sc-tabs { align-self: flex-start; }
 #sf-body { white-space: pre; overflow-x: auto; tab-size: 4; }
+.item-list { display: flex; flex-direction: column; gap: 6px; }
+.item-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.item-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; background: var(--accent-soft); color: var(--accent-ink); flex: none; }
+.item-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.item-text strong { font-weight: 600; overflow-wrap: anywhere; }
+.item-text .pill.tag { margin-left: 8px; }
+.item-empty { margin: 0; }
+.add-row { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: flex-end; padding: 12px; border: 1px dashed var(--line-strong, var(--line)); border-radius: 8px; }
+.add-row > label { flex: 1 1 180px; margin: 0; }
+.add-row > label.check { flex: 0 0 auto; padding-bottom: 9px; }
+.add-row > .btn { flex: none; }
+.warn-text { color: var(--warn); margin: 6px 0 0; }

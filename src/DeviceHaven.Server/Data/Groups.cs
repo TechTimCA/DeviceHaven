@@ -32,7 +32,10 @@ public sealed record UpdatePolicy(
     bool RemoteAtSignIn = false,
     AdminPasswordPolicy? AdminPassword = null,
     IReadOnlyList<string>? Settings = null,
-    IReadOnlyList<RegistryValue>? Registry = null)
+    IReadOnlyList<RegistryValue>? Registry = null,
+    IReadOnlyList<PrinterSetting>? Printers = null,
+    IReadOnlyList<WifiNetwork>? Wifi = null,
+    IReadOnlyList<CertificateSetting>? Certificates = null)
 {
     public static UpdatePolicy Default { get; } = new();
 
@@ -48,11 +51,29 @@ public sealed record UpdatePolicy(
         Settings = (Settings ?? []).Select(Imaging.PolicyCatalog.Normalize).OfType<string>()
             .DistinctBy(e => e.Split('=')[0], StringComparer.Ordinal).ToList(),
         Registry = (Registry ?? []).Where(ImageRules.IsValid).Take(100).ToList(),
+        Printers = (Printers ?? [])
+            .Select(p => p with { Name = p.Name?.Trim() ?? "", Address = p.Address?.Trim() ?? "", Driver = DeployRules.IsShared(p.Address?.Trim() ?? "") ? null : string.IsNullOrWhiteSpace(p.Driver) ? DeployRules.DefaultDriver : p.Driver.Trim() })
+            .Where(p => DeployRules.IsPrinterName(p.Name) && DeployRules.IsPrinterAddress(p.Address) && (p.Driver is null || DeployRules.IsDriverName(p.Driver)))
+            .DistinctBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Take(DeployRules.MaxPrinters).ToList(),
+        Wifi = (Wifi ?? [])
+            .Select(w => w with { Security = DeployRules.Security.All.Contains(w.Security) ? w.Security : DeployRules.Security.Wpa2 })
+            .Where(w => DeployRules.IsSsid(w.Ssid))
+            .DistinctBy(w => w.Ssid, StringComparer.Ordinal).Take(DeployRules.MaxWifi).ToList(),
+        Certificates = (Certificates ?? []).Select(DeviceHaven.Server.Security.Certificates.Read).OfType<CertificateSetting>()
+            .DistinctBy(c => (c.Store, c.Thumbprint)).Take(DeployRules.MaxCertificates).ToList(),
         Window = Window is { Days.Count: > 0 } w
             ? new MaintenanceWindow(w.Days.Where(d => d is >= 0 and <= 6).Distinct().Order().ToList(), Math.Clamp(w.StartHour, 0, 23), Math.Clamp(w.EndHour, 0, 23))
             : null,
     };
 }
+
+/// <summary>
+/// A Wi-Fi network as the server keeps it. The console sends <see cref="Password"/> only when it
+/// changes; the server keeps it encrypted in <see cref="Secret"/> and never sends either back,
+/// only <see cref="HasPassword"/>.
+/// </summary>
+public sealed record WifiNetwork(string Ssid, string Security = DeployRules.Security.Wpa2, bool Hidden = false, bool AutoConnect = true,
+    string? Password = null, string? Secret = null, bool HasPassword = false);
 
 /// <summary>
 /// A unique, random password on one local admin account per PC, kept (encrypted) on your server and

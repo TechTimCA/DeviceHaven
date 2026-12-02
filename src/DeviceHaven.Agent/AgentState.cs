@@ -98,6 +98,14 @@ public sealed class AgentStateData
     /// <summary>Machine settings a policy changed, and what they were before.</summary>
     public Dictionary<string, PolicyBackup> PolicyBackups { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Printers, Wi-Fi networks and certificates DeviceHaven added (key and a fingerprint of how it
+    /// was set up), so it only ever changes or removes its own.
+    /// </summary>
+    public Dictionary<string, string> ManagedPrinters { get; set; } = [];
+    public Dictionary<string, string> ManagedWifi { get; set; } = [];
+    public List<string> ManagedCertificates { get; set; } = [];
+
     /// <summary>Apps people can install from the tray, as last sent by the server.</summary>
     public List<CatalogApp> SelfService { get; set; } = [];
 
@@ -267,6 +275,26 @@ public sealed class AgentStore
         WriteAtomic(TokenPath, OperatingSystem.IsWindows() ? Protect(bytes) : bytes);
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(TokenPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+
+    private const string SealedPrefix = "dpapi:";
+
+    /// <summary>Wi-Fi passwords in the saved group settings are encrypted for this PC, like the device token.</summary>
+    public static PolicyPayload SealSecrets(PolicyPayload policy)
+    {
+        if (!OperatingSystem.IsWindows() || policy.Wifi is null) return policy;
+        var sealedWifi = new List<WifiSetting>();
+        foreach (var w in policy.Wifi)
+            sealedWifi.Add(w.Password is null || w.Password.StartsWith(SealedPrefix, StringComparison.Ordinal) ? w
+                : w with { Password = SealedPrefix + Convert.ToBase64String(Protect(Encoding.UTF8.GetBytes(w.Password))) });
+        return policy with { Wifi = sealedWifi };
+    }
+
+    public static string? OpenSecret(string? value)
+    {
+        if (value is null || !value.StartsWith(SealedPrefix, StringComparison.Ordinal) || !OperatingSystem.IsWindows()) return value;
+        try { return Encoding.UTF8.GetString(Unprotect(Convert.FromBase64String(value[SealedPrefix.Length..]))); }
+        catch (Exception ex) when (ex is FormatException or System.Security.Cryptography.CryptographicException) { return null; }
     }
 
     [SupportedOSPlatform("windows")]
