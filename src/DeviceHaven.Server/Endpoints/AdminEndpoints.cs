@@ -461,6 +461,12 @@ public static class AdminEndpoints
 
         admin.MapGet("/scripts", (Store store) => store.ListScripts());
 
+        // Ready-made scripts that ship with DeviceHaven.
+        admin.MapGet("/script-library", () => ScriptLibrary.Items.Select(x => new
+        {
+            x.Id, x.Category, x.Title, x.Description, x.Body, x.TimeoutSeconds, x.Changes, x.NeedsRestart,
+        }));
+
         admin.MapPost("/scripts", (ScriptSaveRequest request, Store store) => SaveScript(null, request, store));
         admin.MapPut("/scripts/{id:long}", (long id, ScriptSaveRequest request, Store store) =>
             store.ListScripts().Any(s => s.Id == id) ? SaveScript(id, request, store) : Results.NotFound());

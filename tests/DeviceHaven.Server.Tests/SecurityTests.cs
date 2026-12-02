@@ -159,7 +159,7 @@ public sealed class SecurityTests : IDisposable
 
         await worker.RunOnceAsync(CancellationToken.None);   // gets the command
         await worker.Runner.RunPendingAsync(CancellationToken.None);
-        await Task.Delay(200);
+        for (var i = 0; i < 100 && !security.Accounts.ContainsKey("HelpDesk"); i++) await Task.Delay(100);   // slow build machines
         var password = Assert.Contains("HelpDesk", (IDictionary<string, string>)security.Accounts);
         Assert.Equal(18, password.Length);
 

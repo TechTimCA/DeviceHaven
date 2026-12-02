@@ -1052,12 +1052,27 @@
           <div><h1>Scripts</h1><p>PowerShell, run as SYSTEM. Every run is logged with a fingerprint of the exact script.</p></div>
           <div class="page-actions admin-only"><button type="button" class="btn primary" id="sf-open"><svg class="i"><use href="#i-plus"/></svg>New script</button></div>
         </div>
-        <div class="card">
+        <div class="tabs" id="sc-tabs" role="tablist">
+          <button type="button" role="tab" data-tab="mine" aria-selected="true">My scripts <span class="count" id="sc-count-mine"></span></button>
+          <button type="button" role="tab" data-tab="library" aria-selected="false">Ready-made <span class="count" id="sc-count-lib"></span></button>
+        </div>
+        <div class="card" id="sl-card" hidden>
+          <div class="card-head toolbar">
+            <div class="tabs" id="sl-cats" role="tablist" aria-label="Category"></div>
+            <label class="search"><input id="sl-search" type="search" placeholder="Find a script" aria-label="Find a script"></label>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Script</th><th>Category</th><th>What it does</th><th></th></tr></thead>
+            <tbody id="script-library"></tbody>
+          </table></div>
+          <div id="no-library" class="empty-state" hidden><svg class="i"><use href="#i-search"/></svg><strong>No ready-made scripts match</strong><span>Try another word, or pick All.</span></div>
+        </div>
+        <div class="card" id="sm-card">
           <div class="table-wrap"><table>
             <thead><tr><th>Script</th><th>Description</th><th>Time limit</th><th>Changed</th><th></th></tr></thead>
             <tbody id="scripts"></tbody>
           </table></div>
-          <div id="no-scripts" class="empty-state" hidden><svg class="i"><use href="#i-square-terminal"/></svg><strong>No saved scripts yet</strong><span>Write one, save it to the library, and run it on any PC.</span></div>
+          <div id="no-scripts" class="empty-state" hidden><svg class="i"><use href="#i-square-terminal"/></svg><strong>No saved scripts yet</strong><span>Write one, or start from a ready-made script, and run it on any PC.</span></div>
         </div>
         <div class="card" id="script-results-card" hidden>
           <div class="card-head"><div><h2 id="sr-title">Results</h2><p class="muted small" id="sr-note"></p></div></div>
@@ -1072,11 +1087,11 @@
           </div>
           <label>Description <input id="sf-desc" maxlength="300"></label>
           <label>Script
-            <textarea id="sf-body" rows="14" spellcheck="false" required placeholder="Get-CimInstance Win32_OperatingSystem | Select-Object Caption, LastBootUpTime"></textarea></label>
+            <textarea id="sf-body" rows="16" spellcheck="false" wrap="off" required placeholder="Get-CimInstance Win32_OperatingSystem | Select-Object Caption, LastBootUpTime"></textarea></label>
           <fieldset class="toggles"><legend>Run on</legend><div id="sf-pcs"></div></fieldset>
           <div class="row-actions left sticky-actions">
             <button class="btn primary" type="submit"><svg class="i"><use href="#i-play"/></svg>Run now</button>
-            <button class="btn" type="button" id="sf-save">Save to library</button>
+            <button class="btn" type="button" id="sf-save">Save to my scripts</button>
             <button class="btn ghost" type="button" id="sf-new">Start a new script</button>
             <span id="sf-saved" class="ok" hidden>Saved</span>
           </div>

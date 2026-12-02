@@ -755,3 +755,9 @@ details.data-table > summary { padding: 14px 20px; font-size: 13.5px; }
 details.data-table .table-wrap { max-height: 420px; overflow: auto; border-top: 1px solid var(--line); }
 .sub-line.warn { color: var(--warn); }
 a.name { white-space: nowrap; }
+.wrap-cell { white-space: normal; min-width: 260px; max-width: 560px; line-height: 1.45; }
+.tag-line { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tag-line .pill.tag { margin-left: 0; }
+#sc-tabs { margin-bottom: 14px; }
+#sc-tabs { align-self: flex-start; }
+#sf-body { white-space: pre; overflow-x: auto; tab-size: 4; }

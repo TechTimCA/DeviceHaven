@@ -1954,8 +1954,84 @@
           } } : null,
         ], `Actions for ${s.name}`))), () => openScript(s))));
     $('no-scripts').hidden = state.scripts.length > 0;
-    $('sf-pick').replaceChildren(el('option', { value: '' }, 'A new script'), ...state.scripts.map((x) => el('option', { value: x.id }, x.name)));
-    $('sf-pick').value = editingScript ? String(editingScript.id) : '';
+    $('sc-count-mine').textContent = state.scripts.length;
+    if (!state.library) loadLibrary().then((all) => { $('sc-count-lib').textContent = all.length; }).catch(() => {});
+    const pickValue = $('sf-pick').value;
+    $('sf-pick').replaceChildren(el('option', { value: '' }, 'A new script'),
+      state.scripts.length ? el('optgroup', { label: 'My scripts' }, ...state.scripts.map((x) => el('option', { value: x.id }, x.name))) : null);
+    try {
+      const library = await loadLibrary();
+      $('sf-pick').append(el('optgroup', { label: 'Ready-made' }, ...library.map((x) => el('option', { value: `lib:${x.id}` }, x.title))));
+    } catch { /* the list still works without them */ }
+    $('sf-pick').value = editingScript ? String(editingScript.id) : pickValue.startsWith('lib:') ? pickValue : '';
+  }
+
+  // Ready-made scripts that ship with DeviceHaven
+  let libraryCategory = 'All';
+  async function loadLibrary() {
+    if (!state.library) state.library = await api('script-library');
+    return state.library;
+  }
+  function scriptTags(x) {
+    return [
+      x.changes ? el('span', { class: 'pill tag warn' }, 'Changes things') : el('span', { class: 'pill tag' }, 'Only looks'),
+      x.needsRestart ? el('span', { class: 'pill tag' }, 'Needs a restart') : null,
+    ];
+  }
+  async function renderLibrary() {
+    const all = await loadLibrary();
+    const admin = state.me?.role === 'admin';
+    const cats = ['All', ...new Set(all.map((x) => x.category))];
+    $('sl-cats').replaceChildren(...cats.map((c) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(c === libraryCategory),
+      onclick: () => { libraryCategory = c; renderLibrary(); } }, c, ' ', el('span', { class: 'count' }, c === 'All' ? all.length : all.filter((x) => x.category === c).length))));
+    const words = $('sl-search').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = all.filter((x) => (libraryCategory === 'All' || x.category === libraryCategory)
+      && words.every((w) => `${x.title} ${x.description} ${x.category}`.toLowerCase().includes(w)));
+    $('script-library').replaceChildren(...shown.map((x) => clickableRow(el('tr', {},
+      el('td', { class: 'name' }, x.title),
+      el('td', {}, x.category),
+      el('td', { class: 'wrap-cell' }, x.description, el('div', { class: 'tag-line' }, ...scriptTags(x))),
+      el('td', { class: 'actions-cell' },
+        admin ? el('button', { type: 'button', class: 'btn small', onclick: () => openLibraryScript(x) }, icon('play'), 'Run') : null,
+        moreMenu([
+          { label: admin ? 'Open' : 'View the script', icon: admin ? 'pencil' : 'eye', onclick: () => openLibraryScript(x) },
+          admin ? { label: 'Add to my scripts', icon: 'plus', onclick: () => addLibraryScript(x) } : null,
+        ], `Actions for ${x.title}`))), () => openLibraryScript(x))));
+    $('no-library').hidden = shown.length > 0;
+    $('sc-count-lib').textContent = all.length;
+  }
+  $('sl-search').addEventListener('input', () => renderLibrary());
+
+  function showScriptTab(tab) {
+    for (const b of $('sc-tabs').querySelectorAll('button')) b.setAttribute('aria-selected', String(b.dataset.tab === tab));
+    $('sl-card').hidden = tab !== 'library';
+    $('sm-card').hidden = tab === 'library';
+    if (tab === 'library') renderLibrary().catch(() => {});
+  }
+  for (const b of $('sc-tabs').querySelectorAll('button')) b.addEventListener('click', () => showScriptTab(b.dataset.tab));
+
+  async function addLibraryScript(x) {
+    const existing = (state.scripts ?? []).find((s) => s.name === x.title);
+    if (existing && !await ask(`You already have a script called "${x.title}".`, 'Add another copy anyway?', { ok: 'Add a copy' })) return;
+    await api('scripts', { method: 'POST', body: JSON.stringify({ name: x.title, description: x.description, body: x.body, timeoutSeconds: x.timeoutSeconds }) });
+    await loadScripts();
+    toast(`Added ${x.title} to your scripts. Change it there however you like.`, 'ok');
+  }
+
+  /** Opens a ready-made script in the editor as a new, unsaved script. */
+  async function openLibraryScript(x, ids = null) {
+    await openScript(null, ids);
+    fillFromLibrary(x);
+  }
+  function fillFromLibrary(x) {
+    editingScript = null;
+    $('sf-pick').value = `lib:${x.id}`;
+    $('sf-title').textContent = x.title;
+    $('sf-name').value = x.title;
+    $('sf-desc').value = x.description;
+    $('sf-body').value = x.body;
+    $('sf-timeout').value = x.timeoutSeconds;
+    drawerTitle(x.title);
   }
 
   /** Opens the script editor in a side panel, ready to run on the given PCs. */
@@ -1967,8 +2043,10 @@
   }
   $('sf-open').addEventListener('click', () => openScript(null));
   $('sf-pick').addEventListener('change', () => {
-    const picked = state.scripts.find((x) => String(x.id) === $('sf-pick').value);
-    if (picked) editScript(picked); else newScript();
+    const value = $('sf-pick').value;
+    const ready = value.startsWith('lib:') ? state.library?.find((x) => `lib:${x.id}` === value) : null;
+    const picked = state.scripts.find((x) => String(x.id) === value);
+    if (ready) fillFromLibrary(ready); else if (picked) editScript(picked); else newScript();
   });
 
   function editScript(s) {
@@ -2001,7 +2079,7 @@
     await loadScripts();
     const saved = state.scripts.find((s) => s.id === (editingScript?.id ?? r.id));
     if (saved) { editingScript = saved; $('sf-title').textContent = saved.name; $('sf-pick').value = String(saved.id); drawerTitle(saved.name); }
-    toast(`Saved ${saved?.name ?? 'the script'} to the library.`, 'ok');
+    toast(`Saved ${saved?.name ?? 'the script'} to your scripts.`, 'ok');
   });
 
   $('script-form').addEventListener('submit', async (e) => {
@@ -2359,9 +2437,12 @@
     // Apps from the catalog, and saved scripts
     const appSelect = el('select', { class: 'group-select', 'aria-label': 'App' }, el('option', { value: '' }, 'Choose an app…'));
     const scriptSelect = el('select', { class: 'group-select', 'aria-label': 'Script' }, el('option', { value: '' }, 'Choose a script…'));
-    Promise.all([api('catalog'), api('scripts')]).then(([cat, scripts]) => {
+    Promise.all([api('catalog'), api('scripts'), loadLibrary()]).then(([cat, scripts, library]) => {
       appSelect.append(...cat.apps.map((a) => el('option', { value: a.id }, a.name)));
-      scriptSelect.append(...scripts.map((s) => el('option', { value: s.id }, s.name)));
+      if (scripts.length) scriptSelect.append(el('optgroup', { label: 'My scripts' }, ...scripts.map((s) => el('option', { value: s.id }, s.name))));
+      const cats = [...new Set(library.map((x) => x.category))];
+      scriptSelect.append(...cats.map((c) => el('optgroup', { label: `Ready-made: ${c}` },
+        ...library.filter((x) => x.category === c).map((x) => el('option', { value: `lib:${x.id}` }, x.title)))));
     }).catch(() => {});
     const appJob = async (uninstall) => {
       if (!appSelect.value) { showNotice('Choose an app first (add apps on the Apps page).'); return; }
@@ -2369,11 +2450,14 @@
       showNotice(`${uninstall ? 'Removing' : 'Installing'} ${appSelect.selectedOptions[0].textContent} on ${d.hostname}.`);
     };
     const runScript = async () => {
-      if (!scriptSelect.value) { showNotice('Choose a saved script first (write them on the Scripts page).'); return; }
+      if (!scriptSelect.value) { showNotice('Choose a script first.'); return; }
       const name = scriptSelect.selectedOptions[0].textContent;
       if (!await ask(`Run "${name}" on ${d.hostname}?`, 'It runs as SYSTEM, with full control of the PC.', { ok: 'Run now' })) return;
       out.replaceChildren(el('p', { class: 'muted' }, `Running ${name} on ${d.hostname}…`));
-      const r = await api('scripts/run', { method: 'POST', body: JSON.stringify({ scriptId: Number(scriptSelect.value), deviceIds: [d.id] }) });
+      const lib = scriptSelect.value.startsWith('lib:') ? state.library.find((x) => `lib:${x.id}` === scriptSelect.value) : null;
+      const r = await api('scripts/run', { method: 'POST', body: JSON.stringify(lib
+        ? { name: lib.title, body: lib.body, timeoutSeconds: lib.timeoutSeconds, deviceIds: [d.id] }
+        : { scriptId: Number(scriptSelect.value), deviceIds: [d.id] }) });
       const c = await waitForCommand(r.jobs[0].commandId, null, 65 * 60 * 1000);
       out.replaceChildren(el('p', {}, el('span', { class: `pill ${c.status === 'done' ? 'approved' : 'failed'}` }, `${name}: ${c.result ?? c.status}`)),
         el('pre', { class: 'output' }, c.output || '(no output)'));
