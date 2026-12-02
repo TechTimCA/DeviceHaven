@@ -10,7 +10,7 @@
 #   --disk 8  --cores 1  --memory 1024  --swap 512  --timezone America/Edmonton
 #   --version 0.10.53 (default: newest)  --yes (no questions)
 #
-# Run it again and it finds the container (by its name) and upgrades the server to the newest version.
+# Run it again and it finds the container (by its name) and upgrades the server to the newest version, without asking.
 set -euo pipefail
 # pct exec passes this shell's language settings into the container, where only C.UTF-8 exists:
 # use it everywhere so Debian's tools don't warn about missing locales.
@@ -35,7 +35,7 @@ Run on the Proxmox host as root. Enter keeps each default; or give options:
   --bridge vmbr0  --vlan 6  --storage local-lvm  --template-storage local
   --disk 8  --cores 1  --memory 1024  --swap 512  --timezone America/Edmonton
   --version 0.10.53 (default: newest)  --yes (no questions)
-Run again to upgrade the server in the container it made.
+Run again to upgrade the server in the container it made (no questions).
 HELP
   exit 0
 }
@@ -124,16 +124,21 @@ container_ip() {
 # ---------- Upgrade if it's already there ----------
 EXISTING=$(pct list | awk -v n="$HOSTNAME_CT" 'NR > 1 && $NF == n { print $1; exit }')
 if [ -n "$EXISTING" ] && [ -z "$CT_ID" ]; then
-  say "Container $EXISTING ($HOSTNAME_CT) already exists"
-  [ "$(ask "Upgrade DeviceHaven Server in it to $VERSION? (y/n)" y)" = y ] || exit 0
+  # Running it again means "upgrade": no questions.
+  [ "$(pct status "$EXISTING" | awk '{print $2}')" = running ] || { pct start "$EXISTING"; sleep 5; }
+  INSTALLED=$(pct exec "$EXISTING" -- dpkg-query -W -f='${Version}' devicehaven-server 2>/dev/null || true)
+  if [ "$INSTALLED" = "$VERSION" ]; then
+    echo "${bold}DeviceHaven Server $VERSION is already installed in container $EXISTING ($HOSTNAME_CT).${plain} Nothing to do."
+    echo "Console: https://$(container_ip "$EXISTING"):8443"
+    exit 0
+  fi
+  say "Upgrading DeviceHaven Server in container $EXISTING ($HOSTNAME_CT) from ${INSTALLED:-unknown} to $VERSION"
   download_package
-  [ "$(pct status "$EXISTING" | awk '{print $2}')" = running ] || pct start "$EXISTING"
-  sleep 3
   pct exec "$EXISTING" -- bash -c 'command -v curl' >/dev/null 2>&1 || pct exec "$EXISTING" -- bash -c "apt-get update -q >/dev/null && apt-get install -y -q curl >/dev/null"
   install_in_container "$EXISTING"
   echo
   echo "${bold}DeviceHaven Server upgraded to $VERSION.${plain} Console: https://$(container_ip "$EXISTING"):8443"
-  echo "Your data, certificate and settings are kept, and PCs keep trusting the server."
+  echo "Your data, certificate and settings are kept, and PCs keep trusting the server. PCs update their agent from it on their own."
   exit 0
 fi
 
