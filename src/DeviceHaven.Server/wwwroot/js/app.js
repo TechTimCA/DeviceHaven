@@ -294,6 +294,7 @@
     if (!titles[view]) view = 'overview';
     closeDrawer();
     closeMenu();
+    if (view !== 'device') { closeLive(); pageDevice = null; }
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== `view-${view}`; });
     const navView = view === 'device' ? 'devices' : view;
     document.querySelectorAll('.nav a').forEach((a) => {
@@ -334,7 +335,7 @@
     const box = $('gsearch-results');
     if (!t) { box.hidden = true; return; }
     const devices = state.devices.filter((d) => !d.revoked &&
-      `${d.hostname} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${d.osName}`.toLowerCase().includes(t)).slice(0, 8);
+      `${d.hostname} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${d.osName} ${assetText(d.id)}`.toLowerCase().includes(t)).slice(0, 8);
     const pages = Object.entries(titles).filter(([k, v]) => k !== 'device' && v.toLowerCase().includes(t)).slice(0, 4);
     box.replaceChildren(
       ...(devices.length ? [el('div', { class: 'pop-label' }, 'Devices'), ...devices.map((d) => el('a', { class: 'pop-item', href: `#device/${d.id}`, role: 'option' },
@@ -388,8 +389,10 @@
     try {
       [state.devices, state.settings, state.server, state.updates] =
         await Promise.all([api('devices'), api('settings/agent'), api('server'), api('updates')]);
-      [state.groups, state.alerts, state.agentUpdates, state.security] =
-        await Promise.all([api('groups'), api('alerts'), api('agent-updates'), api('security').catch(() => null)]);
+      let assets;
+      [state.groups, state.alerts, state.agentUpdates, state.security, assets] =
+        await Promise.all([api('groups'), api('alerts'), api('agent-updates'), api('security').catch(() => null), api('assets').catch(() => [])]);
+      state.assets = new Map(assets.map((a) => [a.deviceId, a]));
     } catch (e) {
       if (e?.message !== 'signin_required') { $('conn').textContent = 'Can\'t reach the server'; $('conn').classList.add('down'); }
       return;
@@ -526,6 +529,8 @@
     renderDevices();
   });
   $('dv-group').addEventListener('change', renderDevices);
+  $('dv-tag').addEventListener('change', renderDevices);
+  const assetText = (id) => { const a = assetOf(id); return a ? [a.assetTag, a.assignedTo, a.location, a.supplier, ...(a.tags ?? [])].filter(Boolean).join(' ') : ''; };
   $('search').addEventListener('input', renderDevices);
 
   function deviceMenu(d, anchor) {
@@ -556,11 +561,19 @@
     g.replaceChildren(el('option', { value: '' }, 'All groups'), ...state.groups.map((x) => el('option', { value: x.id }, x.name)));
     g.value = state.groups.some((x) => String(x.id) === gv) ? gv : '';
 
+    const tagBox = $('dv-tag');
+    const tags = [...new Set([...(state.assets?.values() ?? [])].flatMap((a) => a.tags ?? []))].sort((a, b) => a.localeCompare(b));
+    const tv = tagBox.value;
+    tagBox.replaceChildren(el('option', { value: '' }, 'All tags'), ...tags.map((t) => el('option', { value: t }, t)));
+    tagBox.value = tags.includes(tv) ? tv : '';
+    tagBox.hidden = tags.length === 0;
+
     const term = $('search').value.trim().toLowerCase();
     const rows = active.filter((d) =>
       (deviceFilter === 'all' || (deviceFilter === 'online' && isOnline(d)) || (deviceFilter === 'offline' && !isOnline(d)) || (deviceFilter === 'attention' && attention(d))) &&
       (!g.value || String(d.groupId) === g.value) &&
-      (!term || `${d.hostname} ${d.osName} ${d.groupName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''}`.toLowerCase().includes(term)));
+      (!tagBox.value || (assetOf(d.id)?.tags ?? []).includes(tagBox.value)) &&
+      (!term || `${d.hostname} ${d.osName} ${d.groupName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${assetText(d.id)}`.toLowerCase().includes(term)));
     for (const id of [...selected]) if (!active.some((d) => d.id === id)) selected.delete(id);
     const admin = state.me?.role === 'admin';
 
@@ -574,7 +587,9 @@
       const tr = el('tr', { class: selected.has(d.id) ? 'selected' : '' },
         el('td', { class: 'check' }, admin ? box : null),
         el('td', {}, el('div', { class: 'dev-name' }, el('span', { class: 'os' }, icon('monitor')),
-          el('div', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname), el('span', { class: 'sub-line' }, d.osName)))),
+          el('div', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname),
+            ...(assetOf(d.id)?.tags ?? []).slice(0, 3).map((t) => el('span', { class: 'pill tag' }, t)),
+            el('span', { class: 'sub-line' }, [d.osName, assetOf(d.id)?.assignedTo].filter(Boolean).join(', '))))),
         el('td', {}, el('span', { class: `status ${on ? 'ok' : 'off'}` }, on ? 'Online' : 'Offline'),
           d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null,
           probs.length ? el('span', { class: 'pill warn', title: probs.map((p) => kindNames[p.kind] ?? p.title).join('\n') }, plural(probs.length, 'problem')) : null),
@@ -1039,12 +1054,12 @@
 
   // ---------- Reports ----------
 
-  const reportTabs = [['updates', 'Patch status'], ['health', 'Health'], ['hardware', 'Hardware'], ['software', 'Installed software']];
+  const reportTabs = [['updates', 'Patch status'], ['health', 'Health'], ['hardware', 'Hardware'], ['software', 'Installed software'], ['assets', 'Assets']];
   let currentReport = 'updates';
   let report = null;
   let sort = { col: 0, dir: 1 };
-  const badWords = /^(Update failed|Security updates missing|Off|Off or another product|Unhealthy)$|Warning|Unhealthy|read errors|Disk almost full|failing/;
-  const warnWords = /^(Updates waiting|Restart needed|Not scanned|Yes)$/;
+  const badWords = /^(Update failed|Security updates missing|Off|Off or another product|Unhealthy|Expired)$|Warning|Unhealthy|read errors|Disk almost full|failing/;
+  const warnWords = /^(Updates waiting|Restart needed|Not scanned|Yes|Ends within 90 days)$/;
 
   $('report-tabs').replaceChildren(...reportTabs.map(([name, title]) =>
     el('button', { type: 'button', role: 'tab', 'aria-selected': String(name === currentReport), 'data-report': name, onclick: () => loadReport(name) }, title)));
@@ -2368,6 +2383,393 @@
     ];
   }
 
+  // ---------- Live PowerShell and files ----------
+  // One session per PC page. Its panel is kept while you stay on the PC, so the output and folder survive a refresh.
+
+  let live = null;
+
+  function closeLive() {
+    if (!live) return;
+    const l = live;
+    live = null;
+    try { l.ws?.close(); } catch { /* already closed */ }
+  }
+
+  function livePanel(d) {
+    if (live?.id === d.id) return live.node;
+    closeLive();
+    live = createLive(d);
+    return live.node;
+  }
+
+  function createLive(d) {
+    const l = { id: d.id, hostname: d.hostname, ws: null, busy: false, cwd: '', nextId: 1, pending: new Map(), downloads: new Map(), history: [], at: 0, path: null, listing: null };
+    const status = el('span', { class: 'conn off' }, 'Not connected');
+    const connectBtn = el('button', { type: 'button', class: 'btn primary', onclick: () => connect() }, icon('square-terminal'), 'Connect');
+    const endBtn = el('button', { type: 'button', class: 'btn', hidden: '', onclick: () => { try { l.ws?.close(); } catch { /* closed */ } } }, 'Disconnect');
+
+    // PowerShell
+    const out = el('div', { class: 'term-out', tabindex: '0', 'aria-live': 'polite', 'aria-label': 'PowerShell output' });
+    const prompt = el('span', { class: 'term-prompt' }, 'PS>');
+    const input = el('textarea', { rows: '1', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'PowerShell command', disabled: '', placeholder: 'Connect to type commands' });
+    const stopBtn = el('button', { type: 'button', class: 'btn small', disabled: '', title: 'Stop the running command (Ctrl+C). Starts a fresh PowerShell.', onclick: () => stop() }, icon('x'), 'Stop');
+    const term = el('div', { class: 'term' }, out, el('form', { class: 'term-in', onsubmit: (e) => { e.preventDefault(); run(); } }, prompt, input));
+    const termPane = el('div', { class: 'live-pane' },
+      el('div', { class: 'live-tools' }, el('span', { class: 'muted small' }, 'Enter runs it. Shift+Enter adds a line. Up and down go through earlier commands.'), el('span', { class: 'grow' }), stopBtn,
+        el('button', { type: 'button', class: 'btn small', onclick: () => out.replaceChildren() }, 'Clear')),
+      term);
+
+    // Files
+    const pathBox = el('input', { type: 'text', spellcheck: 'false', 'aria-label': 'Folder', placeholder: 'C:\\Users' });
+    const fileRows = el('tbody');
+    const fileTable = el('div', { class: 'table-wrap bordered files' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Name'), el('th', {}, 'Size'), el('th', {}, 'Modified'), el('th', {}, ''))), fileRows));
+    const transfers = el('div', { class: 'transfers' });
+    const upload = el('input', { type: 'file', multiple: '', hidden: '' });
+    const filesNote = el('p', { class: 'muted small' });
+    const filesPane = el('div', { class: 'live-pane', hidden: '' },
+      el('div', { class: 'live-tools' },
+        el('button', { type: 'button', class: 'btn small icon', title: 'Drives', 'aria-label': 'Drives', onclick: () => list('') }, icon('hard-drive')),
+        el('button', { type: 'button', class: 'btn small icon', title: 'Up a folder', 'aria-label': 'Up a folder', onclick: () => list(l.listing?.parent ?? '') }, icon('arrow-left')),
+        el('form', { class: 'grow path-form', onsubmit: (e) => { e.preventDefault(); list(pathBox.value.trim()); } }, pathBox),
+        el('button', { type: 'button', class: 'btn small icon', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => list(l.path ?? '') }, icon('refresh-cw')),
+        el('button', { type: 'button', class: 'btn small', onclick: () => newFolder() }, icon('plus'), 'New folder'),
+        el('button', { type: 'button', class: 'btn small primary', onclick: () => { if (!l.path) { toast('Open a folder first.'); return; } upload.click(); } }, icon('upload'), 'Upload'),
+        upload),
+      transfers, fileTable, filesNote);
+    upload.addEventListener('change', () => { const files = [...upload.files]; upload.value = ''; sendFiles(files); });
+    filesPane.addEventListener('dragover', (e) => { if (l.path && e.dataTransfer?.types.includes('Files')) { e.preventDefault(); filesPane.classList.add('drop'); } });
+    filesPane.addEventListener('dragleave', () => filesPane.classList.remove('drop'));
+    filesPane.addEventListener('drop', (e) => { e.preventDefault(); filesPane.classList.remove('drop'); if (l.path) sendFiles([...e.dataTransfer.files]); });
+
+    const tabs = el('div', { class: 'tabs', role: 'tablist' },
+      el('button', { type: 'button', role: 'tab', 'aria-selected': 'true', 'data-pane': 'term', onclick: () => pick('term') }, icon('square-terminal', 'sm'), 'PowerShell'),
+      el('button', { type: 'button', role: 'tab', 'aria-selected': 'false', 'data-pane': 'files', onclick: () => pick('files') }, icon('hard-drive', 'sm'), 'Files'));
+    function pick(pane) {
+      tabs.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.pane === pane)));
+      termPane.hidden = pane !== 'term';
+      filesPane.hidden = pane !== 'files';
+      if (pane === 'files' && l.ws?.readyState === WebSocket.OPEN && l.path === null) list('');
+      if (pane === 'term' && !input.disabled) input.focus();
+    }
+
+    const blocked = d.scriptsAllowed === false;
+    const intro = el('div', { class: 'empty-state live-intro' }, icon('square-terminal'),
+      el('strong', {}, blocked ? 'Switched off on this PC' : `PowerShell and files on ${d.hostname}`),
+      el('span', {}, blocked ? 'It was installed with ALLOWSCRIPTS=0, so it refuses PowerShell and file access.'
+        : 'Runs as SYSTEM, like scripts. Nobody at the PC is asked, and every command and file is recorded in the audit log.'),
+      blocked ? null : connectBtn);
+    const body = el('div', { class: 'live-body', hidden: '' }, tabs, termPane, filesPane);
+    l.node = el('div', { class: 'card live' },
+      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'PowerShell and files'), el('p', { class: 'muted small' }, 'A live session through this server. The PC opens no ports.')),
+        el('div', { class: 'row-actions' }, status, endBtn)),
+      intro, body);
+    l.pick = pick;
+    l.connect = () => { if (!l.ws || l.ws.readyState > WebSocket.OPEN) { if (intro.isConnected) connect(); else reconnect(); } };
+
+    function setStatus(text, cls) { status.textContent = text; status.className = `conn ${cls}`; }
+    function line(text, cls = '') {
+      const near = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+      out.append(el('div', { class: `term-line ${cls}` }, text));
+      while (out.childElementCount > 3000) out.firstElementChild.remove();
+      if (near) out.scrollTop = out.scrollHeight;
+    }
+    function setBusy(busy) {
+      l.busy = busy;
+      stopBtn.disabled = !busy;
+      prompt.textContent = busy ? 'Running…' : `PS ${l.cwd}>`;
+      prompt.classList.toggle('busy', busy);
+    }
+    function send(m) { if (l.ws?.readyState === WebSocket.OPEN) l.ws.send(JSON.stringify(m)); }
+    function call(m) {
+      const id = l.nextId++;
+      return new Promise((resolve, reject) => { l.pending.set(id, { resolve, reject }); send({ ...m, id }); });
+    }
+
+    async function connect() {
+      connectBtn.disabled = true;
+      setStatus('Connecting…', 'wait');
+      let r;
+      try { r = await api(`devices/${d.id}/shell`, { method: 'POST' }); } catch { connectBtn.disabled = false; setStatus('Not connected', 'off'); return; }
+      const ws = new WebSocket(`wss://${location.host}/api/admin/remote/${r.sessionId}`);
+      ws.binaryType = 'arraybuffer';
+      l.ws = ws;
+      ws.onmessage = (e) => {
+        if (live !== l) return;
+        if (typeof e.data !== 'string') { gotChunk(e.data); return; }
+        const m = JSON.parse(e.data);
+        switch (m.t) {
+          case 'status': setStatus(m.s === 'Connected' ? 'Starting PowerShell…' : m.s, 'wait'); break;
+          case 'ready':
+            if (intro.isConnected) { intro.remove(); body.hidden = false; endBtn.hidden = false; line(`Connected to ${d.hostname} as SYSTEM.`, 'note'); }
+            setStatus('Connected', 'on');
+            l.cwd = m.cwd;
+            input.disabled = false;
+            input.placeholder = '';
+            setBusy(false);
+            if (!termPane.hidden) input.focus();
+            if (!filesPane.hidden && l.path === null) list('');
+            break;
+          case 'out': for (const t of m.s.split('\n')) line(t, m.err ? 'err' : ''); break;
+          case 'note': line(m.s, 'note'); break;
+          case 'ls': l.pending.get(m.id)?.resolve(m); l.pending.delete(m.id); break;
+          case 'done': l.pending.get(m.id)?.resolve(m); l.pending.delete(m.id); break;
+          case 'err':
+            if (l.downloads.has(m.id)) { finishDownload(m.id, m.s); break; }
+            if (l.pending.has(m.id)) { l.pending.get(m.id).reject(new Error(m.s)); l.pending.delete(m.id); } else toast(m.s, 'error');
+            break;
+          case 'file': startDownload(m); break;
+          case 'fileend': finishDownload(m.id); break;
+          default: break;
+        }
+      };
+      ws.onclose = (e) => {
+        if (live !== l) return;
+        for (const p of l.pending.values()) p.reject(new Error('The session ended.'));
+        l.pending.clear();
+        for (const id of [...l.downloads.keys()]) finishDownload(id, 'The session ended.');
+        input.disabled = true;
+        setBusy(false);
+        prompt.textContent = 'PS>';
+        endBtn.hidden = true;
+        setStatus('Not connected', 'off');
+        if (intro.isConnected) { connectBtn.disabled = false; toast(e.reason || 'The PC didn\'t connect.', 'error'); return; }
+        line(e.reason && e.reason !== 'Session ended' ? `Ended: ${e.reason}` : 'Session ended.', 'note');
+        body.querySelector('.live-again')?.remove();
+        termPane.prepend(el('div', { class: 'callout live-again' }, icon('info', 'sm'), el('span', { class: 'grow' }, 'The session has ended.'),
+          el('button', { type: 'button', class: 'btn small', onclick: (ev) => { ev.currentTarget.closest('.live-again').remove(); reconnect(); } }, 'Connect again')));
+      };
+    }
+    async function reconnect() { l.path = null; await connect(); }
+
+    // ----- PowerShell -----
+    function run() {
+      const text = input.value.replace(/\s+$/, '');
+      if (!text || input.disabled) return;
+      if (l.busy) { toast('Wait for the running command to finish, or choose Stop.'); return; }
+      line(`PS ${l.cwd}> ${text}`, 'echo');
+      if (l.history[l.history.length - 1] !== text) l.history.push(text);
+      l.at = l.history.length;
+      input.value = '';
+      fit();
+      setBusy(true);
+      send({ t: 'cmd', s: text });
+    }
+    function stop() { if (l.busy) { send({ t: 'stop' }); line('^C', 'echo'); } }
+    function fit() { input.rows = Math.min(8, Math.max(1, input.value.split('\n').length)); }
+    input.addEventListener('input', fit);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); run(); return; }
+      if (e.key === 'c' && e.ctrlKey && l.busy && input.selectionStart === input.selectionEnd) { e.preventDefault(); stop(); return; }
+      const first = !input.value.slice(0, input.selectionStart).includes('\n');
+      const last = !input.value.slice(input.selectionEnd).includes('\n');
+      if (e.key === 'ArrowUp' && first && l.at > 0) { e.preventDefault(); input.value = l.history[--l.at]; fit(); }
+      if (e.key === 'ArrowDown' && last && l.at < l.history.length) { e.preventDefault(); l.at++; input.value = l.history[l.at] ?? ''; fit(); }
+    });
+    out.addEventListener('click', () => { if (!window.getSelection()?.toString()) input.focus(); });
+
+    // ----- Files -----
+    const sizeText = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : bytes(n));
+    const join = (folder, name) => `${folder.replace(/[\\/]+$/, '')}\\${name}`;
+
+    async function list(path) {
+      let r;
+      try { r = await call({ t: 'ls', path }); } catch (err) { toast(err.message, 'error'); return; }
+      l.path = r.path;
+      l.listing = r;
+      pathBox.value = r.path;
+      pathBox.placeholder = r.path ? '' : 'Drives';
+      filesNote.textContent = r.truncated ? `Showing the first ${r.entries.length.toLocaleString()} items.` : '';
+      const drives = !r.path;
+      fileTable.querySelector('thead tr').replaceChildren(...(drives ? ['Drive', 'Size', 'Free', ''] : ['Name', 'Size', 'Modified', '']).map((h) => el('th', {}, h)));
+      fileRows.replaceChildren(...r.entries.map((f) => {
+        const full = drives ? f.n : join(r.path, f.n);
+        const row = el('tr', { class: f.h ? 'hidden-file' : '' },
+          el('td', {}, el('span', { class: 'file-name' }, icon(drives ? 'hard-drive' : f.d ? 'folder' : 'file', 'sm'), drives && f.label ? `${f.n} (${f.label})` : f.n)),
+          el('td', {}, f.d && !drives ? '' : sizeText(f.s)),
+          el('td', {}, drives ? sizeText(f.free) : f.m ? new Date(f.m).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : ''),
+          el('td', { class: 'actions-cell' }, drives ? null : moreMenu([
+            f.d ? { label: 'Open', icon: 'chevron-right', onclick: () => list(full) } : { label: 'Download', icon: 'download', onclick: () => download(full, f.s) },
+            { label: 'Rename', icon: 'pencil', onclick: () => rename(full, f.n) },
+            '-',
+            { label: 'Delete', icon: 'trash-2', danger: true, onclick: () => remove(full, f) },
+          ], `Actions for ${f.n}`)));
+        return clickableRow(row, () => (f.d ? list(full) : download(full, f.s)));
+      }));
+      if (!r.entries.length) fileRows.replaceChildren(el('tr', {}, el('td', { colspan: 4, class: 'muted' }, drives ? 'No drives reported.' : 'This folder is empty.')));
+    }
+
+    async function newFolder() {
+      if (!l.path) { toast('Open a drive or folder first.'); return; }
+      const name = await askText('New folder', 'Name of the new folder', 'New folder');
+      if (!name) return;
+      try { await call({ t: 'mkdir', path: join(l.path, name) }); toast(`Made ${name}.`, 'ok'); list(l.path); } catch (err) { toast(err.message, 'error'); }
+    }
+    async function rename(full, name) {
+      const to = await askText(`Rename ${name}`, 'New name', name);
+      if (!to || to === name) return;
+      try { await call({ t: 'ren', path: full, name: to }); list(l.path); } catch (err) { toast(err.message, 'error'); }
+    }
+    async function remove(full, f) {
+      if (!await ask(`Delete ${f.n}?`, f.d ? 'The folder and everything in it is deleted from the PC. It doesn\'t go to the Recycle Bin.' : 'It\'s deleted from the PC. It doesn\'t go to the Recycle Bin.', { ok: 'Delete', danger: true })) return;
+      try { await call({ t: 'del', path: full }); toast(`Deleted ${f.n}.`, 'ok'); list(l.path); } catch (err) { toast(err.message, 'error'); }
+    }
+
+    function transferRow(name, verb) {
+      const bar = el('progress', { max: '1', value: '0' });
+      const text = el('span', { class: 'small muted' }, `${verb}…`);
+      const row = el('div', { class: 'transfer' }, icon(verb === 'Uploading' ? 'upload' : 'download', 'sm'), el('span', { class: 'grow' }, el('strong', {}, name), ' ', text), bar);
+      transfers.append(row);
+      return { row, bar, text };
+    }
+
+    function download(path, size) {
+      const id = l.nextId++;
+      const name = path.split('\\').pop();
+      l.downloads.set(id, { name, size: size ?? 0, parts: [], got: 0, ui: transferRow(name, 'Downloading') });
+      send({ t: 'get', id, path });
+    }
+    function startDownload(m) { const dl = l.downloads.get(m.id); if (dl) { dl.size = m.size; dl.name = m.name; } }
+    function gotChunk(buf) {
+      const view = new DataView(buf);
+      if (view.getUint8(0) !== 2) return;
+      const dl = l.downloads.get(view.getUint32(1, true));
+      if (!dl) return;
+      dl.parts.push(new Uint8Array(buf, 5));
+      dl.got += buf.byteLength - 5;
+      dl.ui.bar.value = dl.size ? dl.got / dl.size : 0;
+      dl.ui.text.textContent = `${sizeText(dl.got)} of ${sizeText(dl.size)}`;
+    }
+    function finishDownload(id, error) {
+      const dl = l.downloads.get(id);
+      if (!dl) return;
+      l.downloads.delete(id);
+      dl.ui.row.remove();
+      if (error) { toast(`${dl.name} couldn't be downloaded: ${error}`, 'error'); return; }
+      const url = URL.createObjectURL(new Blob(dl.parts));
+      el('a', { href: url, download: dl.name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }
+
+    async function sendFiles(files) {
+      for (const file of files) {
+        if (file.size > 2 * 1073741824) { toast(`${file.name} is bigger than 2 GB.`, 'error'); continue; }
+        const exists = l.listing?.entries.some((e) => e.n.toLowerCase() === file.name.toLowerCase());
+        if (exists && !await ask(`Replace ${file.name}?`, `There's already a ${file.name} in ${l.path}.`, { ok: 'Replace', danger: true })) continue;
+        const folder = l.path;
+        const id = l.nextId++;
+        const ui = transferRow(file.name, 'Uploading');
+        const finished = new Promise((resolve, reject) => l.pending.set(id, { resolve, reject }));
+        send({ t: 'put', id, path: folder, name: file.name, size: file.size, overwrite: !!exists });
+        const piece = 5400;
+        try {
+          for (let at = 0; at < file.size; at += piece) {
+            if (!l.ws || l.ws.readyState !== WebSocket.OPEN || !l.pending.has(id)) break;
+            while (l.ws.bufferedAmount > 1048576) await new Promise((r) => setTimeout(r, 40));
+            const part = new Uint8Array(await file.slice(at, at + piece).arrayBuffer());
+            let bin = '';
+            for (let i = 0; i < part.length; i++) bin += String.fromCharCode(part[i]);
+            l.ws.send(JSON.stringify({ t: 'chunk', id, d: btoa(bin) }));
+            if ((at / piece) % 20 === 0) { ui.bar.value = at / file.size; ui.text.textContent = `${sizeText(at)} of ${sizeText(file.size)}`; }
+          }
+          send({ t: 'putend', id });
+          await finished;
+          toast(`Uploaded ${file.name}.`, 'ok');
+        } catch (err) {
+          toast(`${file.name} wasn't uploaded: ${err.message}`, 'error');
+        } finally {
+          l.pending.delete(id);
+          ui.row.remove();
+        }
+        if (l.path === folder) list(folder);
+      }
+    }
+
+    return l;
+  }
+
+  /** Asks for a short piece of text (a folder name, a new name) in the confirm box. */
+  function askText(title, label, value = '') {
+    const box = el('input', { type: 'text', value, spellcheck: 'false', 'aria-label': label });
+    const done = ask(title, '', { ok: 'Save' });
+    $('cf-text').replaceWith(el('div', { id: 'cf-text' }, el('label', {}, label, box)));
+    setTimeout(() => { box.focus(); box.select(); }, 30);
+    box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('cf-ok').click(); } });
+    return done.then((ok) => {
+      $('cf-text').replaceWith(el('p', { id: 'cf-text' }));
+      return ok ? box.value.trim() : null;
+    });
+  }
+
+  // ---------- Asset details ----------
+
+  const assetOf = (id) => state.assets?.get(id) ?? null;
+  const dateText = (iso) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString([], { dateStyle: 'medium' }) : null);
+  function warrantyState(a) {
+    if (!a?.warrantyEnds) return null;
+    const days = Math.ceil((new Date(`${a.warrantyEnds}T23:59:59`) - Date.now()) / 86400000);
+    if (days < 0) return { cls: 'failed', text: 'Warranty expired' };
+    if (days <= 90) return { cls: 'warn', text: `Warranty ends in ${plural(days, 'day')}` };
+    return { cls: 'ok', text: 'Under warranty' };
+  }
+
+  let editingAsset = null;
+  function editAsset(d) {
+    const a = assetOf(d.id) ?? {};
+    editingAsset = d;
+    $('as-tag').value = a.assetTag ?? '';
+    $('as-user').value = a.assignedTo ?? '';
+    $('as-location').value = a.location ?? '';
+    $('as-supplier').value = a.supplier ?? '';
+    $('as-bought').value = a.purchaseDate ?? '';
+    $('as-price').value = a.purchasePrice ?? '';
+    $('as-warranty').value = a.warrantyEnds ?? '';
+    $('as-tags').value = (a.tags ?? []).join(', ');
+    $('as-notes').value = a.notes ?? '';
+    openDrawer($('asset-form'), `Asset details: ${d.hostname}`, { onClose: () => { editingAsset = null; } });
+  }
+
+  $('asset-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!editingAsset) return;
+    const v = (id) => $(id).value.trim() || null;
+    const body = {
+      assetTag: v('as-tag'), assignedTo: v('as-user'), location: v('as-location'), supplier: v('as-supplier'),
+      purchaseDate: v('as-bought'), warrantyEnds: v('as-warranty'),
+      purchasePrice: $('as-price').value === '' ? null : Number($('as-price').value),
+      tags: $('as-tags').value.split(',').map((t) => t.trim()).filter(Boolean), notes: v('as-notes'),
+    };
+    const saved = await api(`devices/${editingAsset.id}/asset`, { method: 'PUT', body: JSON.stringify(body) });
+    state.assets ??= new Map();
+    state.assets.set(editingAsset.id, saved);
+    const id = editingAsset.id;
+    toast('Asset details saved.', 'ok');
+    closeDrawer();
+    renderDevices();
+    if (pageDevice === id && !$('view-device').hidden) renderDevicePage(id);
+  });
+
+  function assetCard(d) {
+    const a = assetOf(d.id);
+    const admin = state.me?.role === 'admin';
+    const edit = admin ? el('button', { type: 'button', class: 'btn small', onclick: () => editAsset(d) }, icon('pencil'), a ? 'Edit' : 'Add details') : null;
+    if (!a) {
+      return el('div', { class: 'card' }, el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'Asset'), el('p', { class: 'muted small' }, 'Who has it, where it is, and its warranty.')), edit),
+        el('p', { class: 'empty' }, 'No details yet.'));
+    }
+    const w = warrantyState(a);
+    const row = (label, value) => (value == null || value === '' ? null : [el('span', {}, label), el('span', {}, value)]);
+    const rows = [
+      row('Asset tag', a.assetTag), row('Assigned to', a.assignedTo), row('Location', a.location),
+      row('Purchased', dateText(a.purchaseDate)), row('Price', a.purchasePrice != null ? Number(a.purchasePrice).toLocaleString([], { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : null),
+      row('Supplier', a.supplier),
+      row('Warranty ends', a.warrantyEnds ? el('span', {}, dateText(a.warrantyEnds), ' ', el('span', { class: `pill ${w.cls}` }, w.text)) : null),
+      row('Tags', a.tags?.length ? el('span', { class: 'chips static' }, ...a.tags.map((t) => el('span', { class: 'pill' }, t))) : null),
+    ].filter(Boolean).flat();
+    return el('div', { class: 'card' },
+      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'Asset'), el('p', { class: 'muted small' }, `Updated ${ago(a.updatedAt).toLowerCase()} by ${a.updatedBy}`)), edit),
+      el('div', { class: 'card-foot d-section' }, el('div', { class: 'kv-list' }, ...rows), a.notes ? el('p', { class: 'asset-notes' }, a.notes) : null));
+  }
+
   // ---------- One device's page ----------
 
   let pageDevice = null;
@@ -2408,6 +2810,7 @@
     if (!id) { location.hash = 'devices'; return; }
     const page = $('dv-page');
     if (pageDevice !== id) {
+      closeLive();
       deviceTab = 'overview';
       page.replaceChildren(el('div', { class: 'card' }, el('p', { class: 'empty' }, 'Loading…')));
     }
@@ -2441,11 +2844,13 @@
           el('span', { class: `status ${on ? 'ok' : 'off'}` }, on ? 'Online' : 'Offline'),
           d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null,
           outdated(d) ? el('span', { class: 'pill' }, 'Agent update available') : null,
+          ...(warrantyState(assetOf(d.id))?.cls === 'ok' || !warrantyState(assetOf(d.id)) ? [] : [el('span', { class: `pill ${warrantyState(assetOf(d.id)).cls}` }, warrantyState(assetOf(d.id)).text)]),
           ...probs.map((p) => el('span', { class: 'pill warn', title: p.message }, kindNames[p.kind] ?? p.title))),
         el('div', { class: 'dev-meta' },
           el('span', {}, icon('monitor'), inv ? `${inv.osName}${inv.osBuild ? ` (${inv.osBuild})` : ''}` : d.osName),
           inv?.manufacturer || inv?.model ? el('span', {}, icon('cpu'), [inv.manufacturer, inv.model].filter(Boolean).join(' ')) : null,
-          inv?.loggedOnUser ? el('span', {}, icon('user'), inv.loggedOnUser) : null,
+          assetOf(d.id)?.assignedTo ? el('span', { title: 'Assigned to' }, icon('user'), assetOf(d.id).assignedTo) : inv?.loggedOnUser ? el('span', { title: 'Signed in' }, icon('user'), inv.loggedOnUser) : null,
+          assetOf(d.id)?.location ? el('span', { title: 'Location' }, icon('layout-dashboard'), assetOf(d.id).location) : null,
           el('span', {}, icon('wifi'), d.primaryIp ?? inv?.primaryIpv4 ?? d.lastIp ?? 'No address yet'),
           el('span', {}, icon('layers'), el('a', { href: '#groups' }, d.groupName ?? 'Everyone')),
           el('span', {}, icon('clock'), on ? 'Checked in just now' : `Last seen ${ago(d.lastSeen).toLowerCase()}`))),
@@ -2455,7 +2860,9 @@
           admin ? { label: 'Send message', icon: 'message-square', onclick: () => openMessage([d.id]) } : null,
           admin ? { label: 'Request restart', icon: 'rotate-ccw', onclick: () => openRestart([d.id]) } : null,
           admin ? { label: 'Install an app', icon: 'download', onclick: () => openAppJob([d.id]) } : null,
-          admin ? { label: 'Run a script', icon: 'square-terminal', onclick: () => openScript(null, [d.id]) } : null,
+          admin ? { label: 'Open PowerShell', icon: 'square-terminal', onclick: () => openLive(d, 'term') } : null,
+          admin ? { label: 'Browse files', icon: 'hard-drive', onclick: () => openLive(d, 'files') } : null,
+          admin ? { label: 'Run a saved script', icon: 'play', onclick: () => openScript(null, [d.id]) } : null,
           admin && !on ? { label: 'Wake up', icon: 'power', onclick: () => wakeDevices([d.id]) } : null,
           admin && outdated(d) ? { label: `Update agent to ${state.agentUpdates.available.version}`, icon: 'download', onclick: async () => {
             await api(`devices/${id}/update-agent`, { method: 'POST' });
@@ -2481,7 +2888,7 @@
       updates: updatesPane(d, upd),
       software: softwarePane(inv),
       hardware: hardwarePane(inv),
-      tools: admin ? el('div', { class: 'card pad' }, ...remoteTools(d)) : null,
+      tools: admin ? el('div', {}, livePanel(d), el('div', { class: 'card pad' }, ...remoteTools(d))) : null,
       activity: activityPane(jobs),
     };
     const bar = el('div', { class: 'tabbar', role: 'tablist' }, ...tabs.map(([k, label]) => el('button', {
@@ -2494,6 +2901,14 @@
     }, label)));
     for (const [name, pane] of Object.entries(panes)) if (pane) { pane.classList.add('pane'); pane.hidden = name !== deviceTab; }
     page.replaceChildren(el('div', { class: 'view' }, head, bar, ...Object.values(panes).filter(Boolean)));
+  }
+
+  /** Shows a PC's Remote tools tab with PowerShell or Files, connecting if needed. */
+  function openLive(d, pane) {
+    $('dv-page').querySelector('.tabbar button[data-tab="tools"]')?.click();
+    if (live?.id !== d.id) return;
+    live.pick(pane);
+    live.connect();
   }
 
   function overviewPane(d, inv, detail, probs) {
@@ -2547,6 +2962,7 @@
           el('span', { class: 'meta' }, `Since ${ago(p.since).toLowerCase()}`))))) : null,
         cardWith('Details', null, facts)),
       el('div', { class: 'pane' },
+        assetCard(d),
         cardWith('Group', 'Updates, policies and remote rules come from the PC\'s group.', el('div', { class: 'card-foot' }, groupSelect, groupNote)),
         cardWith('Storage', null, storage)));
   }
@@ -2833,6 +3249,12 @@
     'updates.approved': ['Approved updates', 'circle-check'], 'updates.auto_approved': ['Group rules approved updates', 'circle-check'],
     'user.created': ['Added a person', 'user-plus'], 'user.deleted': ['Removed a person', 'trash-2'], 'user.mfa_reset': ['Reset someone\'s two-step sign-in', 'shield'],
     'user.password_reset': ['Reset someone\'s password', 'key-round'], 'user.reset_from_server': ['Reset an account on the server', 'key-round'], 'user.role_changed': ['Changed someone\'s role', 'users'],
+    'shell.requested': ['Asked to open PowerShell on a PC', 'square-terminal'], 'shell.started': ['Opened PowerShell on a PC', 'square-terminal'],
+    'shell.ended': ['Closed a PowerShell session', 'square-terminal'], 'shell.no_answer': ['A PowerShell session got no answer', 'circle-alert'],
+    'shell.command': ['Ran a PowerShell command', 'square-terminal'], 'shell.file_downloaded': ['Downloaded a file from a PC', 'download'],
+    'shell.file_uploaded': ['Sent a file to a PC', 'upload'], 'shell.deleted': ['Deleted a file or folder on a PC', 'trash-2'],
+    'shell.renamed': ['Renamed a file or folder on a PC', 'pencil'], 'shell.folder_created': ['Made a folder on a PC', 'folder'],
+    'asset.changed': ['Changed a PC\'s asset details', 'pencil'],
     'command.notify': ['Sent a message', 'message-square'], 'command.restart.request': ['Requested a restart', 'rotate-ccw'],
     'command.updates.scan': ['Asked for an update scan', 'scan-search'], 'command.inventory.scan': ['Asked for an inventory scan', 'scan-search'],
   };

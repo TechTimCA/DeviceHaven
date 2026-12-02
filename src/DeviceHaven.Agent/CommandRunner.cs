@@ -333,6 +333,14 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 return await images.RunAsync(command, Parse(command, ProtocolJson.Default.ImageBuildPayload), ct).ConfigureAwait(false);
             }
 
+            case CommandKinds.ShellStart:
+            {
+                if (Refused() is { } refused) return refused with { Id = command.Id };
+                if (!OperatingSystem.IsWindows()) return new CommandResult(command.Id, false, "PowerShell sessions need Windows.", now);
+                var payload = Parse(command, ProtocolJson.Default.ShellPayload);
+                return await ShellHost.ForAgent(store, log).RunAsync(command, payload, ct).ConfigureAwait(false);
+            }
+
             case CommandKinds.RemoteStart:
             {
                 var payload = Parse(command, ProtocolJson.Default.RemotePayload);

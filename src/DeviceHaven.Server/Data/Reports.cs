@@ -16,6 +16,7 @@ public sealed partial class Store
         ("health", "Health"),
         ("hardware", "Hardware"),
         ("software", "Installed software"),
+        ("assets", "Assets"),
     ];
 
     private sealed record ReportDevice(
@@ -48,6 +49,7 @@ public sealed partial class Store
         "health" => HealthReport(),
         "hardware" => HardwareReport(),
         "software" => SoftwareReport(),
+        "assets" => AssetsReport(),
         _ => null,
     };
 

@@ -106,6 +106,7 @@ public static class CommandKinds
     public const string ControlService = "system.service";
     public const string ReadEventLog = "system.events";
     public const string RemoteStart = "remote.start";
+    public const string ShellStart = "shell.start";
     public const string InstallPackage = "package.install";
     public const string UninstallPackage = "package.uninstall";
     public const string SendWake = "wake.send";
@@ -116,13 +117,13 @@ public static class CommandKinds
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword,
+        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
     public static readonly IReadOnlySet<string> Tools = new HashSet<string>(StringComparer.Ordinal)
     {
-        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart, SendWake, RotateAdminPassword,
+        ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart, SendWake, RotateAdminPassword, ShellStart,
     };
 }
 
@@ -395,6 +396,7 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(BootPlan))]
 [JsonSerializable(typeof(BootProgress))]
 [JsonSerializable(typeof(RemotePayload))]
+[JsonSerializable(typeof(ShellPayload))]
 [JsonSerializable(typeof(ScriptPayload))]
 [JsonSerializable(typeof(ProcessPayload))]
 [JsonSerializable(typeof(ServicePayload))]

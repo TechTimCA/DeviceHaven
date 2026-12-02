@@ -72,6 +72,32 @@ public static class RemoteProtocol
     }
 }
 
+/// <summary>
+/// Live PowerShell and files. The agent's own service runs these (as SYSTEM, like scripts), so there's no
+/// tray app and no picture: small JSON text messages both ways, and file contents from the PC as binary
+/// <see cref="ShellProtocol.FileChunk"/> messages. Console → PC:
+///   cmd {s}               run text in the PowerShell (variables and the folder carry over)
+///   stop                  stop what's running (starts a fresh PowerShell)
+///   ls {id, path}         list a folder; an empty path lists the drives
+///   get {id, path}        send a file to the console; cancel {id} stops it
+///   put {id, path, name, size, overwrite} then chunk {id, d: base64}… then putend {id}
+///   mkdir {id, path}, del {id, path}, ren {id, path, name}
+/// PC → console: out {s, err}, ready {cwd}, ls {id, path, entries[n, d, s, m], error}, file {id, name, size},
+///   fileend {id}, done {id}, err {id, s}.
+/// </summary>
+public static class ShellProtocol
+{
+    /// <summary>Binary message from the PC: [2][id:u32 LE] + part of a file.</summary>
+    public const byte FileChunk = 2;
+    public const int FileChunkHeader = 5;
+    public const int ChunkBytes = 256 * 1024;
+    public const long MaxFileBytes = 2L * 1024 * 1024 * 1024;
+    public const int MaxEntries = 5000;
+}
+
+/// <summary>Sent to the agent as a command: open a live PowerShell and files session.</summary>
+public sealed record ShellPayload(Guid SessionId, string Token, string Admin);
+
 /// <summary>Sent to the agent as a command: start a remote session.</summary>
 public sealed record RemotePayload(Guid SessionId, string Token, string Admin, bool ViewOnly, bool Unattended, bool AtSignIn = false);
 

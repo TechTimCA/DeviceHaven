@@ -420,6 +420,7 @@ public static class AdminEndpoints
 
         ImagingEndpoints.MapImagingAdmin(admin);
         SecurityEndpoints.MapSecurityAdmin(admin);
+        DeviceToolsEndpoints.MapDeviceToolsAdmin(admin);
         BackupEndpoints.MapBackupAdmin(admin);
         ImagingEndpoints.MapNetworkBootAdmin(admin);
 

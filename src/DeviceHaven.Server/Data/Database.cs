@@ -384,6 +384,20 @@ public sealed class Database
             security.ExecuteNonQuery();
         }
 
+        // Version 0.11: asset details typed in for each PC (who has it, where, warranty).
+        using (var assets = connection.CreateCommand())
+        {
+            assets.CommandText = """
+                CREATE TABLE IF NOT EXISTS device_assets (
+                    device_id  TEXT PRIMARY KEY,
+                    data       TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    updated_by TEXT NOT NULL
+                );
+                """;
+            assets.ExecuteNonQuery();
+        }
+
         // Version 0.7: your own MSI/EXE packages.
         using var packages = connection.CreateCommand();
         packages.CommandText = """

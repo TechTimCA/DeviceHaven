@@ -678,3 +678,50 @@ pre.output.tall { max-height: none; min-height: 200px; }
 #view-device > #dv-page > .view { gap: 18px; }
 .tabbar + .pane, .tabbar ~ .pane { margin-top: -2px; }
 .pane > div:not(.card):not(.dash-grid) { display: flex; flex-direction: column; gap: 18px; }
+
+/* ---------- PowerShell and files ---------- */
+.live .card-head .conn { font-size: 12.5px; }
+.conn.off::before { background: var(--line-strong); box-shadow: none; }
+.conn.wait::before { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+.live-intro { padding: 36px 20px 40px; }
+.live-intro svg.i { width: 30px; height: 30px; color: var(--accent-ink); }
+.live-intro span { max-width: 520px; }
+.live-body { padding: 14px 20px 20px; display: flex; flex-direction: column; gap: 12px; }
+.live-body > .tabs { align-self: flex-start; }
+.live-body .tabs svg.i { width: 15px; height: 15px; }
+.live-pane { display: flex; flex-direction: column; gap: 10px; }
+.live-pane.drop { outline: 2px dashed var(--accent); outline-offset: 6px; border-radius: 8px; }
+.live-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.live-tools .path-form { display: flex; min-width: 220px; }
+.live-tools .path-form input { height: 30px; font: 13px/1 "Cascadia Mono", Consolas, ui-monospace, monospace; }
+.term { border-radius: 10px; overflow: hidden; background: #0B1424; border: 1px solid #16233A; }
+:root.dark .term { background: #060D19; border-color: var(--line); }
+.term-out { height: min(56vh, 520px); overflow-y: auto; padding: 12px 14px 4px; font: 12.5px/1.55 "Cascadia Mono", Consolas, ui-monospace, monospace; color: #D7E3F4; outline: none; }
+.term-line { white-space: pre-wrap; word-break: break-word; min-height: 1.55em; }
+.term-line.err { color: #FCA5A5; }
+.term-line.echo { color: #5EEAD4; }
+.term-line.note { color: #8FA3BF; font-style: italic; }
+.term-in { display: flex; align-items: flex-start; gap: 8px; padding: 8px 14px 12px; border-top: 1px solid #16233A; }
+.term-prompt { flex: none; padding-top: 3px; font: 12.5px/1.55 "Cascadia Mono", Consolas, ui-monospace, monospace; color: #5EEAD4; white-space: nowrap; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.term-prompt.busy { color: #FBBF24; }
+.term-in textarea { flex: 1; min-height: 0; height: auto; padding: 3px 0; border: 0 !important; background: transparent; color: #E8EEF6; box-shadow: none !important; resize: none;
+  font: 12.5px/1.55 "Cascadia Mono", Consolas, ui-monospace, monospace; }
+.term-in textarea:disabled { opacity: .5; }
+.files table { min-width: 560px; }
+.files tbody tr { cursor: pointer; }
+.file-name { display: inline-flex; align-items: center; gap: 8px; font-weight: 520; color: var(--ink); }
+.file-name svg.i { color: var(--muted); }
+.hidden-file .file-name { color: var(--muted); font-weight: 450; }
+.transfers { display: flex; flex-direction: column; gap: 6px; }
+.transfers:empty { display: none; }
+.transfer { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.transfer progress { width: 160px; height: 6px; }
+.live-again { align-items: center; }
+
+/* ---------- Asset details ---------- */
+.pill.tag { margin-left: 6px; font-size: 11.5px; padding: 0 7px; }
+.chips.static { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.chips.static .pill + .pill { margin-left: 0; }
+.asset-notes { white-space: pre-wrap; color: var(--ink-2); font-size: 13.5px; padding-top: 10px; border-top: 1px solid var(--line); }
+#cf-text label { margin-top: 4px; }
+.drawer .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

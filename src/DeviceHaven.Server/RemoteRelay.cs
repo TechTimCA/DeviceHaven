@@ -21,8 +21,10 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
 
     private readonly ConcurrentDictionary<Guid, Session> _sessions = new();
 
-    public sealed class Session(Guid id, Guid deviceId, string hostname, string token, string admin, bool viewOnly, DateTimeOffset created)
+    public sealed class Session(Guid id, Guid deviceId, string hostname, string token, string admin, bool viewOnly, DateTimeOffset created, bool shell = false)
     {
+        /// <summary>A live PowerShell and files session rather than a remote screen.</summary>
+        public bool Shell { get; } = shell;
         public Guid Id { get; } = id;
         public Guid DeviceId { get; } = deviceId;
         public string Hostname { get; } = hostname;
@@ -39,10 +41,10 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
 
     public IReadOnlyCollection<Session> Active => _sessions.Values.ToList();
 
-    public Session Create(Guid deviceId, string hostname, string admin, bool viewOnly)
+    public Session Create(Guid deviceId, string hostname, string admin, bool viewOnly, bool shell = false)
     {
         Sweep();
-        var session = new Session(Guid.NewGuid(), deviceId, hostname, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), admin, viewOnly, time.GetUtcNow());
+        var session = new Session(Guid.NewGuid(), deviceId, hostname, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), admin, viewOnly, time.GetUtcNow(), shell);
         _sessions[session.Id] = session;
         return session;
     }
@@ -79,7 +81,10 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
             return;
         }
         session.Viewer.TrySetResult(viewer);
-        await SendTextAsync(viewer, """{"t":"status","s":"Waiting for the person at the PC to allow the connection…"}""", ct).ConfigureAwait(false);
+        await SendTextAsync(viewer, session.Shell
+            ? """{"t":"status","s":"Waiting for the PC…"}"""
+            : """{"t":"status","s":"Waiting for the person at the PC to allow the connection…"}""", ct).ConfigureAwait(false);
+        var prefix = session.Shell ? "shell" : "remote";
 
         WebSocket pc;
         using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -89,8 +94,10 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
             catch (OperationCanceledException)
             {
                 _sessions.TryRemove(session.Id, out _);
-                store.Audit(session.Admin, "remote.no_answer", session.Hostname);
-                await CloseAsync(viewer, "The PC didn't connect. It may be offline, nobody is signed in, or the request wasn't answered.").ConfigureAwait(false);
+                store.Audit(session.Admin, $"{prefix}.no_answer", session.Hostname);
+                await CloseAsync(viewer, session.Shell
+                    ? "The PC didn't connect. It may be offline, or need the newer agent."
+                    : "The PC didn't connect. It may be offline, nobody is signed in, or the request wasn't answered.").ConfigureAwait(false);
                 return;
             }
             catch (InvalidOperationException refused)
@@ -101,7 +108,8 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
         }
 
         session.Started = time.GetUtcNow();
-        store.Audit(session.Admin, "remote.started", session.Hostname, session.ViewOnly ? "view only" : "view and control");
+        if (session.Shell) store.Audit(session.Admin, "shell.started", session.Hostname);
+        else store.Audit(session.Admin, "remote.started", session.Hostname, session.ViewOnly ? "view only" : "view and control");
         await SendTextAsync(viewer, """{"t":"status","s":"Connected"}""", ct).ConfigureAwait(false);
 
         using var end = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -114,7 +122,7 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
 
         _sessions.TryRemove(session.Id, out _);
         var minutes = Math.Max(1, (int)Math.Round((time.GetUtcNow() - session.Started.Value).TotalMinutes));
-        store.Audit(session.Admin, "remote.ended", session.Hostname, $"{minutes} min");
+        store.Audit(session.Admin, $"{prefix}.ended", session.Hostname, $"{minutes} min");
         await CloseAsync(viewer, "Session ended").ConfigureAwait(false);
         await CloseAsync(pc, "Session ended").ConfigureAwait(false);
         session.Pc.TrySetCanceled();
@@ -160,9 +168,28 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
     /// <summary>Kinds of console message a view-only session lets through: chatting and picking a monitor.</summary>
     private static readonly HashSet<string> ViewOnlyKinds = ["chat", "monitor"];
 
-    /// <summary>Files and clipboard use go in the audit log (names and sizes, never contents).</summary>
+    /// <summary>Files and clipboard use go in the audit log (names and sizes, never contents). In a PowerShell session, every command too.</summary>
     private void AuditViewerAction(Session session, string kind, JsonElement m)
     {
+        static string? Text(JsonElement m, string name, int max = 300) =>
+            m.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { } s ? (s.Length > max ? s[..max] + "…" : s) : null;
+        if (session.Shell)
+        {
+            switch (kind)
+            {
+                case "cmd": store.Audit(session.Admin, "shell.command", session.Hostname, Text(m, "s", 500)); break;
+                case "get": store.Audit(session.Admin, "shell.file_downloaded", session.Hostname, Text(m, "path")); break;
+                case "put":
+                    var bytes = m.TryGetProperty("size", out var z) && z.TryGetInt64(out var b) ? b : 0;
+                    store.Audit(session.Admin, "shell.file_uploaded", session.Hostname,
+                        $"{Text(m, "path")?.TrimEnd('\\')}\\{Text(m, "name", 120)} ({bytes.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} bytes)");
+                    break;
+                case "del": store.Audit(session.Admin, "shell.deleted", session.Hostname, Text(m, "path")); break;
+                case "ren": store.Audit(session.Admin, "shell.renamed", session.Hostname, $"{Text(m, "path")} to {Text(m, "name", 120)}"); break;
+                case "mkdir": store.Audit(session.Admin, "shell.folder_created", session.Hostname, Text(m, "path")); break;
+            }
+            return;
+        }
         switch (kind)
         {
             case "file":
