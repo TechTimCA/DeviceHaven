@@ -8,7 +8,7 @@ DeviceHaven is free, self-hosted endpoint management for Windows. Install it lik
 any other program, and manage your PCs from a clean web dashboard. Everything stays
 on your own network: there is no cloud service, no account and no tracking.
 
-> **Status: preview (v0.10).** Working and tested on real Windows installs every build, but still young: try it on a few PCs first.
+> **Status: preview (v0.13).** Working and tested on real Windows installs every build, but still young: try it on a few PCs first.
 
 ## What works today
 
@@ -18,7 +18,7 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Enrolment codes**: for one PC or a whole batch (up to 1,000), expiring after 1–168 hours, stored only as hashes.
 - **Agent** (Windows service): a 6 MB MSI using about 22 MB of memory when idle. Enrols once, then checks in on the schedule you set. Windows restarts it automatically if it ever stops.
 - **Inventory**: hardware, serial number, Windows version and build, disks and BitLocker status, drive health (SMART wear and errors), battery wear, Defender status, network adapters, logged-on user, and installed programs. Only changes are sent.
-- **Sign-in** with a password and an authenticator-app code, Admin and Read-only roles, and API keys for other tools.
+- **Sign-in** with a password and an authenticator-app code, or with Microsoft (Entra ID). Admin, Technician and Viewer roles, and API keys for other tools.
 - **Updates**: app updates through winget and Windows updates, approved by you or automatically by group rules.
 - **Groups and rings**: put test PCs in their own group to get updates first, delay everyone else by a few days, skip drivers, and keep installs and forced restarts inside maintenance windows.
 - **Tray app** by the clock: notifications for updates, restarts (with snooze), health problems and your messages, plus an **Install software** menu for apps you allow.
@@ -43,6 +43,18 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Network installs**: switch on network boot and PCs start from the network (UEFI, PXE) into a small DeviceHaven installer. It shows a code; you approve it in the console, pick the image and disk, and the PC installs and enrols itself with no USB stick.
 - **Server on Windows or Linux**: an MSI for Windows, or a `.deb` for Debian/Ubuntu and Proxmox LXC containers.
 - **Audit log** that can only be added to, never edited or deleted.
+
+New in 0.13:
+
+- **Vulnerabilities**: known security flaws in Windows and 26 common apps on every PC, from Microsoft's monthly security updates, the US National Vulnerability Database and CISA's list of actively exploited flaws. Exploited ones come first, with one-click fixes (approve the Windows update or update the app).
+- **Patch rings and deadlines**: a group can wait until a share you set (50–100%) of the PCs in the group before it have installed an update without problems, and can install by a deadline even outside its maintenance window. A patch compliance report shows each group's standing.
+- **Drivers and BIOS**: update drivers, BIOS and firmware on Dell, HP and Lenovo PCs with each maker's own tool, now or on a schedule.
+- **Technicians and group limits**: Admin, Technician (device work only) and Viewer roles, each limited to chosen groups if you like.
+- **Second-admin approvals**: erasing a PC or running a script on many PCs can wait for a second admin to approve it.
+- **Sign in with Microsoft**: your Entra ID accounts, with roles from app roles or groups.
+- **Smart groups**: PCs chosen by rules (model, Windows build, IP range, tag, installed app, BitLocker, exploited vulnerabilities and more) that join and leave as PCs change. Deploy configurations to them.
+- **Security baselines**: see how every PC measures up to the Microsoft security baseline and CIS Level 1, and deploy either as a configuration in one click.
+- **Drift**: PCs report any DeviceHaven setting something changed back, and put it right. You see what changed, where and when.
 
 New in 0.12:
 
@@ -122,8 +134,8 @@ DeviceHaven 1.0 is planned for **December 2027**, with one stage per quarter. Se
 
 | When | Release | What you get |
 |---|---|---|
-| Now | 0.11 previews | ✅ Everything above, including performance history, the Defender centre, automations and lost-PC tools |
-| Next | 0.12 | Configurations you build once and deploy to any groups or PCs, with per-PC status (like ManageEngine Endpoint Central) |
+| Now | 0.13 | ✅ Everything above, including vulnerabilities, patch rings, technicians with group limits, smart groups and security baselines |
+| Next | 0.14 | Self-service in the tray, multiple sites, email reports |
 | Q1 2027 | Public beta | Signed MSIs |
 | Q2 2027 | 0.8 | Server backup and restore, BitLocker keys and admin passwords |
 | Q3 2027 | 0.9 | Policies and a security score, security hardening |
