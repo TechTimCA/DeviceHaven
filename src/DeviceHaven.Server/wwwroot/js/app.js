@@ -2018,6 +2018,8 @@
       return `${j.kind === 'package.install' ? 'Install' : 'Remove'} ${p ? `${p.name} ${p.version}` : 'a deleted package'}`;
     }
     if (j.kind === 'restart') return `Restart within ${j.restartMinutes} min`;
+    if (j.kind === 'shutdown') return `Shut down after a ${j.restartMinutes} min warning`;
+    if (j.kind === 'shutdown.idle') return 'Shut down PCs nobody is signed in to';
     return jobKinds[j.kind] ?? j.kind;
   }
 
@@ -2065,7 +2067,13 @@
     const kind = $('sj-kind').value;
     $('sj-script-wrap').hidden = kind !== 'script';
     $('sj-package-wrap').hidden = !kind.startsWith('package.');
-    $('sj-restart-wrap').hidden = kind !== 'restart';
+    const shutdown = kind === 'shutdown' || kind === 'shutdown.idle';
+    $('sj-restart-wrap').hidden = kind !== 'restart' && !shutdown;
+    $('sj-minutes-label').textContent = shutdown ? 'Warn people this many minutes first' : 'Give people this many minutes to restart';
+    $('sj-minutes-hint').textContent = shutdown ? 'Windows shows a shutdown warning. 0 shuts down straight away.' : 'They can snooze it from the tray until then.';
+    $('sj-minutes').min = shutdown ? 0 : 5;
+    $('sj-minutes').max = shutdown ? 60 : 10080;
+    $('sj-message').placeholder = shutdown ? 'Scheduled shutdown from your IT admin. Save your work.' : 'Scheduled restart from your IT admin.';
     $('sj-wake-wrap').hidden = kind === 'wake';
     const repeat = $('sj-repeat').value;
     $('sj-date-wrap').hidden = repeat !== 'once';
@@ -2143,8 +2151,8 @@
       enabled: $('sj-enabled').checked,
       kind,
       itemId: kind === 'script' ? $('sj-script').value : kind.startsWith('package.') ? $('sj-package').value : null,
-      restartMinutes: kind === 'restart' ? Number($('sj-minutes').value) : null,
-      message: kind === 'restart' ? $('sj-message').value.trim() : null,
+      restartMinutes: kind === 'restart' || kind.startsWith('shutdown') ? Number($('sj-minutes').value) : null,
+      message: kind === 'restart' || kind.startsWith('shutdown') ? $('sj-message').value.trim() : null,
       targets: $('sj-all').checked ? { allPcs: true } : {
         allPcs: false,
         groupIds: [...$('sj-groups').querySelectorAll('input:checked')].map((b) => Number(b.value)),

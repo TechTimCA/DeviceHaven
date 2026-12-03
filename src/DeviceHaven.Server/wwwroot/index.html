@@ -996,14 +996,16 @@
               <option value="package.install">Install a package</option>
               <option value="package.uninstall">Remove a package</option>
               <option value="restart">Restart PCs</option>
+              <option value="shutdown">Shut down PCs (people get a warning)</option>
+              <option value="shutdown.idle">Shut down PCs nobody is signed in to</option>
               <option value="updates.scan">Check for updates</option>
               <option value="wake">Wake PCs up</option>
             </select></label>
           <label id="sj-script-wrap">Script <select id="sj-script"></select></label>
           <label id="sj-package-wrap" hidden>Package <select id="sj-package"></select></label>
           <div id="sj-restart-wrap" class="d-section" hidden>
-            <label>Give people this many minutes to restart <input type="number" id="sj-minutes" min="5" max="10080" value="30">
-              <small>They can snooze it from the tray until then.</small></label>
+            <label><span id="sj-minutes-label">Give people this many minutes to restart</span> <input type="number" id="sj-minutes" min="5" max="10080" value="30">
+              <small id="sj-minutes-hint">They can snooze it from the tray until then.</small></label>
             <label>Message <input id="sj-message" maxlength="500" placeholder="Scheduled restart from your IT admin."></label>
           </div>
           <fieldset class="toggles">

@@ -11,7 +11,7 @@ namespace DeviceHaven.Agent;
 /// saved until the server confirms it has them.
 /// </summary>
 public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null, PackageInstaller? packages = null, ImageBuilder? images = null,
-    IPcSecurity? security = null, Func<ServerClient>? server = null, IMonitor? monitor = null, ILostDevice? lost = null)
+    IPcSecurity? security = null, Func<ServerClient>? server = null, IMonitor? monitor = null, ILostDevice? lost = null, ISystemActions? system = null)
 {
     private readonly Channel<AgentCommand> _queue = Channel.CreateUnbounded<AgentCommand>();
     private readonly HashSet<Guid> _seen = [];
@@ -341,6 +341,16 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 if (!payload.BitLockerLock) return new CommandResult(command.Id, true, "Lost mode is on: the message is on the sign-in screen and anyone who signs in is locked out", now);
                 var (ok, result) = lost.BitLockerLock();
                 return new CommandResult(command.Id, ok, $"Lost mode is on. {result}", DateTimeOffset.UtcNow);
+            }
+
+            case CommandKinds.Shutdown:
+            {
+                if (system is null) return new CommandResult(command.Id, false, "Shutting down needs Windows.", now);
+                var payload = Parse(command, ProtocolJson.Default.ShutdownPayload);
+                if (payload.SkipIfSignedIn && system.SomeoneSignedIn) return new CommandResult(command.Id, true, "Left on: someone is signed in", now);
+                var minutes = Math.Clamp(payload.WarningMinutes, 0, 60);
+                system.Shutdown(TimeSpan.FromMinutes(minutes), Clip(payload.Message ?? "This PC shuts down soon. Save your work.", 500));
+                return new CommandResult(command.Id, true, minutes == 0 ? "Shutting down" : $"Shutting down in {minutes} minutes", now);
             }
 
             case CommandKinds.LostOff:

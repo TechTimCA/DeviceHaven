@@ -820,11 +820,14 @@ public static class AdminEndpoints
         }
         if (kind == ScheduleKinds.Restart && r.RestartMinutes is not (>= 5 and <= 10_080))
             return AgentEndpoints.Error(400, "restart", "Give people between 5 minutes and 7 days to restart.");
+        var shutdown = kind is ScheduleKinds.Shutdown or ScheduleKinds.ShutdownIdle;
+        if (shutdown && r.RestartMinutes is not (>= 0 and <= 60))
+            return AgentEndpoints.Error(400, "restart", "Warn people between 0 and 60 minutes before shutting down.");
         if (r.CatchUpHours is < 0 or > 168) return AgentEndpoints.Error(400, "catch_up", "Catch-up time must be 0–168 hours.");
         if (r.Message is { Length: > 500 }) return AgentEndpoints.Error(400, "message", "The message is over 500 characters.");
 
-        var save = new ScheduleSave(name, r.Enabled, kind, item, kind == ScheduleKinds.Restart ? r.RestartMinutes : null,
-            kind == ScheduleKinds.Restart ? Blank(r.Message) : null, targets, when, r.WakeFirst && kind != ScheduleKinds.Wake, r.CatchUpHours ?? 12);
+        var save = new ScheduleSave(name, r.Enabled, kind, item, kind == ScheduleKinds.Restart || shutdown ? r.RestartMinutes : null,
+            kind == ScheduleKinds.Restart || shutdown ? Blank(r.Message) : null, targets, when, r.WakeFirst && kind != ScheduleKinds.Wake, r.CatchUpHours ?? 12);
         var saved = store.SaveSchedule(id, save, Actor);
         store.Audit(Actor, id is null ? "schedule.created" : "schedule.updated", name, $"{kind}, {when.Describe()}{(r.Enabled ? "" : ", paused")}");
         return Results.Ok(store.GetSchedule(saved));

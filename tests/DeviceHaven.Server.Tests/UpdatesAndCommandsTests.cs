@@ -79,6 +79,9 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         public List<TimeSpan> Restarts { get; } = [];
         public DateTimeOffset BootTime { get; set; } = DateTimeOffset.UtcNow.AddDays(-1);
         public void Restart(TimeSpan delay, string message) => Restarts.Add(delay);
+        public List<TimeSpan> Shutdowns { get; } = [];
+        public bool SomeoneSignedIn { get; set; }
+        public void Shutdown(TimeSpan delay, string message) => Shutdowns.Add(delay);
     }
 
     internal sealed class Collector : IInventoryCollector
@@ -93,7 +96,7 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         store.SaveConfig(new AgentConfig { ServerUrl = "https://devicehaven.test:8443", Fingerprint = FakeFingerprint, EnrollmentCode = code });
         var updates = new FakeUpdates();
         var system = new FakeSystem();
-        var runner = new CommandRunner(store, updates, NullLogger<CommandRunner>.Instance);
+        var runner = new CommandRunner(store, updates, NullLogger<CommandRunner>.Instance, system: system);
         var worker = new AgentWorker(store, new Collector(), NullLogger<AgentWorker>.Instance,
             c => new ServerClient(c.ServerUrl!, c.Fingerprint!, _factory.Server.CreateHandler()), null, runner, system);
         await worker.RunOnceAsync(CancellationToken.None);
@@ -384,6 +387,22 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         await CycleAsync(worker);
         Assert.Equal([CumulativeUpdate], updates.InstalledWindows);
         Assert.Contains("updates.declined", await _admin.GetStringAsync("/api/admin/audit"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Shutdowns_warn_first_and_leave_pcs_alone_when_asked_to_while_someone_is_signed_in()
+    {
+        var (worker, _, _, system, deviceId) = await EnrolledAgentAsync();
+        var store = _factory.Services.GetRequiredService<Store>();
+        store.CreateCommand(deviceId, CommandKinds.Shutdown, System.Text.Json.JsonSerializer.Serialize(new ShutdownPayload(10, "Lights out"), ProtocolJson.Default.ShutdownPayload), "tests");
+        await CycleAsync(worker);
+        Assert.Equal([TimeSpan.FromMinutes(10)], system.Shutdowns);
+
+        system.SomeoneSignedIn = true;
+        store.CreateCommand(deviceId, CommandKinds.Shutdown, System.Text.Json.JsonSerializer.Serialize(new ShutdownPayload(1, null, SkipIfSignedIn: true), ProtocolJson.Default.ShutdownPayload), "tests");
+        await CycleAsync(worker);
+        Assert.Single(system.Shutdowns);
+        Assert.Contains(store.ListCommands(deviceId), c => c.Kind == CommandKinds.Shutdown && c.Result == "Left on: someone is signed in");
     }
 
     [Fact]

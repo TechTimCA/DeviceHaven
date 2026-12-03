@@ -29,6 +29,9 @@ public static class TrayLauncher
         }
     }
 
+    /// <summary>Someone has a session at the PC or over Remote Desktop (locked counts).</summary>
+    internal static bool AnyoneSignedIn() => ActiveSessions().Count > 0;
+
     private static List<int> ActiveSessions()
     {
         var list = new List<int>();

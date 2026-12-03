@@ -93,6 +93,14 @@ public sealed class Scheduler(Store store, WakeService wake, PackageFiles files,
                 foreach (var pc in pcs) store.CreateCommand(pc.Id, CommandKinds.RequestRestart, payload, actor, expiresAt: expires);
                 return $"Restart within {minutes} min asked of {pcs.Count} PC(s).";
             }
+            case ScheduleKinds.Shutdown or ScheduleKinds.ShutdownIdle:
+            {
+                var idle = job.Kind == ScheduleKinds.ShutdownIdle;
+                var minutes = Math.Clamp(job.RestartMinutes ?? (idle ? 1 : 10), 0, 60);
+                var payload = JsonSerializer.Serialize(new ShutdownPayload(minutes, job.Message ?? "Scheduled shutdown from your IT admin. Save your work.", idle), ProtocolJson.Default.ShutdownPayload);
+                foreach (var pc in pcs) store.CreateCommand(pc.Id, CommandKinds.Shutdown, payload, actor, expiresAt: expires);
+                return idle ? $"Shutdown sent to {pcs.Count} PC(s); any with someone signed in stay on." : $"Shutdown in {minutes} min sent to {pcs.Count} PC(s).";
+            }
             case ScheduleKinds.ScanUpdates:
             {
                 foreach (var pc in pcs) store.CreateCommand(pc.Id, CommandKinds.ScanUpdates, null, actor, expiresAt: expires);
