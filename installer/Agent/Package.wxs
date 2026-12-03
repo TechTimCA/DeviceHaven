@@ -63,11 +63,16 @@
                   ExeCommand="configure --allow-scripts &quot;[ALLOWSCRIPTS]&quot;"
                   Execute="deferred" Impersonate="no" Return="check" />
 
+    <!--
+      An older DeviceHaven Agent already installed (WIX_UPGRADE_DETECTED, from MajorUpgrade) is an upgrade too:
+      it keeps its own settings. Before 0.13.84 the "Configured" value was the only sign, and every upgrade
+      deleted it (the old version's uninstall step), so the upgrade after that one was refused.
+    -->
     <CustomAction Id="RequireServerSettings"
                   Error="DeviceHaven Agent needs to know which server to connect to. Run the installer again and enter the details from the DeviceHaven Console, or for a silent install add SERVERURL, FINGERPRINT and ENROLLCODE." />
     <InstallExecuteSequence>
       <Custom Action="RequireServerSettings" Before="InstallInitialize"
-              Condition="NOT Installed AND NOT AGENTCONFIGURED AND NOT (SERVERURL AND FINGERPRINT AND ENROLLCODE)" />
+              Condition="NOT Installed AND NOT AGENTCONFIGURED AND NOT WIX_UPGRADE_DETECTED AND NOT (SERVERURL AND FINGERPRINT AND ENROLLCODE)" />
       <Custom Action="ConfigureAgent" After="InstallFiles"
               Condition="NOT (REMOVE=&quot;ALL&quot;) AND SERVERURL AND FINGERPRINT" />
       <Custom Action="SetScriptLock" After="InstallFiles"

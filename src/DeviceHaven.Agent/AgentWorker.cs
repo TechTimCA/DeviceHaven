@@ -135,6 +135,7 @@ public sealed class AgentWorker : BackgroundService
         var config = _store.LoadConfig();
         if (string.IsNullOrWhiteSpace(config.ServerUrl) || string.IsNullOrWhiteSpace(config.Fingerprint))
             throw new AgentNotConfiguredException("server address or fingerprint missing from agent.json");
+        MarkConfiguredOnce();
 
         var state = _store.ReadState();
         var token = _store.LoadToken();
@@ -415,6 +416,27 @@ public sealed class AgentWorker : BackgroundService
             _system.Restart(TimeSpan.FromMinutes(10),
                 "Your PC will restart in 10 minutes to finish updates. Please save your work. (DeviceHaven)");
             _store.Update(s => { if (s.Restart is not null) s.Restart.Initiated = true; });
+        }
+    }
+
+    private bool _markedConfigured;
+
+    /// <summary>
+    /// Tells future installers this PC is set up, once per start. An upgrade's uninstall step removes the
+    /// mark, so the agent puts it back; without it the next upgrade asked for the server again.
+    /// </summary>
+    private void MarkConfiguredOnce()
+    {
+        if (_markedConfigured || _installerSettings is null) return;
+        try
+        {
+            _installerSettings.MarkConfigured();
+            _markedConfigured = true;
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Couldn't record that this PC is set up; the next upgrade may ask for the server");
+            _markedConfigured = true;   // don't retry every check-in
         }
     }
 

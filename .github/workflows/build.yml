@@ -506,7 +506,9 @@ jobs:
           "Agent memory: {0:N0} MB working set, {1:N0} MB private" -f ($proc.WorkingSet64 / 1MB), ($proc.PrivateMemorySize64 / 1MB)
           if ($proc.WorkingSet64 -gt 30MB) { throw 'The agent is using more than 30 MB of memory' }
 
-          # 3c. Self-update: give the server a newer agent; the PC must update itself with no help
+          # 3c. Self-update: give the server a newer agent; the PC must update itself with no help.
+          # Like a PC that went through an upgrade before 0.13.84 (which deleted it), it has no "set up" mark.
+          Remove-ItemProperty 'HKLM:\SOFTWARE\DeviceHaven\Agent' -Name Configured -ErrorAction SilentlyContinue
           $pkg = "$env:ProgramFiles\DeviceHaven\Server\agent"
           if ((Get-Content "$pkg\version.txt") -ne $env:VERSION) { throw 'The server MSI does not carry the matching agent' }
           Copy-Item "$((Resolve-Path out/msi-next).Path)\DeviceHaven-Agent.msi" "$pkg\DeviceHaven-Agent.msi" -Force
@@ -528,6 +530,8 @@ jobs:
           }
           if ((Get-Service DeviceHavenAgent).Status -ne 'Running') { throw 'Agent service not running after self-update' }
           "Agent updated itself from {0} to {1}" -f $env:VERSION, $selfUpdated.agentVersion
+          WaitFor { (Get-ItemProperty 'HKLM:\SOFTWARE\DeviceHaven\Agent' -ErrorAction SilentlyContinue).Configured } 120 'updated agent marking this PC as set up' | Out-Null
+          "Updated agent marked this PC as set up, so the next upgrade needs no settings either"
 
           # 4. Fresh agent install on top (props given again) keeps working and keeps the code out of the log
           UninstallAgent "$logs\agent-uninstall.log"

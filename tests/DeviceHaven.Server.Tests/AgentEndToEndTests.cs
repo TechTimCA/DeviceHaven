@@ -145,6 +145,22 @@ public sealed class AgentEndToEndTests : IDisposable
     }
 
     [Fact]
+    public async Task An_upgraded_agent_puts_back_the_mark_the_upgrade_removed()
+    {
+        // Enrolled earlier; an upgrade then ran the old version's uninstall step, which removed the mark.
+        var code = await _factory.CreateCodeAsync();
+        var (first, store, _) = CreateAgent(code);
+        await first.RunOnceAsync(CancellationToken.None);
+        var installer = new FakeInstallerSettings(null);
+        var upgraded = new AgentWorker(store, new FixedCollector(ServerSecurityTests.SampleInventory()), NullLogger<AgentWorker>.Instance,
+            config => new ServerClient(config.ServerUrl!, config.Fingerprint!, _factory.Server.CreateHandler()), installer);
+
+        await upgraded.RunOnceAsync(CancellationToken.None);
+
+        Assert.True(installer.Configured);                   // the next upgrade won't ask for the server
+    }
+
+    [Fact]
     public async Task Installing_with_a_code_for_another_server_moves_the_PC_there()
     {
         // Enrolled with an old server (as on a PC that once ran a test server of its own)...
