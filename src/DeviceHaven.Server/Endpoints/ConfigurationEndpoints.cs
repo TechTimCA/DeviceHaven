@@ -68,6 +68,23 @@ public static class ConfigurationEndpoints
         admin.MapPut("/configurations/{id:long}", (long id, ConfigurationRequest request, Store store, WifiSecrets wifi) =>
             store.GetConfiguration(id) is null ? Results.NotFound() : Save(id, request, store, wifi));
 
+        // Deploys a configuration to the PCs picked in the device list (or leaves them out), keeping its other targets.
+        admin.MapPost("/configurations/{id:long}/devices", (long id, AddDevicesRequest request, Store store) =>
+        {
+            if (store.GetConfiguration(id) is not { } c) return Results.NotFound();
+            var known = store.ListDevices().Where(d => !d.Revoked).Select(d => d.Id).ToHashSet();
+            var ids = (request.DeviceIds ?? []).Distinct().Where(known.Contains).ToList();
+            if (ids.Count == 0) return AgentEndpoints.Error(400, "no_devices", "Pick at least one PC.");
+            var picked = ids.Select(x => x.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var targets = c.Targets.Where(t => t.Kind != TargetKinds.Device || !picked.Contains(t.Id))
+                .Concat(ids.Select(x => new ConfigurationTarget(TargetKinds.Device, x.ToString(), request.Exclude)))
+                .ToList();
+            store.SaveConfiguration(id, new ConfigurationSave(c.Name, c.Type, c.Settings, targets, c.Description, c.Paused, c.Priority), AdminEndpoints.Actor);
+            store.Audit(AdminEndpoints.Actor, request.Exclude ? "configuration.excluded" : "configuration.deployed", c.Name,
+                $"{ids.Count} PC{(ids.Count == 1 ? "" : "s")}");
+            return Results.Ok(new { devices = ids.Count });
+        });
+
         admin.MapPost("/configurations/{id:long}/{action}", (long id, string action, Store store) =>
         {
             if (store.GetConfiguration(id) is not { } c) return Results.NotFound();
@@ -180,3 +197,5 @@ public static class ConfigurationEndpoints
         };
     }
 }
+
+public sealed record AddDevicesRequest(IReadOnlyList<Guid>? DeviceIds, bool Exclude = false);

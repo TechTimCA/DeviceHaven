@@ -47,6 +47,38 @@ public sealed class ConfigurationTests : IDisposable
     private UpdatePolicy Effective(Guid id) => Store.GetDeviceGroup(id).Policy;
 
     [Fact]
+    public async Task Picked_pcs_can_be_added_to_or_left_out_of_a_configuration()
+    {
+        var a = await EnrollAsync("PICK-A");
+        var b = await EnrollAsync("PICK-B");
+        var id = await CreateAsync(new
+        {
+            name = "Office printer", type = "printers", settings = new { printers = new[] { new { name = "Office", address = "10.0.0.40" } } },
+            targets = Array.Empty<object>(),
+        });
+        Assert.Empty(Effective(a).Printers ?? []);
+
+        var added = await _admin.PostAsJsonAsync($"/api/admin/configurations/{id}/devices", new { deviceIds = new[] { a, b, Guid.NewGuid() } });
+        Assert.Equal(2, (await added.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("devices").GetInt32());
+        Assert.Single(Effective(a).Printers!);
+        Assert.Single(Effective(b).Printers!);
+
+        // Leaving PC-B out replaces its earlier target rather than adding a second one.
+        await _admin.PostAsJsonAsync($"/api/admin/configurations/{id}/devices", new { deviceIds = new[] { b }, exclude = true });
+        var config = Store.GetConfiguration(id)!;
+        Assert.Equal(2, config.Targets.Count);
+        Assert.True(config.Targets.Single(t => t.Id == b.ToString()).Exclude);
+        Assert.Empty(Effective(b).Printers ?? []);
+        Assert.Equal(3, config.Revision);
+
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await _admin.PostAsJsonAsync($"/api/admin/configurations/{id}/devices", new { deviceIds = Array.Empty<Guid>() })).StatusCode);
+        using var viewer = _factory.CreateAdminClient(Security.Roles.Viewer);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await viewer.PostAsJsonAsync($"/api/admin/configurations/{id}/devices", new { deviceIds = new[] { a } })).StatusCode);
+    }
+
+    [Fact]
     public async Task Targets_exclusions_pausing_and_priority_decide_what_a_pc_gets()
     {
         var a = await EnrollAsync("PC-A");

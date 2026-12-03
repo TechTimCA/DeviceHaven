@@ -432,6 +432,24 @@ public sealed class Database
             configurations.ExecuteNonQuery();
         }
 
+        // Version 0.12: saved list views (filters, columns and sort), personal or shared with every technician.
+        using (var views = connection.CreateCommand())
+        {
+            views.CommandText = """
+                CREATE TABLE IF NOT EXISTS saved_views (
+                    id          INTEGER PRIMARY KEY,
+                    page        TEXT NOT NULL,
+                    name        TEXT NOT NULL COLLATE NOCASE,
+                    owner       TEXT NOT NULL COLLATE NOCASE,
+                    shared      INTEGER NOT NULL DEFAULT 0,
+                    state       TEXT NOT NULL,
+                    updated_at  TEXT NOT NULL,
+                    UNIQUE (page, owner, name)
+                );
+                """;
+            views.ExecuteNonQuery();
+        }
+
         // Version 0.11: updates you've declined everywhere.
         using (var declines = connection.CreateCommand())
         {

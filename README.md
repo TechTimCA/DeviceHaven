@@ -44,6 +44,13 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Server on Windows or Linux**: an MSI for Windows, or a `.deb` for Debian/Ubuntu and Proxmox LXC containers.
 - **Audit log** that can only be added to, never edited or deleted.
 
+New in 0.12:
+
+- **Configurations**: build a set of settings once (Windows settings, Windows Update control, printers, Wi-Fi, certificates, browser, admin rights, programs and USB drives, admin password, remote access) and deploy it to groups and single PCs, with exclusions, priority, pausing and a status for every PC. Settings that groups held before 0.12 move into configurations automatically, with the same values.
+- **Device list for big fleets**: choose and order columns (hardware, signed-in user, disk, BitLocker, Defender, updates waiting and more), sort by any of them, save views for yourself or share them with every technician, and export what you see to CSV.
+- **Bulk deploy**: select PCs in the device list and deploy a configuration to them, or leave them out of one.
+- **Compact lists**: tighter rows on every table, from your account menu.
+
 New in 0.11:
 
 - **Performance history**: CPU, memory, disk and network for each PC, by the minute for three days and by the hour for 90, with alerts for a busy CPU or full memory.

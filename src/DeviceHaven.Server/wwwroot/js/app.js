@@ -283,7 +283,7 @@
   const titles = {
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations',
-    imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'People and access',
+    imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender',
   };
   const oldViews = { console: 'overview', messages: 'devices' };
@@ -392,10 +392,12 @@
     try {
       [state.devices, state.settings, state.server, state.updates] =
         await Promise.all([api('devices'), api('settings/agent'), api('server'), api('updates')]);
-      let assets;
-      [state.groups, state.alerts, state.agentUpdates, state.security, assets] =
-        await Promise.all([api('groups'), api('alerts'), api('agent-updates'), api('security').catch(() => null), api('assets').catch(() => [])]);
+      let assets, facts;
+      [state.groups, state.alerts, state.agentUpdates, state.security, assets, facts] =
+        await Promise.all([api('groups'), api('alerts'), api('agent-updates'), api('security').catch(() => null), api('assets').catch(() => []),
+          api('devices/facts').catch(() => [])]);
       state.assets = new Map(assets.map((a) => [a.deviceId, a]));
+      state.facts = new Map(facts.map((f) => [f.id, f]));
     } catch (e) {
       if (e?.message !== 'signin_required') { $('conn').textContent = 'Can\'t reach the server'; $('conn').classList.add('down'); }
       return;
@@ -554,68 +556,370 @@
     ];
   }
 
-  function renderDevices() {
+  // The device list's columns. text() is what export writes and what sorting falls back to;
+  // sort() gives a number or string to order by; cell() draws it when it needs more than text.
+  const factsOf = (id) => state.facts?.get(id) ?? null;
+  const gbText = (n) => (n == null ? '' : `${Number.isInteger(n) ? n : n.toFixed(1)} GB`);
+  const onOff = (v) => (v == null ? '' : v ? 'On' : 'Off');
+  const shortDate = (iso) => (iso ? new Date(iso).toLocaleDateString([], { dateStyle: 'medium' }) : '');
+  const ipNumber = (ip) => (ip && /^\d+\.\d+\.\d+\.\d+$/.test(ip) ? ip.split('.').reduce((n, x) => n * 256 + Number(x), 0) : null);
+  let scoreMap = new Map();
+
+  const deviceColumns = [
+    { key: 'name', label: 'Name', fixed: true, text: (d) => d.hostname, sort: (d) => d.hostname,
+      cell: (d) => el('div', { class: 'dev-name' }, el('span', { class: 'os' }, icon('monitor')),
+        el('div', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname),
+          ...(assetOf(d.id)?.tags ?? []).slice(0, 3).map((t) => el('span', { class: 'pill tag' }, t)),
+          el('span', { class: 'sub-line' }, [d.osName, assetOf(d.id)?.assignedTo].filter(Boolean).join(', ')))) },
+    { key: 'status', label: 'Status', text: (d) => [isOnline(d) ? 'Online' : 'Offline', problemsFor(d.id).length ? plural(problemsFor(d.id).length, 'problem') : ''].filter(Boolean).join(', '),
+      sort: (d) => (isOnline(d) ? 0 : 1000) - problemsFor(d.id).length,
+      cell: (d) => {
+        const on = isOnline(d), probs = problemsFor(d.id);
+        return [el('span', { class: `status ${on ? 'ok' : 'off'}` }, on ? 'Online' : 'Offline'),
+          d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null,
+          probs.length ? el('span', { class: 'pill warn', title: probs.map((p) => kindNames[p.kind] ?? p.title).join('\n') }, plural(probs.length, 'problem')) : null];
+      } },
+    { key: 'group', label: 'Group', text: (d) => d.groupName ?? 'Everyone' },
+    { key: 'security', label: 'Security score', short: 'Security', text: (d) => (scoreMap.get(d.id) ?? '') + '', sort: (d) => scoreMap.get(d.id) ?? null,
+      cell: (d) => scoreBadge(scoreMap.get(d.id) ?? null) },
+    { key: 'user', label: 'Signed-in user', text: (d) => factsOf(d.id)?.loggedOnUser ?? '' },
+    { key: 'assigned', label: 'Assigned to', text: (d) => assetOf(d.id)?.assignedTo ?? '' },
+    { key: 'maker', label: 'Manufacturer', text: (d) => factsOf(d.id)?.manufacturer ?? '' },
+    { key: 'model', label: 'Model', text: (d) => factsOf(d.id)?.model ?? '' },
+    { key: 'serial', label: 'Serial number', text: (d) => factsOf(d.id)?.serial ?? '' },
+    { key: 'os', label: 'Windows edition', short: 'Windows', text: (d) => d.osName ?? '' },
+    { key: 'build', label: 'Windows build', short: 'Build', text: (d) => factsOf(d.id)?.osBuild ?? d.osVersion ?? '' },
+    { key: 'cpu', label: 'Processor', text: (d) => factsOf(d.id)?.cpu ?? '' },
+    { key: 'memory', label: 'Memory', text: (d) => gbText(factsOf(d.id)?.memoryGb), sort: (d) => factsOf(d.id)?.memoryGb ?? null },
+    { key: 'disk', label: 'System disk free', short: 'Disk free',
+      text: (d) => { const f = factsOf(d.id); return f?.diskFreeGb == null ? '' : `${gbText(f.diskFreeGb)} (${f.diskFreePercent}%)`; },
+      sort: (d) => factsOf(d.id)?.diskFreePercent ?? null, warn: (d) => (factsOf(d.id)?.diskFreePercent ?? 100) < 10 },
+    { key: 'bitlocker', label: 'BitLocker', text: (d) => onOff(factsOf(d.id)?.bitLocker), bad: (d) => factsOf(d.id)?.bitLocker === false },
+    { key: 'defender', label: 'Defender real-time protection', short: 'Defender', text: (d) => onOff(factsOf(d.id)?.defender), bad: (d) => factsOf(d.id)?.defender === false },
+    { key: 'tpm', label: 'TPM', text: (d) => onOff(factsOf(d.id)?.tpm), bad: (d) => factsOf(d.id)?.tpm === false },
+    { key: 'updates', label: 'Updates waiting', short: 'Updates',
+      text: (d) => { const f = factsOf(d.id); if (!f) return ''; const n = f.windowsUpdates + f.appUpdates; return n ? `${n}${f.securityUpdates ? ` (${f.securityUpdates} security)` : ''}` : 'None'; },
+      sort: (d) => { const f = factsOf(d.id); return f ? f.securityUpdates * 10000 + f.windowsUpdates + f.appUpdates : null; },
+      bad: (d) => (factsOf(d.id)?.securityUpdates ?? 0) > 0 },
+    { key: 'failed', label: 'Failed updates', text: (d) => (factsOf(d.id) ? String(factsOf(d.id).failedUpdates) : ''), sort: (d) => factsOf(d.id)?.failedUpdates ?? null,
+      bad: (d) => (factsOf(d.id)?.failedUpdates ?? 0) > 0 },
+    { key: 'reboot', label: 'Restart needed', text: (d) => (factsOf(d.id) ? (factsOf(d.id).rebootPending ? 'Yes' : 'No') : ''), warn: (d) => factsOf(d.id)?.rebootPending === true },
+    { key: 'lastScan', label: 'Last update scan', text: (d) => (factsOf(d.id)?.updatesAt ? ago(factsOf(d.id).updatesAt) : ''), sort: (d) => (factsOf(d.id)?.updatesAt ? -new Date(factsOf(d.id).updatesAt) : null) },
+    { key: 'agent', label: 'Agent version', short: 'Agent', text: (d) => d.agentVersion ?? '',
+      cell: (d) => [d.agentVersion, outdated(d) ? el('span', { class: 'pill', title: `Agent ${state.agentUpdates.available.version} is available` }, 'Update') : null] },
+    { key: 'lastSeen', label: 'Last seen', text: (d) => (isOnline(d) ? 'Now' : ago(d.lastSeen)), sort: (d) => (d.lastSeen ? -new Date(d.lastSeen) : null) },
+    { key: 'ip', label: 'IP address', text: (d) => d.primaryIp ?? d.lastIp ?? '', sort: (d) => ipNumber(d.primaryIp ?? d.lastIp) ?? (d.primaryIp ?? d.lastIp ?? null) },
+    { key: 'location', label: 'Location', text: (d) => assetOf(d.id)?.location ?? '' },
+    { key: 'assetTag', label: 'Asset tag', text: (d) => assetOf(d.id)?.assetTag ?? '' },
+    { key: 'tags', label: 'Tags', text: (d) => (assetOf(d.id)?.tags ?? []).join(', ') },
+    { key: 'enrolled', label: 'Added', text: (d) => shortDate(d.enrolledAt), sort: (d) => (d.enrolledAt ? new Date(d.enrolledAt).getTime() : null) },
+  ];
+  const columnByKey = new Map(deviceColumns.map((c) => [c.key, c]));
+  const standardLayout = () => ({ columns: ['name', 'status', 'group', 'security', 'user', 'updates', 'agent', 'lastSeen', 'ip'], sort: { key: 'name', dir: 'asc' } });
+
+  function cleanLayout(x) {
+    const base = standardLayout();
+    const columns = Array.isArray(x?.columns) ? x.columns.filter((k) => columnByKey.has(k)) : base.columns;
+    if (!columns.includes('name')) columns.unshift('name');
+    const sort = x?.sort && columnByKey.has(x.sort.key) ? { key: x.sort.key, dir: x.sort.dir === 'desc' ? 'desc' : 'asc' } : base.sort;
+    return { columns: [...new Set(columns)], sort };
+  }
+  let deviceLayout = standardLayout();
+  try { deviceLayout = cleanLayout(JSON.parse(localStorage.getItem('dh-devices-layout') ?? 'null')); } catch { /* storage unavailable */ }
+  function keepLayout() { try { localStorage.setItem('dh-devices-layout', JSON.stringify(deviceLayout)); } catch { /* ignore */ } }
+
+  function compareBy(col, dir) {
+    const value = col.sort ?? col.text;
+    const m = dir === 'desc' ? -1 : 1;
+    return (a, b) => {
+      const x = value(a), y = value(b);
+      const xe = x == null || x === '', ye = y == null || y === '';
+      if (xe || ye) return xe && ye ? a.hostname.localeCompare(b.hostname) : xe ? 1 : -1;
+      const r = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: 'base' });
+      return r * m || a.hostname.localeCompare(b.hostname);
+    };
+  }
+
+  function renderDeviceHead(rows) {
+    const admin = state.me?.role === 'admin';
+    const all = el('input', { type: 'checkbox', id: 'dv-all', 'aria-label': 'Select every PC in the list' });
+    all.checked = rows.length > 0 && rows.every((d) => selected.has(d.id));
+    all.indeterminate = !all.checked && rows.some((d) => selected.has(d.id));
+    all.addEventListener('change', () => {
+      for (const d of rows) { if (all.checked) selected.add(d.id); else selected.delete(d.id); }
+      renderDevices();
+    });
+    $('dv-head').replaceChildren(
+      el('th', { class: 'check' }, admin ? all : null),
+      ...deviceLayout.columns.map((k) => {
+        const c = columnByKey.get(k);
+        const on = deviceLayout.sort.key === k;
+        return el('th', { 'aria-sort': on ? (deviceLayout.sort.dir === 'asc' ? 'ascending' : 'descending') : 'none' },
+          el('button', { type: 'button', class: 'th-sort', title: `Sort by ${c.label.toLowerCase()}`, onclick: () => {
+            deviceLayout.sort = { key: k, dir: on && deviceLayout.sort.dir === 'asc' ? 'desc' : 'asc' };
+            keepLayout();
+            renderDevices();
+          } }, c.short ?? c.label));
+      }),
+      el('th', {}, el('span', { class: 'sr' }, 'Actions')));
+  }
+
+  function deviceRows() {
     const active = state.devices.filter((d) => !d.revoked);
     const attention = (d) => problemsFor(d.id).length > 0;
+    const g = $('dv-group').value, tag = $('dv-tag').value;
+    const term = $('search').value.trim().toLowerCase();
+    const shown = deviceLayout.columns.map((k) => columnByKey.get(k));
+    const rows = active.filter((d) =>
+      (deviceFilter === 'all' || (deviceFilter === 'online' && isOnline(d)) || (deviceFilter === 'offline' && !isOnline(d)) || (deviceFilter === 'attention' && attention(d))) &&
+      (!g || String(d.groupId) === g) &&
+      (!tag || (assetOf(d.id)?.tags ?? []).includes(tag)) &&
+      (!term || `${d.hostname} ${d.osName} ${d.groupName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${assetText(d.id)} ${shown.map((c) => c.text(d)).join(' ')}`.toLowerCase().includes(term)));
+    const col = columnByKey.get(deviceLayout.sort.key) ?? columnByKey.get('name');
+    return { active, rows: rows.sort(compareBy(col, deviceLayout.sort.dir)) };
+  }
+
+  function renderDevices() {
+    const active = state.devices.filter((d) => !d.revoked);
+    scoreMap = new Map((state.security?.devices ?? []).map((x) => [x.id, x.score]));
     $('dvc-all').textContent = active.length;
     $('dvc-online').textContent = active.filter(isOnline).length;
     $('dvc-offline').textContent = active.filter((d) => !isOnline(d)).length;
-    $('dvc-attention').textContent = active.filter(attention).length;
+    $('dvc-attention').textContent = active.filter((d) => problemsFor(d.id).length > 0).length;
     $('dv-filter').querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.filter === deviceFilter)));
     const g = $('dv-group');
-    const gv = g.value;
+    const gv = pendingGroup ?? g.value;
     g.replaceChildren(el('option', { value: '' }, 'All groups'), ...state.groups.map((x) => el('option', { value: x.id }, x.name)));
-    g.value = state.groups.some((x) => String(x.id) === gv) ? gv : '';
-
+    g.value = state.groups.some((x) => String(x.id) === String(gv)) ? String(gv) : '';
     const tagBox = $('dv-tag');
     const tags = [...new Set([...(state.assets?.values() ?? [])].flatMap((a) => a.tags ?? []))].sort((a, b) => a.localeCompare(b));
-    const tv = tagBox.value;
+    const tv = pendingTag ?? tagBox.value;
     tagBox.replaceChildren(el('option', { value: '' }, 'All tags'), ...tags.map((t) => el('option', { value: t }, t)));
     tagBox.value = tags.includes(tv) ? tv : '';
     tagBox.hidden = tags.length === 0;
+    pendingGroup = pendingTag = null;
 
-    const term = $('search').value.trim().toLowerCase();
-    const rows = active.filter((d) =>
-      (deviceFilter === 'all' || (deviceFilter === 'online' && isOnline(d)) || (deviceFilter === 'offline' && !isOnline(d)) || (deviceFilter === 'attention' && attention(d))) &&
-      (!g.value || String(d.groupId) === g.value) &&
-      (!tagBox.value || (assetOf(d.id)?.tags ?? []).includes(tagBox.value)) &&
-      (!term || `${d.hostname} ${d.osName} ${d.groupName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${assetText(d.id)}`.toLowerCase().includes(term)));
+    const { rows } = deviceRows();
     for (const id of [...selected]) if (!active.some((d) => d.id === id)) selected.delete(id);
     const admin = state.me?.role === 'admin';
-
+    const shown = deviceLayout.columns.map((k) => columnByKey.get(k));
+    renderDeviceHead(rows);
     $('devices').replaceChildren(...rows.map((d) => {
-      const on = isOnline(d);
       const box = el('input', { type: 'checkbox', 'aria-label': `Select ${d.hostname}` });
       box.checked = selected.has(d.id);
-      box.addEventListener('change', () => { if (box.checked) selected.add(d.id); else selected.delete(d.id); tr.classList.toggle('selected', box.checked); syncBulk(); });
-      const probs = problemsFor(d.id);
-      const more = moreMenu((b) => deviceMenu(d, b), `Actions for ${d.hostname}`);
+      box.addEventListener('change', () => {
+        if (box.checked) selected.add(d.id); else selected.delete(d.id);
+        tr.classList.toggle('selected', box.checked);
+        const all = $('dv-all');
+        if (all) { all.checked = rows.every((x) => selected.has(x.id)); all.indeterminate = !all.checked && rows.some((x) => selected.has(x.id)); }
+        syncBulk();
+      });
       const tr = el('tr', { class: selected.has(d.id) ? 'selected' : '' },
         el('td', { class: 'check' }, admin ? box : null),
-        el('td', {}, el('div', { class: 'dev-name' }, el('span', { class: 'os' }, icon('monitor')),
-          el('div', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname),
-            ...(assetOf(d.id)?.tags ?? []).slice(0, 3).map((t) => el('span', { class: 'pill tag' }, t)),
-            el('span', { class: 'sub-line' }, [d.osName, assetOf(d.id)?.assignedTo].filter(Boolean).join(', '))))),
-        el('td', {}, el('span', { class: `status ${on ? 'ok' : 'off'}` }, on ? 'Online' : 'Offline'),
-          d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null,
-          probs.length ? el('span', { class: 'pill warn', title: probs.map((p) => kindNames[p.kind] ?? p.title).join('\n') }, plural(probs.length, 'problem')) : null),
-        el('td', {}, d.groupName ?? 'Everyone'),
-        el('td', {}, scoreBadge(scoreOf(d.id))),
-        el('td', {}, d.agentVersion, outdated(d) ? el('span', { class: 'pill', title: `Agent ${state.agentUpdates.available.version} is available` }, 'Update') : null),
-        el('td', {}, on ? 'Now' : ago(d.lastSeen)),
-        el('td', {}, d.primaryIp ?? d.lastIp ?? '–'),
-        el('td', { class: 'actions-cell' }, more));
+        ...shown.map((c) => {
+          const v = c.cell ? c.cell(d) : c.text(d);
+          return el('td', { class: [c.key === 'name' ? '' : 'nowrap', c.bad?.(d) ? 'bad-cell' : c.warn?.(d) ? 'warn-cell' : ''].join(' ').trim() }, ...(Array.isArray(v) ? v : [v === '' ? el('span', { class: 'muted' }, '–') : v]));
+        }),
+        el('td', { class: 'actions-cell' }, moreMenu((b) => deviceMenu(d, b), `Actions for ${d.hostname}`)));
       return clickableRow(tr, () => openDevice(d.id));
     }));
     $('empty').hidden = active.length > 0;
     $('dv-none').hidden = !(active.length && rows.length === 0);
-    $('dv-all').checked = rows.length > 0 && rows.every((d) => selected.has(d.id));
-    $('dv-all').indeterminate = !$('dv-all').checked && rows.some((d) => selected.has(d.id));
-    $('dv-all').onchange = () => {
-      for (const d of rows) { if ($('dv-all').checked) selected.add(d.id); else selected.delete(d.id); }
-      renderDevices();
-    };
+    $('dv-showing').textContent = active.length ? (rows.length === active.length ? `${plural(active.length, 'device')}` : `Showing ${rows.length} of ${plural(active.length, 'device')}`) : '';
+    $('dv-view-name').textContent = currentView ? `${currentView.name}${viewChanged() ? ' (changed)' : ''}` : 'Standard view';
     syncBulk();
+  }
+
+  // ---------- Saved views ----------
+
+  let savedViews = [];
+  let currentView = null;
+  let pendingGroup = null, pendingTag = null;
+
+  function viewState() {
+    return { filter: deviceFilter, group: $('dv-group').value || null, tag: $('dv-tag').value || null, search: $('search').value.trim() || null,
+      columns: deviceLayout.columns, sort: deviceLayout.sort };
+  }
+
+  function viewChanged() {
+    if (!currentView) return false;
+    const a = viewState(), b = currentView.state ?? {};
+    return (a.filter ?? 'all') !== (b.filter ?? 'all') || (a.group ?? '') !== String(b.group ?? '') || (a.tag ?? '') !== (b.tag ?? '')
+      || (a.search ?? '') !== (b.search ?? '') || JSON.stringify(a.columns) !== JSON.stringify(cleanLayout(b).columns)
+      || JSON.stringify(a.sort) !== JSON.stringify(cleanLayout(b).sort);
+  }
+
+  function applyView(v) {
+    currentView = v;
+    const s = v?.state ?? {};
+    setDeviceFilter(s.filter ?? 'all');
+    pendingGroup = s.group ?? '';
+    pendingTag = s.tag ?? '';
+    $('search').value = s.search ?? '';
+    deviceLayout = v ? cleanLayout(s) : standardLayout();
+    keepLayout();
+    renderDevices();
+  }
+
+  async function loadViews() {
+    savedViews = await api('views/devices').catch(() => savedViews);
+    if (currentView) currentView = savedViews.find((v) => v.id === currentView.id) ?? null;
+    return savedViews;
+  }
+
+  async function openViewsMenu(anchor) {
+    await loadViews();
+    const me = state.me?.name?.toLowerCase();
+    const admin = state.me?.role === 'admin';
+    const canDelete = currentView && (currentView.owner.toLowerCase() === me || (currentView.shared && admin));
+    openMenu(anchor, [
+      { label: 'Views' },
+      { label: 'Standard view', icon: currentView ? 'list' : 'check', sub: 'Every device, standard columns', onclick: () => applyView(null) },
+      ...savedViews.map((v) => ({ label: v.name, icon: currentView?.id === v.id ? 'check' : 'list',
+        sub: v.shared ? (v.owner.toLowerCase() === me ? 'Shared by you' : `Shared by ${v.owner}`) : 'Only you', onclick: () => applyView(v) })),
+      '-',
+      { label: currentView && currentView.owner.toLowerCase() === me ? `Save changes to ${currentView.name}` : 'Save as a view…', icon: 'plus', onclick: () => openSaveView() },
+      currentView && currentView.owner.toLowerCase() === me ? { label: 'Save as a new view…', icon: 'plus', onclick: () => openSaveView(true) } : null,
+      canDelete ? { label: `Delete ${currentView.name}`, icon: 'trash-2', danger: true, onclick: () => deleteView(currentView) } : null,
+    ]);
+  }
+
+  let savingNew = false;
+  async function openSaveView(asNew = false) {
+    const me = state.me?.name?.toLowerCase();
+    const mine = currentView && currentView.owner.toLowerCase() === me;
+    if (mine && !asNew) { await saveView(currentView.name, currentView.shared); return; }
+    savingNew = true;
+    $('vf-name').value = '';
+    $('vf-shared').checked = false;
+    openDrawer($('view-form'), 'Save this view', { onClose: () => { savingNew = false; } });
+    $('vf-name').focus();
+  }
+
+  async function saveView(name, shared) {
+    const v = await api('views/devices', { method: 'POST', body: JSON.stringify({ name, shared, state: viewState() }) });
+    currentView = v;
+    await loadViews();
+    toast(`Saved the view ${v.name}.${v.shared ? ' Every technician can use it.' : ''}`, 'ok');
+    renderDevices();
+  }
+
+  $('view-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('vf-name').value.trim();
+    if (!name) return;
+    await saveView(name, state.me?.role === 'admin' && $('vf-shared').checked);
+    closeDrawer();
+  });
+  $('vf-cancel').addEventListener('click', () => closeDrawer());
+
+  async function deleteView(v) {
+    if (!(await ask(`Delete the view ${v.name}?`, v.shared ? 'It\'s shared, so it goes for every technician. The devices themselves aren\'t changed.' : 'The devices themselves aren\'t changed.', { ok: 'Delete view', danger: true }))) return;
+    await api(`views/${v.id}`, { method: 'DELETE' });
+    if (currentView?.id === v.id) currentView = null;
+    await loadViews();
+    toast(`Deleted the view ${v.name}.`, 'ok');
+    renderDevices();
+  }
+
+  $('dv-views').addEventListener('click', (e) => openViewsMenu(e.currentTarget));
+
+  // ---------- Choosing columns ----------
+
+  function renderColumnList() {
+    const order = [...deviceLayout.columns, ...deviceColumns.map((c) => c.key).filter((k) => !deviceLayout.columns.includes(k))];
+    $('dvcol-list').replaceChildren(...order.map((k) => {
+      const c = columnByKey.get(k);
+      const on = deviceLayout.columns.includes(k);
+      const at = deviceLayout.columns.indexOf(k);
+      const box = el('input', { type: 'checkbox', id: `dvcol-${k}` });
+      box.checked = on;
+      box.disabled = !!c.fixed;
+      box.addEventListener('change', () => {
+        deviceLayout.columns = box.checked ? [...deviceLayout.columns, k] : deviceLayout.columns.filter((x) => x !== k);
+        changed();
+      });
+      const move = (by) => {
+        const list = [...deviceLayout.columns];
+        const to = at + by;
+        if (to < 1 || to >= list.length) return;
+        [list[at], list[to]] = [list[to], list[at]];
+        deviceLayout.columns = list;
+        changed();
+        $(`dvcol-${k}`)?.closest('li')?.querySelector(by < 0 ? '.up' : '.down')?.focus();
+      };
+      return el('li', { class: on ? 'on' : '' },
+        el('label', { for: `dvcol-${k}` }, box, c.label),
+        on && !c.fixed ? el('span', { class: 'move' },
+          el('button', { type: 'button', class: 'btn icon ghost small up', 'aria-label': `Move ${c.label} left`, disabled: at <= 1 ? '' : null, onclick: () => move(-1) }, icon('chevron-up', 'sm')),
+          el('button', { type: 'button', class: 'btn icon ghost small down', 'aria-label': `Move ${c.label} right`, disabled: at >= deviceLayout.columns.length - 1 ? '' : null, onclick: () => move(1) }, icon('chevron-down', 'sm'))) : null);
+    }));
+    function changed() {
+      if (!deviceLayout.columns.includes(deviceLayout.sort.key)) deviceLayout.sort = { key: 'name', dir: 'asc' };
+      keepLayout();
+      renderColumnList();
+      renderDevices();
+    }
+  }
+  $('dv-columns').addEventListener('click', () => { renderColumnList(); openDrawer($('dv-columns-form'), 'Columns'); });
+  $('dvcol-done').addEventListener('click', () => closeDrawer());
+  $('dvcol-reset').addEventListener('click', () => { deviceLayout = standardLayout(); keepLayout(); renderColumnList(); renderDevices(); });
+
+  // ---------- Export ----------
+
+  $('dv-export').addEventListener('click', () => {
+    const { rows } = deviceRows();
+    const cols = deviceLayout.columns.map((k) => columnByKey.get(k));
+    const q = (s) => (/[",\r\n]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"` : s);
+    const lines = [cols.map((c) => q(c.label)).join(','), ...rows.map((d) => cols.map((c) => q(String(c.text(d) ?? ''))).join(','))];
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const name = (currentView?.name ?? 'devices').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'devices';
+    const a = el('a', { href: URL.createObjectURL(blob), download: `devicehaven-${name}-${new Date().toISOString().slice(0, 10)}.csv` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    toast(`Exported ${plural(rows.length, 'device')} with the columns you're showing.`, 'ok');
+  });
+
+  // ---------- Compact lists ----------
+
+  function applyCompact(on) {
+    document.documentElement.classList.toggle('compact-lists', on);
+    $('me-compact').setAttribute('aria-checked', String(on));
+  }
+  let compactLists = false;
+  try { compactLists = localStorage.getItem('dh-compact') === '1'; } catch { /* storage unavailable */ }
+  applyCompact(compactLists);
+  $('me-compact').addEventListener('click', () => {
+    compactLists = !compactLists;
+    applyCompact(compactLists);
+    try { localStorage.setItem('dh-compact', compactLists ? '1' : '0'); } catch { /* ignore */ }
+  });
+
+  // ---------- Deploying configurations to picked PCs ----------
+
+  async function bulkConfigMenu(anchor, ids) {
+    const list = state.configurations = await api('configurations').catch(() => state.configurations ?? []);
+    if (!list.length) { toast('There are no configurations yet. Build one on the Configurations page first.'); return; }
+    const many = ids.length === 1 ? hostOf(ids[0]) : plural(ids.length, 'PC');
+    openMenu(anchor, [
+      { label: `Deploy to ${many}` },
+      ...list.map((c) => ({ label: c.name, icon: configTypes[c.type]?.icon ?? 'sliders', sub: `${c.typeName}${c.paused ? ', paused' : ''}`,
+        onclick: () => deployToPicked(c, ids, false) })),
+      '-',
+      { label: `Leave ${many} out of…`, icon: 'x', onclick: () => openMenu(anchor, [
+        { label: `Leave ${many} out of` },
+        ...list.map((c) => ({ label: c.name, icon: configTypes[c.type]?.icon ?? 'sliders', sub: c.typeName, onclick: () => deployToPicked(c, ids, true) })),
+      ]) },
+    ]);
+  }
+
+  async function deployToPicked(c, ids, exclude) {
+    const r = await api(`configurations/${c.id}/devices`, { method: 'POST', body: JSON.stringify({ deviceIds: ids, exclude }) });
+    toast(exclude
+      ? `${plural(r.devices, 'PC')} left out of ${c.name}. Its settings come off at the next check-in.`
+      : `${c.name} deployed to ${plural(r.devices, 'more PC')}. ${c.paused ? 'It\'s paused, so nothing changes until you resume it.' : 'They apply it at the next check-in.'}`, 'ok');
   }
 
   function syncBulk() {
@@ -663,6 +967,7 @@
       case 'script': openScript(null, ids); break;
       case 'wake': wakeDevices(ids); break;
       case 'group': groupMenu(b, ids); break;
+      case 'config': bulkConfigMenu(b, ids); break;
       default: break;
     }
   });
@@ -1878,7 +2183,7 @@
     $('cf-priority').value = String(c?.priority >= 90 ? 90 : c?.priority <= 10 ? 10 : 50);
     $('cf-paused').checked = !!c?.paused;
     const readOnly = state.me?.role !== 'admin';
-    $('config-form').querySelectorAll('input, select, textarea, button').forEach((x) => { if (readOnly && x.id !== 'cf-cancel') x.disabled = true; });
+    $('config-form').querySelectorAll('input, select, textarea, button').forEach((x) => { if (readOnly && x.id !== 'cf-close') x.disabled = true; });
     drawerTitle(c?.id ? c.name : `New configuration: ${configTypes[type].name}`);
     syncGroupForm();
   }
@@ -1911,7 +2216,7 @@
     await loadConfigurations();
     if (!editingConfig && r?.id && $('view-groups') && !$('view-groups').hidden) loadGroups();
   });
-  $('cf-cancel').addEventListener('click', () => closeDrawer());
+  $('cf-close').addEventListener('click', () => closeDrawer());
   $('cf-new').addEventListener('click', () => openConfig(null));
 
   async function openConfigStatus(c) {
@@ -4369,7 +4674,7 @@
     'setup.bad_code': ['Someone entered a wrong setup code', 'circle-alert'], 'signin.code_failed': ['Wrong two-step code', 'circle-alert'], 'signin.failed': ['Wrong password', 'circle-alert'],
     'signin.locked': ['Account locked after wrong passwords', 'lock'], 'signin.ok': ['Signed in', 'user'],
     'updates.approved': ['Approved updates', 'circle-check'], 'updates.auto_approved': ['Group rules approved updates', 'circle-check'],
-    'user.created': ['Added a person', 'user-plus'], 'user.deleted': ['Removed a person', 'trash-2'], 'user.mfa_reset': ['Reset someone\'s two-step sign-in', 'shield'],
+    'user.created': ['Added a technician', 'user-plus'], 'user.deleted': ['Removed a technician', 'trash-2'], 'user.mfa_reset': ['Reset someone\'s two-step sign-in', 'shield'],
     'user.password_reset': ['Reset someone\'s password', 'key-round'], 'user.reset_from_server': ['Reset an account on the server', 'key-round'], 'user.role_changed': ['Changed someone\'s role', 'users'],
     'shell.requested': ['Asked to open PowerShell on a PC', 'square-terminal'], 'shell.started': ['Opened PowerShell on a PC', 'square-terminal'],
     'shell.ended': ['Closed a PowerShell session', 'square-terminal'], 'shell.no_answer': ['A PowerShell session got no answer', 'circle-alert'],
@@ -4745,7 +5050,7 @@
     } catch (err) { toast(err.message, 'error'); }
   });
 
-  $('person-add').addEventListener('click', () => openDrawer($('person-form'), 'Add a person'));
+  $('person-add').addEventListener('click', () => openDrawer($('person-form'), 'Add a technician'));
   $('key-add').addEventListener('click', () => openDrawer($('key-form'), 'Create an API key'));
 
   // ---------- Start ----------

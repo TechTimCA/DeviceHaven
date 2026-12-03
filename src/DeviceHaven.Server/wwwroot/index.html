@@ -33,6 +33,7 @@
 <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4" /> <path d="M12 2v2" /> <path d="M12 20v2" /> <path d="m4.93 4.93 1.41 1.41" /> <path d="m17.66 17.66 1.41 1.41" /> <path d="M2 12h2" /> <path d="M20 12h2" /> <path d="m6.34 17.66-1.41 1.41" /> <path d="m19.07 4.93-1.41 1.41" /></symbol>
 <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" /></symbol>
 <symbol id="i-chevron-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></symbol>
+<symbol id="i-chevron-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6" /></symbol>
 <symbol id="i-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6" /></symbol>
 <symbol id="i-ellipsis" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1" /> <circle cx="19" cy="12" r="1" /> <circle cx="5" cy="12" r="1" /></symbol>
 <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></symbol>
@@ -196,7 +197,7 @@
         <div class="nav-title">Administration</div>
         <a href="#reports" data-view="reports"><svg class="i"><use href="#i-chart-column"/></svg>Reports</a>
         <a href="#settings" data-view="settings"><svg class="i"><use href="#i-settings"/></svg>Agent settings</a>
-        <a href="#people" data-view="people" id="nav-people" hidden><svg class="i"><use href="#i-users"/></svg>People and access</a>
+        <a href="#people" data-view="people" id="nav-people" hidden><svg class="i"><use href="#i-users"/></svg>Technicians</a>
         <a href="#audit" data-view="audit"><svg class="i"><use href="#i-scroll-text"/></svg>Audit log</a>
         <a href="#backup" data-view="backup"><svg class="i"><use href="#i-database-backup"/></svg>Backup and restore</a>
       </div>
@@ -222,7 +223,8 @@
           <div class="pop-head"><strong id="me-name"></strong><span class="muted small" id="me-role"></span></div>
           <div class="pop-sep"></div>
           <button type="button" class="pop-item" id="me-password" role="menuitem"><svg class="i sm"><use href="#i-key-round"/></svg>Change password</button>
-          <a class="pop-item admin-only" href="#people" role="menuitem"><svg class="i sm"><use href="#i-users"/></svg>People and access</a>
+          <button type="button" class="pop-item" id="me-compact" role="menuitemcheckbox" aria-checked="false"><svg class="i sm"><use href="#i-list"/></svg>Compact lists</button>
+          <a class="pop-item admin-only" href="#people" role="menuitem"><svg class="i sm"><use href="#i-users"/></svg>Technicians</a>
           <div class="pop-sep"></div>
           <button type="button" class="pop-item" id="sign-out" role="menuitem"><svg class="i sm"><use href="#i-log-out"/></svg>Sign out</button>
         </div>
@@ -275,7 +277,7 @@
       <!-- Devices -->
       <section id="view-devices" class="view" hidden>
         <div class="page-head">
-          <div><h1>Devices</h1><p>Every PC with the DeviceHaven agent. Select PCs to act on several at once.</p></div>
+          <div><h1>Devices</h1><p>Every managed PC. Select PCs to act on several at once.</p></div>
           <div class="page-actions admin-only">
             <button type="button" class="btn" id="dv-message"><svg class="i"><use href="#i-message-square"/></svg>Send message</button>
             <button type="button" class="btn" id="dv-restart"><svg class="i"><use href="#i-rotate-ccw"/></svg>Request restart</button>
@@ -296,9 +298,17 @@
           </div>
         </div>
         <div class="card">
+          <div class="table-tools">
+            <span class="muted small" id="dv-showing" aria-live="polite"></span>
+            <div class="row-actions">
+              <button type="button" class="btn small" id="dv-views" aria-haspopup="menu" aria-expanded="false"><svg class="i"><use href="#i-list"/></svg><span id="dv-view-name">Standard view</span><svg class="i sm"><use href="#i-chevron-down"/></svg></button>
+              <button type="button" class="btn small" id="dv-columns"><svg class="i"><use href="#i-sliders"/></svg>Columns</button>
+              <button type="button" class="btn small" id="dv-export"><svg class="i"><use href="#i-download"/></svg>Export</button>
+            </div>
+          </div>
           <div class="table-wrap">
-            <table>
-              <thead><tr><th class="check"><input type="checkbox" id="dv-all" aria-label="Select all"></th><th>Name</th><th>Status</th><th>Group</th><th>Security</th><th>Agent</th><th>Last seen</th><th>IP address</th><th></th></tr></thead>
+            <table class="sortable" id="dv-table">
+              <thead><tr id="dv-head"></tr></thead>
               <tbody id="devices"></tbody>
             </table>
           </div>
@@ -314,8 +324,28 @@
           <button type="button" class="btn small" data-bulk="script"><svg class="i"><use href="#i-square-terminal"/></svg>Run script</button>
           <button type="button" class="btn small" data-bulk="wake"><svg class="i"><use href="#i-power"/></svg>Wake</button>
           <button type="button" class="btn small" data-bulk="group"><svg class="i"><use href="#i-layers"/></svg>Move to group</button>
+          <button type="button" class="btn small" data-bulk="config"><svg class="i"><use href="#i-sliders"/></svg>Configurations</button>
           <button type="button" class="btn small icon" data-bulk="clear" aria-label="Clear selection"><svg class="i"><use href="#i-x"/></svg></button>
         </div>
+        <div class="dest-form" id="dv-columns-form" hidden>
+          <p class="muted">Pick the columns for the device list and put them in order. Click a column heading to sort by it.</p>
+          <ul class="column-list" id="dvcol-list"></ul>
+          <div class="row-actions left sticky-actions">
+            <button type="button" class="btn primary" id="dvcol-done">Done</button>
+            <button type="button" class="btn" id="dvcol-reset">Back to standard columns</button>
+          </div>
+        </div>
+
+        <form class="dest-form" id="view-form" hidden>
+          <p class="muted">Saves the list as it is now: the status tab, group, tag and search, the columns and the sort order.</p>
+          <label for="vf-name">Name</label>
+          <input id="vf-name" maxlength="60" required placeholder="For example: Offline laptops">
+          <label class="check admin-only"><input type="checkbox" id="vf-shared"> Share with every technician (they can use it but not change it)</label>
+          <div class="row-actions left sticky-actions">
+            <button type="submit" class="btn primary">Save view</button>
+            <button type="button" class="btn" id="vf-cancel">Cancel</button>
+          </div>
+        </form>
       </section>
 
       <!-- One device -->
@@ -962,7 +992,7 @@
             </fieldset>
             <div class="row-actions left sticky-actions">
               <button type="submit" class="btn primary" id="cf-save">Save and deploy</button>
-              <button type="button" class="btn" id="cf-cancel">Close</button>
+              <button type="button" class="btn" id="cf-close">Close</button>
             </div>
           </div>
         </form>
@@ -1494,11 +1524,11 @@
       <!-- People & access -->
       <section id="view-people" class="view" hidden>
         <div class="page-head">
-          <div><h1>People and access</h1><p>Who can sign in, and API keys for other tools. Everyone signs in with a password and a code from their phone.</p></div>
-          <div class="page-actions"><button type="button" class="btn primary" id="person-add"><svg class="i"><use href="#i-user-plus"/></svg>Add person</button></div>
+          <div><h1>Technicians</h1><p>Who can sign in to the console, and API keys for other tools. Admins can change things; viewers can look but not change anything. Everyone signs in with a password and a code from their phone.</p></div>
+          <div class="page-actions"><button type="button" class="btn primary" id="person-add"><svg class="i"><use href="#i-user-plus"/></svg>Add technician</button></div>
         </div>
         <div class="card">
-          <div class="card-head"><h2>People</h2></div>
+          <div class="card-head"><h2>Technicians</h2></div>
           <div class="table-wrap"><table>
             <thead><tr><th>Username</th><th>Role</th><th>Two-step sign-in</th><th>Last sign-in</th><th></th></tr></thead>
             <tbody id="people"></tbody>
@@ -1518,7 +1548,7 @@
           <label>Temporary password <input id="np-pass" type="password" required minlength="12" autocomplete="new-password">
             <small>Give it to them privately. They set up two-step sign-in the first time they sign in.</small></label>
           <label>Role <select id="np-role"><option value="viewer">Read-only: can look, can't change anything</option><option value="admin">Admin: full control</option></select></label>
-          <div class="row-actions left"><button class="btn primary" type="submit">Add person</button></div>
+          <div class="row-actions left"><button class="btn primary" type="submit">Add technician</button></div>
         </form>
         <form class="dest-form" id="key-form" hidden>
           <label>Name <input id="nk-name" required maxlength="64" placeholder="e.g. Home Assistant"></label>

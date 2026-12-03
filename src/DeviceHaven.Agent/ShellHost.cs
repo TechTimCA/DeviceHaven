@@ -99,7 +99,8 @@ public sealed class ShellHost(Func<ShellPayload, CancellationToken, Task<WebSock
             var pump = Task.Run(() => PumpOutputAsync(token), CancellationToken.None);
             StartShell();
             try { await ReceiveLoopAsync(token).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException) { }
+            // A dropped connection can surface as any of these, depending on how it dropped; all of them end the session.
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException or ObjectDisposedException) { }
             await _end.CancelAsync().ConfigureAwait(false);
             _output.Writer.TryComplete();
             try { await pump.ConfigureAwait(false); } catch (OperationCanceledException) { }

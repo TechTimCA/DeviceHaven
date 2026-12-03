@@ -77,7 +77,7 @@ public static class AdminEndpoints
             var reading = HttpMethods.IsGet(http.Request.Method);
             if (!reading && !principal.IsApiKey && !http.Request.Headers.ContainsKey(AuthEndpoints.CsrfHeader))
                 return AgentEndpoints.Error(StatusCodes.Status400BadRequest, "csrf", "Missing request header.");
-            if (!reading && !principal.IsAdmin)
+            if (!reading && !principal.IsAdmin && !http.Request.Path.StartsWithSegments(ViewEndpoints.ViewsPath))
                 return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "read_only", "Your account can view but not change anything.");
 
             CurrentPrincipal.Value = principal;
@@ -426,6 +426,7 @@ public static class AdminEndpoints
         AutomationEndpoints.MapAutomationAdmin(admin);
         LostEndpoints.MapLostAdmin(admin);
         ConfigurationEndpoints.MapConfigurationAdmin(admin);
+        ViewEndpoints.MapViewAdmin(admin);
         BackupEndpoints.MapBackupAdmin(admin);
         ImagingEndpoints.MapNetworkBootAdmin(admin);
 
