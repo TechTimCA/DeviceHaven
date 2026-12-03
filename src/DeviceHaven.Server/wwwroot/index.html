@@ -59,6 +59,9 @@
 <symbol id="i-hard-drive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16h.01" /> <path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /> <path d="M21.946 12.013H2.054" /> <path d="M6 16h.01" /></symbol>
 <symbol id="i-cpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20v2" /> <path d="M12 2v2" /> <path d="M17 20v2" /> <path d="M17 2v2" /> <path d="M2 12h2" /> <path d="M2 17h2" /> <path d="M2 7h2" /> <path d="M20 12h2" /> <path d="M20 17h2" /> <path d="M20 7h2" /> <path d="M7 20v2" /> <path d="M7 2v2" /> <rect x="4" y="4" width="16" height="16" rx="2" /> <rect x="8" y="8" width="8" height="8" rx="1" /></symbol>
 <symbol id="i-ban" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="m4.9 4.9 14.2 14.2" /></symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><line x1="21" x2="14" y1="4" y2="4" /> <line x1="10" x2="3" y1="4" y2="4" /> <line x1="21" x2="12" y1="12" y2="12" /> <line x1="8" x2="3" y1="12" y2="12" /> <line x1="21" x2="16" y1="20" y2="20" /> <line x1="12" x2="3" y1="20" y2="20" /> <line x1="14" x2="14" y1="2" y2="6" /> <line x1="8" x2="8" y1="10" y2="14" /> <line x1="16" x2="16" y1="18" y2="22" /></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /> <path d="M2 12h20" /></symbol>
+<symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h.01" /> <path d="M3 18h.01" /> <path d="M3 6h.01" /> <path d="M8 12h13" /> <path d="M8 18h13" /> <path d="M8 6h13" /></symbol>
 <symbol id="i-printer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /> <path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" /> <rect x="6" y="14" width="12" height="8" rx="1" /></symbol>
 <symbol id="i-badge-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z" /> <path d="m9 12 2 2 4-4" /></symbol>
 <symbol id="i-wifi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h.01" /> <path d="M2 8.82a15 15 0 0 1 20 0" /> <path d="M5 12.859a10 10 0 0 1 14 0" /> <path d="M8.5 16.429a5 5 0 0 1 7 0" /></symbol>
@@ -175,7 +178,8 @@
         <div class="nav-title">Security</div>
         <a href="#security" data-view="security"><svg class="i"><use href="#i-shield-check"/></svg>Security score</a>
         <a href="#defender" data-view="defender"><svg class="i"><use href="#i-shield"/></svg>Defender <span id="nav-threats" class="badge warn" hidden></span></a>
-        <a href="#groups" data-view="groups"><svg class="i"><use href="#i-layers"/></svg>Groups and policies</a>
+        <a href="#groups" data-view="groups"><svg class="i"><use href="#i-layers"/></svg>Groups</a>
+        <a href="#configurations" data-view="configurations"><svg class="i"><use href="#i-sliders"/></svg>Configurations</a>
       </div>
       <div class="nav-group">
         <div class="nav-title">Automation</div>
@@ -406,12 +410,12 @@
       <!-- Groups -->
       <section id="view-groups" class="view" hidden>
         <div class="page-head">
-          <div><h1>Groups and policies</h1><p>Every PC is in one group. A group sets its update rules, maintenance window, remote screen rules, admin password and Group Policy settings. New PCs join Everyone.</p></div>
+          <div><h1>Groups</h1><p>Every PC is in one group. A group sets its update approval rules and maintenance window, and configurations can be deployed to it. New PCs join Everyone.</p></div>
           <div class="page-actions admin-only"><button type="button" class="btn primary" id="group-add"><svg class="i"><use href="#i-plus"/></svg>New group</button></div>
         </div>
         <div class="card">
           <div class="table-wrap"><table>
-            <thead><tr><th>Group</th><th>PCs</th><th>Windows updates</th><th>App updates</th><th>Installs and restarts</th><th>Policies</th><th></th></tr></thead>
+            <thead><tr><th>Group</th><th>PCs</th><th>Windows updates</th><th>App updates</th><th>Installs and restarts</th><th>Configurations</th><th></th></tr></thead>
             <tbody id="groups"></tbody>
           </table></div>
         </div>
@@ -425,11 +429,6 @@
           <label>Name <input id="gf-name" required maxlength="64"></label>
           <fieldset class="toggles">
             <legend>Windows updates</legend>
-            <div class="managed-switch">
-              <label class="check"><input type="checkbox" id="gf-managed"> <strong>Only DeviceHaven installs Windows updates</strong></label>
-              <small>Windows stops downloading and installing updates on its own, and the update buttons in Settings are turned off for everyone on these PCs. Updates go in only once you approve them (on the Updates page, or with the rule below), in the maintenance window if there is one. Virus definitions keep updating. Microsoft supports this on Windows Pro, Enterprise and Education; Windows Home usually follows it too, but without a guarantee.</small>
-              <p id="gf-managed-home" class="warn-text" hidden></p>
-            </div>
             <label>Approve automatically
               <select id="gf-win">
                 <option value="off">No, I'll approve them</option>
@@ -468,13 +467,36 @@
             </div>
           </fieldset>
           <fieldset class="toggles">
+            <legend>Configurations for this group</legend>
+            <small>Printers, Wi-Fi, Windows settings and the rest are configurations now: build one, then deploy it to this group, other groups or single PCs.</small>
+            <div id="gf-configs" class="item-list"></div>
+            <div class="admin-only"><button type="button" class="btn" id="gf-new-config"><svg class="i"><use href="#i-plus"/></svg>New configuration for this group</button></div>
+          </fieldset>
+          <div class="row-actions left sticky-actions">
+            <button type="submit" class="btn primary">Save group</button>
+            <button type="button" class="btn" id="gf-cancel">Close</button>
+            <span id="group-saved" class="ok" hidden>Saved</span>
+          </div>
+        </form>
+
+        <!-- Configuration settings: each type's section, moved into the configuration editor when it opens -->
+        <div id="config-library" hidden>
+          <fieldset class="toggles" data-config="windows-update">
+            <legend>Windows Update control</legend>
+            <div class="managed-switch">
+              <label class="check"><input type="checkbox" id="gf-managed"> <strong>Only DeviceHaven installs Windows updates</strong></label>
+              <small>Windows stops downloading and installing updates on its own, and the update buttons in Settings are turned off for everyone on these PCs. Updates go in only once you approve them (on the Updates page, or with the group's auto-approve rule), in the maintenance window if there is one. Virus definitions keep updating. Microsoft supports this on Windows Pro, Enterprise and Education; Windows Home usually follows it too, but without a guarantee.</small>
+              <p id="gf-managed-home" class="warn-text" hidden></p>
+            </div>
+          </fieldset>
+          <fieldset class="toggles" data-config="remote-access">
             <legend>Remote screen</legend>
             <label class="check"><input type="checkbox" id="gf-unattended"> Connect without asking the person at the PC</label>
             <small>For your own PCs that nobody sits at. A bar still shows on the screen while you're connected, every session is in the audit log, and PCs installed with ALLOWSCRIPTS=0 always ask.</small>
             <label class="check"><input type="checkbox" id="gf-signin"> Connect at the sign-in or lock screen when nobody is signed in</label>
             <small>Lets you sign in for someone, or help with a locked PC. There's nobody to ask, so only turn this on for PCs you look after. Admin (UAC) prompts are always visible during a session.</small>
           </fieldset>
-          <fieldset class="toggles">
+          <fieldset class="toggles" data-config="admin-password">
             <legend>Local admin password</legend>
             <label class="check"><input type="checkbox" id="gf-laps"> Give each PC its own admin password, kept here and changed regularly</label>
             <div id="gf-laps-wrap" class="grid2">
@@ -486,7 +508,7 @@
             </div>
             <small>The password reaches this server before the PC uses it, so it's never lost. See it on the PC's page. Viewing it is logged.</small>
           </fieldset>
-          <fieldset class="toggles">
+          <fieldset class="toggles" data-config="programs-usb">
             <legend>Programs and USB drives</legend>
             <label>USB drives and memory cards
               <select id="gf-usb">
@@ -506,7 +528,7 @@
               <button type="button" class="btn" id="gfb-add"><svg class="i"><use href="#i-plus"/></svg>Block program</button>
             </div>
           </fieldset>
-          <fieldset class="toggles">
+          <fieldset class="toggles" data-config="admin-rights">
             <legend>Local administrators</legend>
             <label class="check"><input type="checkbox" id="gfa-on"> Only these accounts may be administrators</label>
             <small>Everyone else is taken out of the Administrators group on these PCs. Always kept: the built-in Administrator, Domain Admins and the admin-password account. If none of the allowed accounts is on a PC, nobody is removed there.</small>
@@ -516,7 +538,7 @@
               <label class="check"><input type="checkbox" id="gfa-entra"> Keep Microsoft Entra's administrator roles (for PCs joined to Entra ID)</label>
             </div>
           </fieldset>
-          <fieldset class="toggles">
+          <fieldset class="toggles" data-config="browser">
             <legend>Chrome and Edge</legend>
             <small>Set as the browsers' own policies: people can't change them, and chrome://policy or edge://policy shows them. An extension's ID is the 32 letters at the end of its store address.</small>
             <div class="grid2 tight">
@@ -536,7 +558,7 @@
             </div>
             <label class="check"><input type="checkbox" id="gfx-no-passwords"> Turn off the browsers' built-in password manager <small class="inline-hint">(useful when you use a company password manager)</small></label>
           </fieldset>
-          <fieldset class="toggles">
+          <fieldset class="toggles" data-config="printers">
             <legend>Printers</legend>
             <small>Added for everyone who signs in. DeviceHaven only ever removes printers it added.</small>
             <div id="gf-printers" class="item-list"></div>
@@ -549,7 +571,7 @@
             </div>
             <small>For a network printer, the PCL6 class driver that comes with Windows suits most office lasers; PostScript printers need the PS class driver. A printer's own driver works once it's on the PC (install it with a package first). For a shared printer (\\server\printer) the driver comes from the print server.</small>
           </fieldset>
-          <fieldset class="toggles">
+          <fieldset class="toggles" data-config="wifi">
             <legend>Wi-Fi networks</legend>
             <small>Saved for every user. Passwords are encrypted on this server, sent only to these PCs, and never shown again. Add a network again to change its password.</small>
             <div id="gf-wifi" class="item-list"></div>
@@ -566,7 +588,7 @@
               <button type="button" class="btn" id="gfw-add"><svg class="i"><use href="#i-plus"/></svg>Add network</button>
             </div>
           </fieldset>
-          <fieldset class="toggles">
+          <fieldset class="toggles" data-config="certificates">
             <legend>Certificates</legend>
             <small>Public certificates these PCs trust, such as your own root CA for internal sites, or a firewall that inspects HTTPS. Only add certificates you control: a trusted root can vouch for any website.</small>
             <div id="gf-certs" class="item-list"></div>
@@ -575,8 +597,8 @@
               <label>Certificate file (.cer, .crt or .pem) <input type="file" id="gfc-file" accept=".cer,.crt,.pem,.der"></label>
             </div>
           </fieldset>
-          <fieldset class="toggles">
-            <legend>Policies for these PCs</legend>
+          <fieldset class="toggles" data-config="policies">
+            <legend>Windows settings</legend>
             <small>Applied through each PC's local Group Policy, exactly as gpedit.msc would. Locked settings are greyed out on the PC and Windows says they're managed by your organization. They show in gpresult, and Windows reapplies them itself. Turning one off puts the PC's own setting back.</small>
             <div class="inline-form policy-tools">
               <label class="search"><span class="sr">Search policies</span><input type="search" id="gf-settings-search" placeholder="Search, e.g. sleep, update, Edge"></label>
@@ -587,12 +609,7 @@
               <textarea id="gf-registry" rows="3" spellcheck="false" placeholder="SOFTWARE\Policies\Google\Chrome | BrowserSignin | DWORD | 0"></textarea>
               <small>Hives: SOFTWARE and SYSTEM (the machine), DEFAULTUSER (every user).</small></label>
           </fieldset>
-          <div class="row-actions left sticky-actions">
-            <button type="submit" class="btn primary">Save group</button>
-            <button type="button" class="btn" id="gf-cancel">Close</button>
-            <span id="group-saved" class="ok" hidden>Saved</span>
-          </div>
-        </form>
+        </div>
       </section>
 
       <!-- Alerts -->
@@ -887,6 +904,78 @@
       </section>
 
       <!-- Scheduled jobs -->
+      <section id="view-configurations" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Configurations</h1><p>Settings you build once and deploy to groups and single PCs, with exclusions. Each PC reports whether it applied them.</p></div>
+          <div class="page-actions admin-only"><button type="button" class="btn primary" id="cf-new"><svg class="i"><use href="#i-plus"/></svg>New configuration</button></div>
+        </div>
+        <div class="card">
+          <div class="card-head toolbar">
+            <div class="tabs" id="cf-filter" role="tablist" aria-label="Type"></div>
+            <label class="search"><input id="cf-search" type="search" placeholder="Find a configuration" aria-label="Find a configuration"></label>
+          </div>
+          <div class="table-wrap"><table class="dense">
+            <thead><tr><th>Configuration</th><th>Type</th><th>Deployed to</th><th>Status on PCs</th><th>Priority</th><th>Changed</th><th></th></tr></thead>
+            <tbody id="configurations"></tbody>
+          </table></div>
+          <div id="no-configurations" class="empty-state" hidden><svg class="i"><use href="#i-sliders"/></svg><strong>No configurations yet</strong><span>Pick a kind to start with.</span><div class="type-grid admin-only" id="cf-empty-types"></div></div>
+        </div>
+
+        <form class="dest-form admin-only" id="config-form" hidden>
+          <div id="cf-pick">
+            <p class="muted">What should this configuration set?</p>
+            <div class="type-grid" id="cf-types"></div>
+          </div>
+          <div id="cf-body" hidden>
+            <label>Name <input id="cf-name" required maxlength="100"></label>
+            <label>Description <input id="cf-desc" maxlength="500" placeholder="Optional: what it's for, or a change ticket"></label>
+            <div id="cf-settings"></div>
+            <fieldset class="toggles">
+              <legend>Deploy to</legend>
+              <div class="target-grid">
+                <div><strong class="small">Groups</strong><div id="cf-groups" class="check-list"></div></div>
+                <div><strong class="small">Single PCs</strong>
+                  <label class="search"><input id="cf-pc-search" type="search" placeholder="Find a PC" aria-label="Find a PC to deploy to"></label>
+                  <div id="cf-pcs" class="check-list scroll"></div></div>
+              </div>
+            </fieldset>
+            <fieldset class="toggles">
+              <legend>Leave out</legend>
+              <small>Excluded groups and PCs don't get it, even when a group above includes them.</small>
+              <div class="target-grid">
+                <div><strong class="small">Groups</strong><div id="cf-ex-groups" class="check-list"></div></div>
+                <div><strong class="small">Single PCs</strong>
+                  <label class="search"><input id="cf-ex-search" type="search" placeholder="Find a PC" aria-label="Find a PC to leave out"></label>
+                  <div id="cf-ex-pcs" class="check-list scroll"></div></div>
+              </div>
+            </fieldset>
+            <fieldset class="toggles">
+              <legend>Priority and state</legend>
+              <label>Priority
+                <select id="cf-priority">
+                  <option value="10">Low</option>
+                  <option value="50">Normal</option>
+                  <option value="90">High</option>
+                </select>
+                <small>When two configurations set the same thing on a PC, the higher priority wins.</small></label>
+              <label class="check"><input type="checkbox" id="cf-paused"> Paused: its settings come off every PC until you resume it</label>
+            </fieldset>
+            <div class="row-actions left sticky-actions">
+              <button type="submit" class="btn primary" id="cf-save">Save and deploy</button>
+              <button type="button" class="btn" id="cf-cancel">Close</button>
+            </div>
+          </div>
+        </form>
+
+        <div class="dest-form" id="config-status" hidden>
+          <div id="cs-summary"></div>
+          <div class="table-wrap"><table class="dense">
+            <thead><tr><th>PC</th><th>Group</th><th>Status</th><th>Details</th><th>Last seen</th></tr></thead>
+            <tbody id="cs-devices"></tbody>
+          </table></div>
+        </div>
+      </section>
+
       <section id="view-automations" class="view" hidden>
         <div class="page-head">
           <div><h1>Automations</h1><p>When something happens to a PC, DeviceHaven deals with it: free up a full disk, welcome a new PC, scan after a threat. Every run is logged.</p></div>

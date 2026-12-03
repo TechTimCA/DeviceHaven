@@ -282,7 +282,7 @@
 
   const titles = {
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps',
-    packages: 'Packages', security: 'Security score', groups: 'Groups and policies', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations',
+    packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'People and access',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender',
   };
@@ -318,6 +318,7 @@
     if (view === 'packages') loadPackages();
     if (view === 'schedules') loadSchedules();
     if (view === 'automations') loadAutomations();
+    if (view === 'configurations') loadConfigurations();
     if (view === 'imaging') loadImaging();
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
@@ -761,7 +762,7 @@
   }
 
   async function loadGroups() {
-    state.groups = await api('groups');
+    [state.groups, state.configurations] = await Promise.all([api('groups'), api('configurations').catch(() => state.configurations ?? [])]);
     const admin = state.me?.role === 'admin';
     $('groups').replaceChildren(...state.groups.map((g) => {
       const policies = (g.policy.settings?.length ?? 0) + (g.policy.registry?.length ?? 0);
@@ -777,8 +778,10 @@
         el('td', {}, windowsText(g.policy)),
         el('td', {}, appsText(g.policy)),
         el('td', {}, g.windowText ?? 'Any time'),
-        el('td', {}, policies ? el('span', { class: 'pill ok' }, plural(policies, 'setting')) : el('span', { class: 'muted' }, 'None'),
-          ...extras.map((x) => el('span', { class: 'pill' }, x))),
+        el('td', {}, (() => {
+          const n = (state.configurations ?? []).filter((c) => !c.paused && c.targets.some((t) => t.kind === 'group' && String(t.id) === String(g.id) && !t.exclude)).length;
+          return n ? el('span', { class: 'pill ok' }, plural(n, 'configuration')) : el('span', { class: 'muted' }, 'None');
+        })()),
         el('td', { class: 'actions-cell' }, moreMenu([
           { label: admin ? 'Edit' : 'View', icon: admin ? 'pencil' : 'eye', onclick: () => editGroup(g) },
           { label: 'Show its PCs', icon: 'monitor', onclick: () => { $('dv-group').value = g.id; location.hash = 'devices'; } },
@@ -828,7 +831,8 @@
       item.classList.toggle('overruled', on);
       item.title = on ? 'Overruled: only DeviceHaven installs Windows updates for this group.' : '';
     }
-    const home = on && editing ? state.devices.filter((d) => d.groupId === editing.id && !d.revoked && /\bHome\b/i.test(d.osName ?? '')) : [];
+    const scope = configType ? configScope() : editing ? state.devices.filter((d) => d.groupId === editing.id && !d.revoked) : [];
+    const home = on ? scope.filter((d) => /\bHome\b/i.test(d.osName ?? '')) : [];
     $('gf-managed-home').hidden = home.length === 0;
     $('gf-managed-home').textContent = home.length
       ? `${home.length === 1 ? `${home[0].hostname} runs` : `${home.length} PCs here run`} Windows Home${home.length > 1 ? ` (${home.slice(0, 5).map((d) => d.hostname).join(', ')}${home.length > 5 ? '…' : ''})` : ''}. Microsoft doesn't officially support these settings on Home. They usually work, but check that Settings has no "Check for updates" button there.`
@@ -915,7 +919,7 @@
     return el('div', { class: 'item-row' },
       el('span', { class: 'item-icon' }, icon(iconName)),
       el('div', { class: 'item-text' }, el('strong', {}, title, badge), el('span', { class: 'muted small' }, detail)),
-      canEdit ? el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': `Remove ${title}`, title: 'Remove', onclick: onRemove }, icon('x')) : null);
+      canEdit && onRemove ? el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': `Remove ${title}`, title: 'Remove', onclick: onRemove }, icon('x')) : null);
   }
 
   function renderExtras() {
@@ -1016,18 +1020,18 @@
     finally { $('gfc-file').value = ''; }
   });
 
-  function editGroup(g) {
-    editing = g;
-    extras.printers = structuredClone(g.policy.printers ?? []);
-    extras.wifi = (g.policy.wifi ?? []).map((w) => ({ ssid: w.ssid, security: w.security, hidden: w.hidden, autoConnect: w.autoConnect, password: null }));
-    extras.certificates = structuredClone(g.policy.certificates ?? []);
-    blockedApps = [...(g.policy.blockedApps ?? [])];
-    const ar = g.policy.adminRights;
+  /** Fills every configuration section's controls from a set of settings (a configuration's). */
+  function fillConfigControls(p) {
+    extras.printers = structuredClone(p.printers ?? []);
+    extras.wifi = (p.wifi ?? []).map((w) => ({ ssid: w.ssid, security: w.security, hidden: w.hidden, autoConnect: w.autoConnect, password: null }));
+    extras.certificates = structuredClone(p.certificates ?? []);
+    blockedApps = [...(p.blockedApps ?? [])];
+    const ar = p.adminRights;
     $('gfa-on').checked = !!ar?.enabled;
     $('gfa-allowed').value = (ar?.allowed ?? []).join('\n');
     $('gfa-entra').checked = ar ? ar.keepEntraRoles !== false : true;
     $('gfa-wrap').hidden = !ar?.enabled;
-    const b = g.policy.browser ?? {};
+    const b = p.browser ?? {};
     $('gfx-chrome').value = (b.chromeExtensions ?? []).join('\n');
     $('gfx-edge').value = (b.edgeExtensions ?? []).join('\n');
     $('gfx-only').checked = !!b.onlyListedExtensions;
@@ -1039,19 +1043,7 @@
     renderBlocked();
     renderExtras();
     syncWifiAdd();
-    $('group-saved').hidden = true;
-    const p = g.policy;
-    $('gf-title').textContent = g.name;
-    $('gf-name').value = g.name;
-    $('gf-name').disabled = g.isDefault;
     $('gf-managed').checked = !!p.windowsManaged;
-    $('gf-win').value = p.windowsAuto;
-    $('gf-win-days').value = p.windowsDelayDays;
-    $('gf-drivers').checked = p.skipDrivers;
-    $('gf-apps').value = p.appsAuto;
-    $('gf-list').value = (p.appAllowList ?? []).join('\n');
-    $('gf-app-days').value = p.appDelayDays;
-    $('gf-window-on').checked = !!p.window;
     $('gf-unattended').checked = !!p.remoteUnattended;
     $('gf-signin').checked = !!p.remoteAtSignIn;
     const laps = p.adminPassword ?? { account: 'DHAdmin', length: 20, rotateDays: 30, afterRevealHours: 8 };
@@ -1060,8 +1052,51 @@
     $('gf-laps-length').value = laps.length;
     $('gf-laps-days').value = laps.rotateDays;
     $('gf-laps-after').value = laps.afterRevealHours;
-    fillPolicySettings(p.settings ?? []).then(() => { syncManagedUpdates(); syncUsbSelect(); });
+    $('gf-laps-wrap').hidden = !$('gf-laps').checked;
     $('gf-registry').value = (p.registry ?? []).map((v) => `${v.hive}\\${v.path} | ${v.name} | ${v.type} | ${v.value}`).join('\n');
+    return fillPolicySettings(p.settings ?? []).then(() => { syncManagedUpdates(); syncUsbSelect(); });
+  }
+
+  /** Reads every configuration section's controls back into settings. */
+  function collectConfigControls() {
+    return {
+      windowsManaged: $('gf-managed').checked,
+      remoteUnattended: $('gf-unattended').checked,
+      remoteAtSignIn: $('gf-signin').checked,
+      adminPassword: $('gf-laps').checked ? {
+        enabled: true, account: $('gf-laps-account').value.trim() || 'DHAdmin', length: Number($('gf-laps-length').value),
+        rotateDays: Number($('gf-laps-days').value), afterRevealHours: Number($('gf-laps-after').value),
+      } : null,
+      settings: chosenPolicySettings(),
+      registry: parseRegistry($('gf-registry').value),
+      blockedApps,
+      adminRights: { enabled: $('gfa-on').checked, allowed: lines('gfa-allowed'), keepEntraRoles: $('gfa-entra').checked },
+      browser: {
+        chromeExtensions: lines('gfx-chrome'), edgeExtensions: lines('gfx-edge'), onlyListedExtensions: $('gfx-only').checked,
+        allowedExtensions: lines('gfx-allowed'), blockedSites: lines('gfx-blocked'), allowedSites: lines('gfx-allowed-sites'),
+        noPasswordManager: $('gfx-no-passwords').checked,
+      },
+      printers: extras.printers,
+      wifi: extras.wifi,
+      certificates: extras.certificates,
+    };
+  }
+
+  function editGroup(g) {
+    editing = g;
+    $('group-saved').hidden = true;
+    const p = g.policy;
+    $('gf-title').textContent = g.name;
+    $('gf-name').value = g.name;
+    $('gf-name').disabled = g.isDefault;
+    renderGroupConfigs(g);
+    $('gf-win').value = p.windowsAuto;
+    $('gf-win-days').value = p.windowsDelayDays;
+    $('gf-drivers').checked = p.skipDrivers;
+    $('gf-apps').value = p.appsAuto;
+    $('gf-list').value = (p.appAllowList ?? []).join('\n');
+    $('gf-app-days').value = p.appDelayDays;
+    $('gf-window-on').checked = !!p.window;
     const w = p.window ?? { days: [1, 2, 3, 4, 5], startHour: 22, endHour: 5 };
     $('gf-days').querySelectorAll('input').forEach((b) => { b.checked = w.days.includes(Number(b.value)); });
     $('gf-start').value = w.startHour;
@@ -1084,7 +1119,6 @@
     const days = [...$('gf-days').querySelectorAll('input:checked')].map((b) => Number(b.value));
     if ($('gf-window-on').checked && days.length === 0) { showNotice('Pick at least one day for the maintenance window.'); return; }
     const policy = {
-      windowsManaged: $('gf-managed').checked,
       windowsAuto: $('gf-win').value,
       windowsDelayDays: Number($('gf-win-days').value),
       skipDrivers: $('gf-drivers').checked,
@@ -1092,31 +1126,11 @@
       appAllowList: $('gf-list').value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean),
       appDelayDays: Number($('gf-app-days').value),
       window: $('gf-window-on').checked ? { days, startHour: Number($('gf-start').value), endHour: Number($('gf-end').value) } : null,
-      remoteUnattended: $('gf-unattended').checked,
-      remoteAtSignIn: $('gf-signin').checked,
-      adminPassword: $('gf-laps').checked ? {
-        enabled: true, account: $('gf-laps-account').value.trim() || 'DHAdmin', length: Number($('gf-laps-length').value),
-        rotateDays: Number($('gf-laps-days').value), afterRevealHours: Number($('gf-laps-after').value),
-      } : null,
-      settings: chosenPolicySettings(),
-      registry: [],
-      blockedApps,
-      adminRights: { enabled: $('gfa-on').checked, allowed: lines('gfa-allowed'), keepEntraRoles: $('gfa-entra').checked },
-      browser: {
-        chromeExtensions: lines('gfx-chrome'), edgeExtensions: lines('gfx-edge'), onlyListedExtensions: $('gfx-only').checked,
-        allowedExtensions: lines('gfx-allowed'), blockedSites: lines('gfx-blocked'), allowedSites: lines('gfx-allowed-sites'),
-        noPasswordManager: $('gfx-no-passwords').checked,
-      },
-      printers: extras.printers,
-      wifi: extras.wifi,
-      certificates: extras.certificates,
     };
-    try { policy.registry = parseRegistry($('gf-registry').value); } catch (err) { showNotice(err.message); return; }
     await api(`groups/${editing.id}`, { method: 'PUT', body: JSON.stringify({ name: $('gf-name').value.trim(), policy }) });
     toast(`Saved ${$('gf-name').value.trim()}. Its PCs pick up the changes at their next check-in.`, 'ok');
     await loadGroups();
     editing = state.groups.find((g) => g.id === editing?.id) ?? null;
-    if (editing) { extras.wifi = (editing.policy.wifi ?? []).map((w) => ({ ...w, password: null })); renderExtras(); }
     if (editing) { $('gf-title').textContent = editing.name; drawerTitle(editing.name); }
   });
 
@@ -1700,6 +1714,236 @@
   });
 
   $('if-delete').addEventListener('click', () => { if (editingImage) deleteImage(editingImage); });
+
+  // ---------- Configurations ----------
+
+  const configTypes = {
+    policies: { name: 'Windows settings', icon: 'sliders', blurb: 'Any of about 135 Windows settings, applied as local Group Policy, plus your own registry values.' },
+    'windows-update': { name: 'Windows Update control', icon: 'refresh-cw', blurb: 'Only DeviceHaven installs Windows updates: Windows stops on its own and Settings loses its update buttons.' },
+    printers: { name: 'Printers', icon: 'printer', blurb: 'Network and shared printers, added for everyone who signs in.' },
+    wifi: { name: 'Wi-Fi', icon: 'wifi', blurb: 'Wi-Fi networks saved for every user. Passwords are encrypted and never shown again.' },
+    certificates: { name: 'Certificates', icon: 'badge-check', blurb: 'Public certificates to trust, such as your own root CA.' },
+    browser: { name: 'Chrome and Edge', icon: 'globe', blurb: 'Install or block extensions, block sites, turn off the password manager.' },
+    'admin-rights': { name: 'Local administrators', icon: 'shield', blurb: 'Only the accounts you allow stay in the Administrators group.' },
+    'programs-usb': { name: 'Programs and USB drives', icon: 'ban', blurb: 'Block programs by file name, and allow, make read-only or block USB drives.' },
+    'admin-password': { name: 'Local admin password', icon: 'key-round', blurb: 'A unique password on one admin account per PC, kept here and changed on a schedule.' },
+    'remote-access': { name: 'Remote access', icon: 'screen-share', blurb: 'Connect to the remote screen without asking, and at the sign-in screen.' },
+  };
+  const statusNames = { applied: 'Applied', pending: 'Pending', failed: 'Failed', 'old-agent': 'Agent too old', paused: 'Paused' };
+  const statusClass = { applied: 'approved', pending: '', failed: 'failed', 'old-agent': 'failed', paused: 'paused' };
+  let configFilter = 'all';
+  let editingConfig = null;
+  let configType = null;
+
+  const groupById = (id) => state.groups.find((g) => String(g.id) === String(id));
+  const deviceById = (id) => state.devices.find((d) => d.id === id);
+  function configTargetText(targets) {
+    const inc = targets.filter((t) => !t.exclude), exc = targets.filter((t) => t.exclude);
+    const groups = inc.filter((t) => t.kind === 'group').map((t) => groupById(t.id)?.name ?? 'a deleted group');
+    const pcs = inc.filter((t) => t.kind === 'device').length;
+    const parts = [...groups.slice(0, 3), groups.length > 3 ? `${groups.length - 3} more groups` : null, pcs ? plural(pcs, 'PC') : null].filter(Boolean);
+    return [parts.length ? parts.join(', ') : 'Nowhere yet', exc.length ? `${plural(exc.length, 'exclusion')}` : null];
+  }
+  function statusBar(c) {
+    const n = c.counts;
+    if (c.paused) return el('span', { class: 'pill paused' }, 'Paused');
+    if (!n.total) return el('span', { class: 'muted' }, 'No PCs yet');
+    const seg = (count, cls) => count ? el('span', { class: `seg ${cls}`, style: null }) : null;
+    const bar = el('div', { class: 'status-bar', role: 'img', 'aria-label': `${n.applied} applied, ${n.pending} pending, ${n.failed} failed` },
+      seg(n.applied, 'ok'), seg(n.pending, 'wait'), seg(n.failed, 'bad'));
+    [...bar.children].forEach((x) => { const v = x.classList.contains('ok') ? n.applied : x.classList.contains('wait') ? n.pending : n.failed; x.style.flexGrow = String(v); });
+    return el('div', { class: 'status-cell' }, bar, el('span', { class: 'small muted' },
+      [`${n.applied} of ${n.total} applied`, n.failed ? `${n.failed} failed` : null, n.pending ? `${n.pending} pending` : null].filter(Boolean).join(', ')));
+  }
+
+  async function loadConfigurations() {
+    const [list] = await Promise.all([api('configurations'), state.groups.length ? null : api('groups').then((g) => { state.groups = g; }),
+      state.devices.length ? null : api('devices').then((d) => { state.devices = d; })]);
+    state.configurations = list;
+    const admin = state.me?.role === 'admin';
+    const types = ['all', ...Object.keys(configTypes).filter((t) => list.some((c) => c.type === t))];
+    if (!types.includes(configFilter)) configFilter = 'all';
+    $('cf-filter').replaceChildren(...types.map((t) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(t === configFilter),
+      onclick: () => { configFilter = t; loadConfigurations(); } }, t === 'all' ? 'All' : configTypes[t].name, ' ',
+      el('span', { class: 'count' }, t === 'all' ? list.length : list.filter((c) => c.type === t).length))));
+    const words = $('cf-search').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const shown = list.filter((c) => (configFilter === 'all' || c.type === configFilter)
+      && words.every((w) => `${c.name} ${c.description ?? ''} ${c.typeName}`.toLowerCase().includes(w)));
+    $('configurations').replaceChildren(...shown.map((c) => {
+      const [to, ex] = configTargetText(c.targets);
+      return clickableRow(el('tr', {},
+        el('td', {}, el('span', { class: 'name' }, c.name), c.description ? el('span', { class: 'sub-line' }, c.description) : null),
+        el('td', { class: 'nowrap' }, el('span', { class: 'type-chip' }, icon(configTypes[c.type]?.icon ?? 'sliders', 'sm'), c.typeName)),
+        el('td', {}, to, ex ? el('span', { class: 'sub-line' }, ex) : null),
+        el('td', {}, statusBar(c)),
+        el('td', { class: 'nowrap' }, c.priority >= 90 ? 'High' : c.priority <= 10 ? 'Low' : 'Normal'),
+        el('td', { class: 'nowrap' }, ago(c.updatedAt), el('span', { class: 'sub-line' }, c.updatedBy)),
+        el('td', { class: 'actions-cell' }, moreMenu([
+          { label: admin ? 'Edit' : 'View', icon: admin ? 'pencil' : 'eye', onclick: () => openConfig(c) },
+          { label: 'Status on each PC', icon: 'list', onclick: () => openConfigStatus(c) },
+          admin ? { label: 'Re-apply everywhere', icon: 'refresh-cw', onclick: () => configAction(c, 'reapply') } : null,
+          admin ? { label: c.paused ? 'Resume' : 'Pause', icon: c.paused ? 'play' : 'pause', onclick: () => configAction(c, c.paused ? 'resume' : 'pause') } : null,
+          admin ? { label: 'Duplicate', icon: 'copy', onclick: () => openConfig({ ...c, id: null, name: `${c.name} (copy)` }) } : null,
+          admin ? '-' : null,
+          admin ? { label: 'Delete configuration', icon: 'trash-2', danger: true, onclick: () => deleteConfig(c) } : null,
+        ], `Actions for ${c.name}`))), () => openConfig(c));
+    }));
+    $('no-configurations').hidden = list.length > 0;
+    $('cf-empty-types').replaceChildren(...typeCards((t) => openConfig(null, t)));
+  }
+  $('cf-search').addEventListener('input', () => loadConfigurations());
+
+  function typeCards(onPick) {
+    return Object.entries(configTypes).map(([t, x]) => el('button', { type: 'button', class: 'type-card', onclick: () => onPick(t) },
+      el('span', { class: 'item-icon' }, icon(x.icon)), el('span', {}, el('strong', {}, x.name), el('span', { class: 'small muted' }, x.blurb))));
+  }
+
+  async function configAction(c, action) {
+    if (action === 'pause' && !await ask(`Pause ${c.name}?`, 'Its settings come off every PC it was deployed to until you resume it.', { ok: 'Pause' })) return;
+    await api(`configurations/${c.id}/${action}`, { method: 'POST' });
+    toast(action === 'reapply' ? `Every PC applies ${c.name} again at its next check-in.` : action === 'pause' ? `Paused ${c.name}.` : `Resumed ${c.name}.`, 'ok');
+    loadConfigurations();
+  }
+
+  async function deleteConfig(c) {
+    if (!await ask(`Delete ${c.name}?`, 'Its settings come off every PC it was deployed to. This can\'t be undone.', { ok: 'Delete configuration', danger: true })) return;
+    await api(`configurations/${c.id}`, { method: 'DELETE' });
+    toast(`Deleted ${c.name}.`, 'ok');
+    loadConfigurations();
+  }
+
+  // The settings section for a type lives in #config-library and moves into the editor while it's open.
+  function parkConfigSection() {
+    for (const fs of $('cf-settings').querySelectorAll('fieldset[data-config]')) $('config-library').append(fs);
+  }
+
+  function checkList(container, items, checked, name) {
+    container.replaceChildren(...items.map((x) => el('label', { class: 'check', 'data-text': x.text.toLowerCase() },
+      el('input', { type: 'checkbox', value: x.id, name, checked: checked.has(String(x.id)) ? '' : null }), ` ${x.text}`, x.sub ? el('span', { class: 'muted small' }, ` ${x.sub}`) : null)));
+  }
+  function filterList(input, container) {
+    const t = input.value.trim().toLowerCase();
+    let shown = 0;
+    for (const row of container.children) {
+      const box = row.querySelector('input');
+      row.hidden = !(box.checked || (!t ? shown < 200 : row.dataset.text.includes(t)));
+      if (!row.hidden) shown++;
+    }
+  }
+  $('cf-pc-search').addEventListener('input', () => filterList($('cf-pc-search'), $('cf-pcs')));
+  $('cf-ex-search').addEventListener('input', () => filterList($('cf-ex-search'), $('cf-ex-pcs')));
+
+  async function openConfig(c, presetType = null, presetGroup = null) {
+    if (!state.groups.length) state.groups = await api('groups');
+    if (!state.devices.length) state.devices = await api('devices');
+    editingConfig = c?.id ? c : null;
+    parkConfigSection();
+    $('cf-types').replaceChildren(...typeCards((t) => showConfigBody(t, null, presetGroup)));
+    const title = c?.id ? c.name : 'New configuration';
+    openDrawer($('config-form'), title, { wide: true, onClose: () => { parkConfigSection(); editingConfig = null; configType = null; } });
+    if (c) showConfigBody(c.type, c);
+    else if (presetType) showConfigBody(presetType, null, presetGroup);
+    else { $('cf-pick').hidden = false; $('cf-body').hidden = true; }
+  }
+
+  function showConfigBody(type, c, presetGroup = null) {
+    configType = type;
+    $('cf-pick').hidden = true;
+    $('cf-body').hidden = false;
+    parkConfigSection();
+    const section = $('config-library').querySelector(`fieldset[data-config="${type}"]`);
+    if (section) $('cf-settings').append(section);
+    // A type's own on-switch is implied by choosing the type.
+    $('gfa-on').closest('label').hidden = type === 'admin-rights';
+    $('gf-laps').closest('label').hidden = type === 'admin-password';
+    $('gf-managed').closest('label').hidden = type === 'windows-update';
+    const settings = { ...(c?.settings ?? {}) };
+    if (type === 'admin-rights') settings.adminRights = { enabled: true, keepEntraRoles: true, ...(settings.adminRights ?? {}) };
+    if (type === 'admin-password') settings.adminPassword = { enabled: true, account: 'DHAdmin', length: 20, rotateDays: 30, afterRevealHours: 8, ...(settings.adminPassword ?? {}) };
+    if (type === 'windows-update') settings.windowsManaged = true;
+    fillConfigControls(settings);
+    $('cf-name').value = c?.name ?? (presetGroup ? `${groupById(presetGroup)?.name ?? ''}: ${configTypes[type].name}` : configTypes[type].name);
+    $('cf-desc').value = c?.description ?? '';
+    const targets = c?.targets ?? (presetGroup ? [{ kind: 'group', id: String(presetGroup) }] : []);
+    const pick = (kind, exclude) => new Set(targets.filter((t) => t.kind === kind && !!t.exclude === exclude).map((t) => String(t.id)));
+    const groups = state.groups.map((g) => ({ id: g.id, text: g.name, sub: plural(g.deviceCount ?? 0, 'PC') }));
+    const pcs = state.devices.filter((d) => !d.revoked).map((d) => ({ id: d.id, text: d.hostname, sub: d.groupName ?? '' }));
+    checkList($('cf-groups'), groups, pick('group', false), 'inc-group');
+    checkList($('cf-pcs'), pcs, pick('device', false), 'inc-pc');
+    checkList($('cf-ex-groups'), groups, pick('group', true), 'ex-group');
+    checkList($('cf-ex-pcs'), pcs, pick('device', true), 'ex-pc');
+    $('cf-pc-search').value = ''; $('cf-ex-search').value = '';
+    filterList($('cf-pc-search'), $('cf-pcs'));
+    filterList($('cf-ex-search'), $('cf-ex-pcs'));
+    $('cf-priority').value = String(c?.priority >= 90 ? 90 : c?.priority <= 10 ? 10 : 50);
+    $('cf-paused').checked = !!c?.paused;
+    const readOnly = state.me?.role !== 'admin';
+    $('config-form').querySelectorAll('input, select, textarea, button').forEach((x) => { if (readOnly && x.id !== 'cf-cancel') x.disabled = true; });
+    drawerTitle(c?.id ? c.name : `New configuration: ${configTypes[type].name}`);
+    syncGroupForm();
+  }
+
+  /** The PCs a configuration being edited would reach (for warnings such as Windows Home). */
+  function configScope() {
+    const inc = (name) => new Set([...$('config-form').querySelectorAll(`input[name="${name}"]:checked`)].map((b) => b.value));
+    const groups = inc('inc-group'), pcs = inc('inc-pc'), exGroups = inc('ex-group'), exPcs = inc('ex-pc');
+    return state.devices.filter((d) => !d.revoked && (groups.has(String(d.groupId)) || pcs.has(d.id)) && !exGroups.has(String(d.groupId)) && !exPcs.has(d.id));
+  }
+  $('config-form').addEventListener('change', (e) => { if (e.target.name?.startsWith('inc-') || e.target.name?.startsWith('ex-')) syncManagedUpdates(); });
+
+  $('config-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!configType) return;
+    let settings;
+    try { settings = collectConfigControls(); } catch (err) { showNotice(err.message); return; }
+    if (configType === 'admin-rights') settings.adminRights.enabled = true;
+    const targets = [];
+    for (const [name, kind, exclude] of [['inc-group', 'group', false], ['inc-pc', 'device', false], ['ex-group', 'group', true], ['ex-pc', 'device', true]])
+      for (const b of $('config-form').querySelectorAll(`input[name="${name}"]:checked`)) targets.push({ kind, id: b.value, exclude });
+    const body = {
+      name: $('cf-name').value.trim(), type: configType, description: $('cf-desc').value.trim() || null, settings, targets,
+      priority: Number($('cf-priority').value), paused: $('cf-paused').checked,
+    };
+    const r = await api(editingConfig ? `configurations/${editingConfig.id}` : 'configurations', { method: editingConfig ? 'PUT' : 'POST', body: JSON.stringify(body) });
+    const reach = configScope().length;
+    toast(`Saved ${body.name}. ${body.paused ? 'It\'s paused.' : reach ? `${plural(reach, 'PC')} ${reach === 1 ? 'applies' : 'apply'} it at the next check-in.` : 'It isn\'t deployed anywhere yet.'}`, 'ok');
+    closeDrawer();
+    await loadConfigurations();
+    if (!editingConfig && r?.id && $('view-groups') && !$('view-groups').hidden) loadGroups();
+  });
+  $('cf-cancel').addEventListener('click', () => closeDrawer());
+  $('cf-new').addEventListener('click', () => openConfig(null));
+
+  async function openConfigStatus(c) {
+    const full = await api(`configurations/${c.id}`);
+    const n = { applied: 0, pending: 0, failed: 0 };
+    for (const d of full.devices) n[d.status === 'old-agent' ? 'failed' : d.status] = (n[d.status === 'old-agent' ? 'failed' : d.status] ?? 0) + 1;
+    $('cs-summary').replaceChildren(el('p', { class: 'muted' }, full.devices.length
+      ? `${full.typeName}, deployed to ${plural(full.devices.length, 'PC')}: ${n.applied} applied, ${n.pending} pending, ${n.failed} failed.`
+      : 'It isn\'t deployed to any PC yet.'),
+      state.me?.role === 'admin' ? el('div', { class: 'row-actions left' }, el('button', { type: 'button', class: 'btn', onclick: () => { configAction(c, 'reapply'); closeDrawer(); } }, icon('refresh-cw'), 'Re-apply everywhere')) : null);
+    $('cs-devices').replaceChildren(...full.devices.map((d) => el('tr', {},
+      el('td', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname)),
+      el('td', {}, d.group),
+      el('td', {}, el('span', { class: `pill ${statusClass[d.status] ?? ''}` }, statusNames[d.status] ?? d.status)),
+      el('td', { class: 'wrap-cell' }, d.message ?? ''),
+      el('td', { class: 'nowrap' }, d.lastSeen ? ago(d.lastSeen) : 'Never'))));
+    openDrawer($('config-status'), `${c.name}: status on each PC`, { wide: true });
+  }
+
+  /** The configurations that reach a group, in the group editor. */
+  async function renderGroupConfigs(g) {
+    const list = state.configurations ?? (state.configurations = await api('configurations').catch(() => []));
+    const mine = list.filter((c) => c.targets.some((t) => t.kind === 'group' && String(t.id) === String(g.id) && !t.exclude));
+    $('gf-configs').replaceChildren(...(mine.length ? mine.map((c) => extraRow(configTypes[c.type]?.icon ?? 'sliders', c.name,
+      `${c.typeName}${c.paused ? ', paused' : ''}`, null)) : [el('p', { class: 'muted small item-empty' }, 'No configurations are deployed to this group.')]));
+    for (const [i, c] of mine.entries()) {
+      const row = $('gf-configs').children[i];
+      row.classList.add('clickable');
+      row.addEventListener('click', () => { closeDrawer(); location.hash = 'configurations'; setTimeout(() => openConfig(c), 300); });
+    }
+  }
+  $('gf-new-config').addEventListener('click', () => { const g = editing; closeDrawer(); location.hash = 'configurations'; setTimeout(() => openConfig(null, null, g?.id), 300); });
 
   // ---------- Temporary admin rights ----------
 
@@ -3476,6 +3720,26 @@
   // ---------- Performance tab ----------
 
   let perfRange = '24h';
+  /** The configurations that reach this PC, and how each stands on it. Loaded when the tab first opens. */
+  function deviceConfigsPane(d) {
+    const body = el('div', {}, el('p', { class: 'empty' }, 'Loading…'));
+    const card = el('div', { class: 'card' },
+      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'Configurations on this PC'),
+        el('p', { class: 'muted small' }, 'From its group and from configurations deployed to it by name. The higher priority wins when two set the same thing.'))),
+      body);
+    api(`devices/${d.id}/configurations`).then((list) => {
+      body.replaceChildren(list.length
+        ? simpleTable(['Configuration', 'Type', 'Priority', 'Status', 'Details'], list.map((c) => el('tr', {},
+          el('td', {}, el('a', { class: 'name', href: '#configurations', onclick: () => setTimeout(() => openConfig(state.configurations?.find((x) => x.id === c.id) ?? null), 300) }, c.name)),
+          el('td', {}, c.typeName),
+          el('td', {}, c.priority >= 90 ? 'High' : c.priority <= 10 ? 'Low' : 'Normal'),
+          el('td', {}, el('span', { class: `pill ${statusClass[c.status] ?? ''}` }, statusNames[c.status] ?? c.status)),
+          el('td', { class: 'wrap-cell' }, c.message ?? ''))))
+        : el('div', { class: 'empty-state' }, icon('sliders'), el('strong', {}, 'No configurations reach this PC'), el('span', {}, 'Deploy one to its group or to this PC on the Configurations page.')));
+    }).catch(() => body.replaceChildren(el('p', { class: 'empty' }, 'Couldn\'t load the configurations.')));
+    return card;
+  }
+
   function performancePane(d) {
     const box = el('div', {}, el('div', { class: 'card' }, el('p', { class: 'empty' }, 'Loading…')));
     const draw = async () => {
@@ -3726,7 +3990,7 @@
     // Tabs
     const apps = inv?.apps ?? [];
     const tabs = [
-      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
+      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['configs', 'Configurations'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
       ['software', `Software${apps.length ? ` (${apps.length})` : ''}`], ['hardware', 'Hardware'],
       admin ? ['tools', 'Remote tools'] : null, ['activity', 'Activity'],
     ].filter(Boolean);
@@ -3735,6 +3999,7 @@
       overview: overviewPane(d, inv, detail, probs),
       performance: performancePane(d),
       security: sec ? securityPane(d, sec) : el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The security report couldn\'t be loaded.')),
+      configs: deviceConfigsPane(d),
       updates: updatesPane(d, upd),
       software: softwarePane(inv),
       hardware: hardwarePane(inv),
