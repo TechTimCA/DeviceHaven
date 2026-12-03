@@ -59,6 +59,7 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
         builder.UseSetting("DeviceHaven:EnrollPerMinute", "1000");
         builder.UseSetting("DeviceHaven:LoginPerMinute", "1000");
         builder.UseSetting("DeviceHaven:AlertMonitor", "false");
+        builder.UseSetting("DeviceHaven:VulnerabilityFeeds", "false");
         builder.UseSetting("DeviceHaven:AgentPackageFolder", AgentPackageFolder);
         builder.UseSetting("DeviceHaven:TftpPort", "0");                           // any free port: tests can't use 69
         builder.UseSetting("DeviceHaven:BootHelperFolder", BootHelperFolder);

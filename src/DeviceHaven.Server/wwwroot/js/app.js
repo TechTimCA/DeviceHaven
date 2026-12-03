@@ -284,7 +284,7 @@
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'Technicians',
-    audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender',
+    audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities',
   };
   const oldViews = { console: 'overview', messages: 'devices' };
 
@@ -324,6 +324,7 @@
     if (view === 'reports') loadReport(currentReport);
     if (view === 'security') loadSecurity();
     if (view === 'defender') loadDefender();
+    if (view === 'vulnerabilities') loadVulnerabilities();
     if (view === 'backup') loadBackup();
   }
 
@@ -603,6 +604,10 @@
       bad: (d) => (factsOf(d.id)?.securityUpdates ?? 0) > 0 },
     { key: 'failed', label: 'Failed updates', text: (d) => (factsOf(d.id) ? String(factsOf(d.id).failedUpdates) : ''), sort: (d) => factsOf(d.id)?.failedUpdates ?? null,
       bad: (d) => (factsOf(d.id)?.failedUpdates ?? 0) > 0 },
+    { key: 'vulns', label: 'Known vulnerabilities', short: 'Vulnerabilities',
+      text: (d) => { const f = factsOf(d.id); if (f?.vulnerabilities == null) return ''; return f.vulnerabilities ? `${f.vulnerabilities}${f.exploitedVulnerabilities ? ` (${f.exploitedVulnerabilities} exploited)` : ''}` : 'None'; },
+      sort: (d) => { const f = factsOf(d.id); return f?.vulnerabilities == null ? null : f.exploitedVulnerabilities * 100000 + f.vulnerabilities; },
+      bad: (d) => (factsOf(d.id)?.exploitedVulnerabilities ?? 0) > 0, warn: (d) => (factsOf(d.id)?.vulnerabilities ?? 0) > 0 },
     { key: 'reboot', label: 'Restart needed', text: (d) => (factsOf(d.id) ? (factsOf(d.id).rebootPending ? 'Yes' : 'No') : ''), warn: (d) => factsOf(d.id)?.rebootPending === true },
     { key: 'lastScan', label: 'Last update scan', text: (d) => (factsOf(d.id)?.updatesAt ? ago(factsOf(d.id).updatesAt) : ''), sort: (d) => (factsOf(d.id)?.updatesAt ? -new Date(factsOf(d.id).updatesAt) : null) },
     { key: 'agent', label: 'Agent version', short: 'Agent', text: (d) => d.agentVersion ?? '',
@@ -2249,6 +2254,219 @@
     }
   }
   $('gf-new-config').addEventListener('click', () => { const g = editing; closeDrawer(); location.hash = 'configurations'; setTimeout(() => openConfig(null, null, g?.id), 300); });
+
+  // ---------- Vulnerabilities ----------
+
+  const vulnSevNames = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', unknown: 'Not rated' };
+  const vulnSevClass = { critical: 'critical', high: 'bad', medium: 'important', low: '', unknown: '' };
+  const vulnSevRank = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0 };
+  const vulnSevPill = (s, score) => el('span', { class: `pill ${vulnSevClass[s] ?? ''}`, title: score != null ? `CVSS ${score.toFixed(1)}` : 'No CVSS score yet' },
+    vulnSevNames[s] ?? s, score != null ? ` ${score.toFixed(1)}` : '');
+  const vulnExploitedPill = (x) => (x.exploited
+    ? el('span', { class: 'pill critical', title: x.ransomware ? 'Used in real attacks, including ransomware (CISA)' : 'Used in real attacks' }, x.ransomware ? 'Exploited, ransomware' : 'Exploited')
+    : null);
+  const vulnCveLink = (id) => el('a', { href: `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(id)}`, target: '_blank', rel: 'noopener', class: 'name nowrap' }, id);
+  const vulnSourceNames = { msrc: 'Microsoft security updates', nvd: 'NVD (apps)', kev: 'CISA exploited list' };
+  let vulnReport = null;
+  let vulnTab = 'fixes';
+
+  async function loadVulnerabilities() {
+    try { vulnReport = await api('vulnerabilities'); } catch { return; }
+    renderVulnerabilities();
+  }
+
+  function vulnFilter(x, devices) {
+    const sev = $('vu-sev').value;
+    const term = $('vu-search').value.trim().toLowerCase();
+    const worst = x.worstSeverity ?? x.severity;
+    return (!sev || (sev === 'critical' ? worst === 'critical' : vulnSevRank[worst] >= vulnSevRank[sev]))
+      && (!$('vu-exploited').checked || (x.exploited === true || x.exploited > 0))
+      && (!term || `${x.cve ?? ''} ${x.productName} ${x.title ?? ''} ${devices.map((d) => d.hostname).join(' ')}`.toLowerCase().includes(term));
+  }
+
+  function renderVulnerabilities() {
+    const r = vulnReport;
+    if (!r) return;
+    const s = r.summary;
+    const admin = state.me?.role === 'admin';
+    const stat = (name, label, value, cls, note) => el('div', { class: 'card stat' }, el('div', { class: 'label' }, icon(name), label), el('div', { class: `value ${cls}` }, value), el('div', { class: 'note' }, note));
+    $('vu-stats').replaceChildren(
+      stat('monitor', 'PCs affected', `${s.affected}`, s.affected ? 'warn' : s.hasData ? 'ok' : '', `Of ${plural(s.devices, 'PC')}`),
+      stat('triangle-alert', 'Actively exploited', `${s.exploited}`, s.exploited ? 'bad' : s.hasData ? 'ok' : '', 'Used in real attacks: fix these first'),
+      stat('shield', 'Critical', `${s.critical}`, s.critical ? 'bad' : '', 'CVSS 9.0 or higher'),
+      stat('clock', 'Out of support', `${s.unsupported}`, s.unsupported ? 'warn' : '', 'PCs on a Windows version that gets no more fixes'));
+    $('nav-vulns').textContent = s.exploited;
+    $('nav-vulns').hidden = !s.exploited;
+
+    const un = $('vu-unsupported');
+    un.hidden = !r.unsupportedDevices.length;
+    if (r.unsupportedDevices.length) {
+      un.replaceChildren(icon('triangle-alert'), el('div', {}, el('strong', {}, `${plural(r.unsupportedDevices.length, 'PC')} on a Windows version Microsoft no longer fixes: `),
+        ...r.unsupportedDevices.slice(0, 8).flatMap((d, i) => [i ? ', ' : '', el('a', { href: `#device/${d.id}` }, d.hostname), ` (${d.product ?? 'build'} ${d.build})`]),
+        r.unsupportedDevices.length > 8 ? ` and ${r.unsupportedDevices.length - 8} more` : '',
+        '. Upgrade them to a supported version (an Imaging reinstall or a feature update).'));
+    }
+
+    $('vuc-fixes').textContent = r.fixes.length;
+    $('vuc-cves').textContent = r.items.length;
+    $('vu-tabs').querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === vulnTab)));
+
+    const fixBtn = (f) => (admin && (f.kind === 'windows' || f.winget)
+      ? el('button', { type: 'button', class: 'btn small', onclick: (e) => { e.stopPropagation(); fixVuln(f.product, f.productName, null); } }, icon('wrench'), 'Fix')
+      : null);
+    let rows;
+    if (vulnTab === 'fixes') {
+      $('vu-head').replaceChildren(...['Fix', 'Affected PCs', 'Vulnerabilities', 'Worst', ''].map((h) => el('th', {}, h)));
+      rows = r.fixes.filter((f) => vulnFilter(f, f.deviceList)).map((f) => clickableRow(el('tr', {},
+        el('td', {}, el('span', { class: 'name' }, f.productName), el('span', { class: 'sub-line' }, f.fix)),
+        el('td', {}, String(f.devices)),
+        el('td', {}, plural(f.cves, 'vulnerability', 'vulnerabilities'), f.exploited ? el('span', { class: 'pill critical' }, `${f.exploited} exploited`) : null),
+        el('td', {}, vulnSevPill(f.worstSeverity)),
+        el('td', { class: 'actions-cell' }, fixBtn(f))), () => openVulnDetail(f, null)));
+    } else {
+      $('vu-head').replaceChildren(...['Vulnerability', 'Affects', 'Severity', '', 'PCs', 'Published'].map((h) => el('th', {}, h)));
+      const shown = r.items.filter((x) => vulnFilter(x, x.devices));
+      rows = shown.slice(0, 500).map((x) => clickableRow(el('tr', {},
+        el('td', { class: 'wrap-cell' }, vulnCveLink(x.cve), el('span', { class: 'sub-line' }, x.title ?? '')),
+        el('td', { class: 'nowrap' }, x.productName),
+        el('td', { class: 'nowrap' }, vulnSevPill(x.severity, x.score)),
+        el('td', { class: 'nowrap' }, vulnExploitedPill(x)),
+        el('td', {}, String(x.devices.length)),
+        el('td', { class: 'nowrap' }, x.published ? new Date(x.published).toLocaleDateString([], { dateStyle: 'medium' }) : '–')), () => openVulnDetail(null, x)));
+      if (shown.length > 500) rows.push(el('tr', {}, el('td', { colspan: 6, class: 'muted' }, `Showing the worst 500 of ${shown.length}. Search or filter to narrow it down.`)));
+    }
+    $('vu-rows').replaceChildren(...rows);
+
+    const empty = $('vu-empty');
+    empty.hidden = rows.length > 0;
+    $('vu-table').hidden = rows.length === 0;
+    if (!rows.length) {
+      empty.replaceChildren(...(!r.enabled
+        ? [icon('bug'), el('strong', {}, 'Vulnerability lookups are off'), el('span', {}, 'Turn them on under Data sources to check your PCs.')]
+        : !s.hasData
+          ? [icon('clock'), el('strong', {}, r.refreshing ? 'Downloading vulnerability data…' : 'No vulnerability data yet'),
+            el('span', {}, r.refreshing ? 'The first download takes a few minutes (longer without an NVD API key). This page fills in when it\'s done.'
+              : 'The server downloads it a few minutes after it starts. Choose Check now to start straight away.')]
+          : r.items.length
+            ? [icon('search'), el('strong', {}, 'Nothing matches'), el('span', {}, 'Try another filter or search.')]
+            : [icon('shield-check'), el('strong', {}, 'No known vulnerabilities'), el('span', {}, 'Every PC is on a fixed version of Windows and of the apps DeviceHaven checks.')]));
+    }
+
+    $('vu-feeds').replaceChildren(...r.feeds.flatMap((f, i) => [i ? ' · ' : 'Data: ',
+      el('span', { class: f.ok ? '' : f.checkedAt ? 'bad-text' : '' },
+        `${vulnSourceNames[f.source] ?? f.source} ${f.checkedAt ? (f.ok ? `checked ${ago(f.checkedAt).toLowerCase()}` : `failed ${ago(f.checkedAt).toLowerCase()}: ${f.error}`) : 'not checked yet'}`)]),
+      r.refreshing ? ' · Checking now…' : '');
+    if (r.refreshing) setTimeout(() => { if (!$('view-vulnerabilities').hidden) loadVulnerabilities(); }, 15000);
+  }
+
+  function openVulnDetail(f, x) {
+    const devices = f ? f.deviceList : x.devices;
+    const admin = state.me?.role === 'admin';
+    const product = f ? f.product : x.product;
+    const name = f ? f.productName : x.productName;
+    const canFix = admin && (product.startsWith('windows:') || (f ? f.winget : r0(product)?.winget));
+    function r0(p) { return vulnReport?.fixes.find((y) => y.product === p); }
+    const related = f ? vulnReport.items.filter((i) => i.product === f.product) : [];
+    $('vu-detail').replaceChildren(...[
+      x ? el('div', {}, el('p', {}, x.title ?? 'No description yet.'),
+        el('p', {}, vulnSevPill(x.severity, x.score), ' ', vulnExploitedPill(x), ' ', el('a', { href: `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(x.cve)}`, target: '_blank', rel: 'noopener' }, 'Details on the NVD'))) : null,
+      el('div', { class: 'callout' }, icon('wrench'), el('div', {}, el('strong', {}, 'Fix: '), f ? f.fix : x.fix,
+        product.startsWith('windows:') ? '. PCs that haven\'t found the update yet are asked to scan first; with Windows Update control on, approving it is what lets it install.' : '.')),
+      canFix ? el('div', { class: 'row-actions left' }, el('button', { type: 'button', class: 'btn primary', onclick: () => fixVuln(product, name, null) }, icon('wrench'), `Fix on ${plural(devices.length, 'PC')}`)) : null,
+      el('h3', { class: 'small-head' }, `PCs (${devices.length})`),
+      simpleTable(['PC', 'Installed', ''], devices.map((d) => el('tr', {},
+        el('td', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname)),
+        el('td', {}, d.installed ?? '–'),
+        el('td', { class: 'actions-cell' }, canFix ? el('button', { type: 'button', class: 'btn small', onclick: () => fixVuln(product, name, [d.id]) }, 'Fix this PC') : null)))),
+      related.length ? el('h3', { class: 'small-head' }, `Vulnerabilities this fixes (${related.length})`) : null,
+      related.length ? simpleTable(['Vulnerability', 'Severity', ''], related.slice(0, 200).map((i) => el('tr', {},
+        el('td', { class: 'wrap-cell' }, vulnCveLink(i.cve), el('span', { class: 'sub-line' }, i.title ?? '')),
+        el('td', { class: 'nowrap' }, vulnSevPill(i.severity, i.score)),
+        el('td', { class: 'nowrap' }, vulnExploitedPill(i))))) : null].filter(Boolean));
+    openDrawer($('vu-detail'), x ? `${x.cve}: ${name}` : name, { wide: true });
+  }
+
+  async function fixVuln(product, name, deviceIds) {
+    const n = deviceIds?.length;
+    const windows = product.startsWith('windows:');
+    if (!(await ask(n === 1 ? `Fix ${name} on ${hostOf(deviceIds[0])}?` : `Fix ${name} on every affected PC?`,
+      windows ? 'Approves the waiting Windows security updates. PCs that haven\'t found them yet scan first, and you approve again once they show up. PCs may need a restart, which follows each group\'s restart rules.'
+        : `Updates ${name} with winget. It may close briefly on the PC if it's open.`, { ok: 'Fix' }))) return;
+    let r;
+    try { r = await api('vulnerabilities/fix', { method: 'POST', body: JSON.stringify({ product, deviceIds }) }); } catch { return; }
+    const bits = [];
+    if (r.installs) bits.push(`approved ${plural(r.installs, 'install')}`);
+    if (r.direct) bits.push(`sent the update to ${plural(r.direct, 'PC')}`);
+    if (r.scans) bits.push(`asked ${plural(r.scans, 'PC')} to scan for the update first`);
+    toast(bits.length ? `${name}: ${bits.join(', ')}. ${r.scans ? 'Come back after the scan and fix again to approve it.' : 'It happens at each PC\'s next check-in.'}`
+      : `${name}: the updates were already approved.`, 'ok', !!r.scans);
+    closeDrawer();
+    loadVulnerabilities();
+  }
+
+  $('vu-tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-tab]');
+    if (!b) return;
+    vulnTab = b.dataset.tab;
+    renderVulnerabilities();
+  });
+  for (const id of ['vu-sev', 'vu-exploited']) $(id).addEventListener('change', renderVulnerabilities);
+  $('vu-search').addEventListener('input', renderVulnerabilities);
+  $('vu-refresh').addEventListener('click', async () => {
+    try { await api('vulnerabilities/refresh', { method: 'POST' }); } catch { return; }
+    toast('Checking for new vulnerability data. This page updates when it\'s done.', 'ok');
+    setTimeout(loadVulnerabilities, 1500);
+  });
+  $('vu-sources-btn').addEventListener('click', () => {
+    const r = vulnReport;
+    $('vus-enabled').checked = r?.enabled ?? true;
+    $('vus-key').value = '';
+    $('vus-clear').checked = false;
+    $('vus-clear-row').hidden = !r?.nvdKey;
+    $('vus-key').placeholder = r?.nvdKey ? 'A key is saved. Type a new one to replace it' : 'Paste your key';
+    $('vus-coverage').textContent = `${(r?.coverage ?? []).join(', ')}. Apps are matched by name and version from each PC's installed programs list.`;
+    openDrawer($('vu-settings'), 'Vulnerability data sources');
+  });
+  $('vus-cancel').addEventListener('click', () => closeDrawer());
+  $('vu-settings').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const key = $('vus-key').value.trim();
+    const body = { enabled: $('vus-enabled').checked, nvdApiKey: $('vus-clear').checked ? '' : key || null };
+    try { await api('vulnerabilities/settings', { method: 'PUT', body: JSON.stringify(body) }); } catch { return; }
+    toast(body.enabled ? 'Saved. Lookups are on.' : 'Saved. Lookups are off; the data already downloaded stays.', 'ok');
+    closeDrawer();
+    loadVulnerabilities();
+  });
+
+  /** The PC page's Vulnerabilities tab. */
+  function deviceVulnsPane(d) {
+    const body = el('div', {}, el('p', { class: 'empty' }, 'Loading…'));
+    const card = el('div', { class: 'card' },
+      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'Known vulnerabilities'),
+        el('p', { class: 'muted small' }, 'In this PC\'s Windows build and the apps DeviceHaven checks. Actively exploited ones first.'))),
+      body);
+    api(`devices/${d.id}/vulnerabilities`).then((v) => {
+      const admin = state.me?.role === 'admin';
+      const notes = [];
+      if (v.windowsSupported === false) notes.push(el('div', { class: 'callout warn' }, icon('triangle-alert'), el('div', {}, `Windows build ${v.windowsBuild} no longer gets security fixes from Microsoft. Upgrade it to a supported version.`)));
+      if (!v.hasData) { body.replaceChildren(el('div', { class: 'empty-state' }, icon('clock'), el('strong', {}, 'No vulnerability data yet'), el('span', {}, 'See the Vulnerabilities page.'))); return; }
+      if (!v.items.length) { body.replaceChildren(...notes, el('div', { class: 'empty-state' }, icon('shield-check'), el('strong', {}, 'No known vulnerabilities'), el('span', {}, `Windows ${v.windowsBuild ?? ''} and its checked apps are on fixed versions.`))); return; }
+      body.replaceChildren(...notes,
+        el('div', { class: 'row-actions left vu-pc-fixes' }, ...(v.fixes ?? []).map((p) => {
+          const ex = p.exploited;
+          return el('div', { class: 'vu-fix' }, el('div', {}, el('strong', {}, p.productName), el('span', { class: 'sub-line' }, `${plural(p.cves, 'vulnerability', 'vulnerabilities')}${ex ? `, ${ex} exploited` : ''}. ${p.fix}.`)),
+            admin
+              ? el('button', { type: 'button', class: 'btn small', onclick: () => fixVuln(p.product, p.productName, [d.id]) }, icon('wrench'), 'Fix') : null);
+        })),
+        simpleTable(['Vulnerability', 'Affects', 'Installed', 'Severity', ''], v.items.slice(0, 300).map((i) => el('tr', {},
+          el('td', { class: 'wrap-cell' }, vulnCveLink(i.cve), el('span', { class: 'sub-line' }, i.title ?? '')),
+          el('td', { class: 'nowrap' }, i.productName),
+          el('td', { class: 'nowrap' }, i.devices[0]?.installed ?? '–'),
+          el('td', { class: 'nowrap' }, vulnSevPill(i.severity, i.score)),
+          el('td', { class: 'nowrap' }, vulnExploitedPill(i))))));
+    }).catch(() => body.replaceChildren(el('p', { class: 'empty' }, 'Couldn\'t load the vulnerabilities.')));
+    return card;
+  }
 
   // ---------- Temporary admin rights ----------
 
@@ -4295,7 +4513,7 @@
     // Tabs
     const apps = inv?.apps ?? [];
     const tabs = [
-      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['configs', 'Configurations'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
+      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['vulns', factsOf(d.id)?.vulnerabilities ? `Vulnerabilities (${factsOf(d.id).vulnerabilities})` : 'Vulnerabilities'], ['configs', 'Configurations'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
       ['software', `Software${apps.length ? ` (${apps.length})` : ''}`], ['hardware', 'Hardware'],
       admin ? ['tools', 'Remote tools'] : null, ['activity', 'Activity'],
     ].filter(Boolean);
@@ -4305,6 +4523,7 @@
       performance: performancePane(d),
       security: sec ? securityPane(d, sec) : el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The security report couldn\'t be loaded.')),
       configs: deviceConfigsPane(d),
+      vulns: deviceVulnsPane(d),
       updates: updatesPane(d, upd),
       software: softwarePane(inv),
       hardware: hardwarePane(inv),

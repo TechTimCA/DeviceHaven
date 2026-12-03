@@ -840,3 +840,16 @@ th[aria-sort=ascending], th[aria-sort=descending] { color: var(--ink); }
 :root.compact-lists td .sub-line { display: none; }
 :root.compact-lists .dev-name .os { width: 22px; height: 22px; }
 #dv-table .dev-name > div { min-width: 210px; }
+
+/* ---------- Vulnerabilities ---------- */
+.badge.bad { background: #DC2626; color: #fff; }
+.bad-text { color: var(--bad); }
+#vu-unsupported { margin-bottom: 16px; }
+#vu-unsupported a { color: inherit; font-weight: 600; }
+label.check.vu-only { white-space: nowrap; }
+#vu-feeds { margin: 10px 2px 0; }
+#vu-detail .callout { margin: 12px 0; }
+#vu-detail .small-head, #vu-settings .small-head { margin: 18px 0 8px; font-size: 13.5px; }
+.vu-pc-fixes { flex-direction: column; align-items: stretch; gap: 8px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.vu-fix { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.vu-fix .sub-line { margin-top: 2px; }

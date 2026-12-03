@@ -450,6 +450,53 @@ public sealed class Database
             views.ExecuteNonQuery();
         }
 
+        // Version 0.13: vulnerability data from Microsoft, the NVD and CISA, matched to each PC's Windows build and apps.
+        using (var vulns = connection.CreateCommand())
+        {
+            vulns.CommandText = """
+                CREATE TABLE IF NOT EXISTS vuln_cves (
+                    id          TEXT PRIMARY KEY,
+                    title       TEXT,
+                    score       REAL,
+                    severity    TEXT NOT NULL,
+                    exploited   INTEGER NOT NULL DEFAULT 0,
+                    published   TEXT,
+                    updated_at  TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS vuln_windows (
+                    cve             TEXT NOT NULL,
+                    build           INTEGER NOT NULL,
+                    fixed_revision  INTEGER NOT NULL,
+                    kb              TEXT,
+                    product         TEXT,
+                    doc             TEXT NOT NULL,
+                    released        TEXT,
+                    PRIMARY KEY (cve, build)
+                );
+                CREATE INDEX IF NOT EXISTS vuln_windows_doc ON vuln_windows (doc);
+                CREATE TABLE IF NOT EXISTS vuln_app_ranges (
+                    cve         TEXT NOT NULL,
+                    product     TEXT NOT NULL,
+                    exact       TEXT,
+                    start_incl  TEXT,
+                    start_excl  TEXT,
+                    end_incl    TEXT,
+                    end_excl    TEXT
+                );
+                CREATE INDEX IF NOT EXISTS vuln_app_ranges_product ON vuln_app_ranges (product, cve);
+                CREATE TABLE IF NOT EXISTS vuln_kev (
+                    cve         TEXT PRIMARY KEY,
+                    added       TEXT,
+                    ransomware  INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS vuln_feed_state (
+                    key    TEXT PRIMARY KEY,
+                    value  TEXT NOT NULL
+                );
+                """;
+            vulns.ExecuteNonQuery();
+        }
+
         // Version 0.11: updates you've declined everywhere.
         using (var declines = connection.CreateCommand())
         {

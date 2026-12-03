@@ -75,6 +75,13 @@ builder.Services.AddSingleton<AgentPackage>();
 builder.Services.AddSingleton<AgentUpdateRules>();
 builder.Services.AddSingleton<RemoteRelay>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AlertMonitor>());
+builder.Services.AddHttpClient(DeviceHaven.Server.Vulnerabilities.VulnFeeds.HttpClientName, c =>
+{
+    c.Timeout = TimeSpan.FromMinutes(3);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("DeviceHaven/" + (typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0"));
+});
+builder.Services.AddSingleton<DeviceHaven.Server.Vulnerabilities.VulnFeeds>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Vulnerabilities.VulnFeeds>());
 builder.Services.AddSingleton(sp => new CertificateProvider(
     dataDirectory, sp.GetRequiredService<IDataProtectionProvider>(), sp.GetRequiredService<ILogger<CertificateProvider>>()));
 

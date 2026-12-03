@@ -55,6 +55,12 @@ public sealed class ServerOptions
     /// <summary>Checks for problems and sends alerts once a minute. Tests switch it off and run checks themselves.</summary>
     public bool AlertMonitor { get; set; } = true;
 
+    /// <summary>
+    /// Downloads vulnerability data (Microsoft security updates, the NVD, CISA's known exploited list) every
+    /// 12 hours. Tests switch it off; it can also be turned off in the console.
+    /// </summary>
+    public bool VulnerabilityFeeds { get; set; } = true;
+
     public string ResolveDataDirectory()
     {
         var dir = DataDirectory;
