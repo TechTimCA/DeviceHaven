@@ -411,6 +411,27 @@ public sealed class Database
             perf.ExecuteNonQuery();
         }
 
+        // Version 0.12: configurations, each aimed at groups and PCs.
+        using (var configurations = connection.CreateCommand())
+        {
+            configurations.CommandText = """
+                CREATE TABLE IF NOT EXISTS configurations (
+                    id          INTEGER PRIMARY KEY,
+                    name        TEXT NOT NULL,
+                    type        TEXT NOT NULL,
+                    description TEXT,
+                    settings    TEXT NOT NULL,
+                    targets     TEXT NOT NULL,
+                    paused      INTEGER NOT NULL DEFAULT 0,
+                    priority    INTEGER NOT NULL DEFAULT 50,
+                    revision    INTEGER NOT NULL DEFAULT 1,
+                    updated_at  TEXT NOT NULL,
+                    updated_by  TEXT NOT NULL
+                );
+                """;
+            configurations.ExecuteNonQuery();
+        }
+
         // Version 0.11: updates you've declined everywhere.
         using (var declines = connection.CreateCommand())
         {

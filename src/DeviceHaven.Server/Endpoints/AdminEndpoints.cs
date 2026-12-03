@@ -425,6 +425,7 @@ public static class AdminEndpoints
         MonitoringEndpoints.MapMonitoringAdmin(admin);
         AutomationEndpoints.MapAutomationAdmin(admin);
         LostEndpoints.MapLostAdmin(admin);
+        ConfigurationEndpoints.MapConfigurationAdmin(admin);
         BackupEndpoints.MapBackupAdmin(admin);
         ImagingEndpoints.MapNetworkBootAdmin(admin);
 
@@ -741,7 +742,7 @@ public static class AdminEndpoints
         && origin.Scheme == Uri.UriSchemeHttps;
 
     /// <summary>Why a blocked-program entry can't be used, so the console can say so instead of dropping it.</summary>
-    private static string? BlockedAppProblem(UpdatePolicy? policy)
+    internal static string? BlockedAppProblem(UpdatePolicy? policy)
     {
         foreach (var raw in policy?.BlockedApps ?? [])
         {

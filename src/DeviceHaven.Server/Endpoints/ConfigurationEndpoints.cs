@@ -1,0 +1,182 @@
+using System.Globalization;
+using DeviceHaven.Server.Data;
+using DeviceHaven.Server.Security;
+using DeviceHaven.Shared;
+
+namespace DeviceHaven.Server.Endpoints;
+
+public sealed record ConfigurationRequest(
+    string? Name, string? Type, string? Description, UpdatePolicy? Settings, IReadOnlyList<ConfigurationTarget>? Targets, bool Paused = false, int Priority = 50);
+
+/// <summary>How one configuration stands on one PC.</summary>
+public sealed record ConfigurationDeviceStatus(Guid Id, string Hostname, string Group, DateTimeOffset? LastSeen, string Status, string? Message);
+
+/// <summary>Configurations: settings built once and deployed to any groups and PCs, with each PC's status.</summary>
+public static class ConfigurationEndpoints
+{
+    public static class States
+    {
+        public const string Applied = "applied";
+        public const string Pending = "pending";   // waiting for the PC to check in and apply it
+        public const string Failed = "failed";
+        public const string OldAgent = "old-agent";
+    }
+
+    public static void MapConfigurationAdmin(RouteGroupBuilder admin)
+    {
+        admin.MapGet("/configuration-types", () => ConfigurationTypes.Names.Select(t => new { id = t.Key, name = t.Value }));
+
+        admin.MapGet("/configurations", (Store store) =>
+        {
+            var statuses = Statuses(store);
+            return store.ListConfigurations().Select(c =>
+            {
+                var mine = statuses.GetValueOrDefault(c.Id) ?? [];
+                return new
+                {
+                    c.Id, c.Name, c.Type, TypeName = ConfigurationTypes.Names[c.Type], c.Description, Settings = WifiSecrets.ForConsole(c.Settings),
+                    c.Targets, c.Paused, c.Priority, c.Revision, c.UpdatedAt, c.UpdatedBy,
+                    Counts = new
+                    {
+                        Total = mine.Count,
+                        Applied = mine.Count(s => s.Status == States.Applied),
+                        Pending = mine.Count(s => s.Status == States.Pending),
+                        Failed = mine.Count(s => s.Status is States.Failed or States.OldAgent),
+                    },
+                };
+            });
+        });
+
+        admin.MapGet("/configurations/{id:long}", (long id, Store store) =>
+            store.GetConfiguration(id) is { } c
+                ? Results.Ok(new { c.Id, c.Name, c.Type, TypeName = ConfigurationTypes.Names[c.Type], c.Description, Settings = WifiSecrets.ForConsole(c.Settings),
+                    c.Targets, c.Paused, c.Priority, c.Revision, c.UpdatedAt, c.UpdatedBy, Devices = Statuses(store).GetValueOrDefault(id) ?? [] })
+                : Results.NotFound());
+
+        // Which configurations reach one PC, and how each stands there.
+        admin.MapGet("/devices/{id:guid}/configurations", (Guid id, Store store) =>
+        {
+            var statuses = Statuses(store, id);
+            return store.ListConfigurations().Where(c => statuses.ContainsKey(c.Id)).Select(c =>
+            {
+                var s = statuses[c.Id][0];
+                return new { c.Id, c.Name, c.Type, TypeName = ConfigurationTypes.Names[c.Type], c.Paused, c.Priority, s.Status, s.Message };
+            });
+        });
+
+        admin.MapPost("/configurations", (ConfigurationRequest request, Store store, WifiSecrets wifi) => Save(null, request, store, wifi));
+        admin.MapPut("/configurations/{id:long}", (long id, ConfigurationRequest request, Store store, WifiSecrets wifi) =>
+            store.GetConfiguration(id) is null ? Results.NotFound() : Save(id, request, store, wifi));
+
+        admin.MapPost("/configurations/{id:long}/{action}", (long id, string action, Store store) =>
+        {
+            if (store.GetConfiguration(id) is not { } c) return Results.NotFound();
+            var done = action switch
+            {
+                "pause" => store.SetConfigurationState(id, true, true, AdminEndpoints.Actor!),
+                "resume" => store.SetConfigurationState(id, false, true, AdminEndpoints.Actor!),
+                "reapply" => store.SetConfigurationState(id, null, true, AdminEndpoints.Actor!),
+                _ => (bool?)null,
+            };
+            if (done is null) return Results.NotFound();
+            store.Audit(AdminEndpoints.Actor, $"configuration.{action}", c.Name);
+            return Results.NoContent();
+        });
+
+        admin.MapDelete("/configurations/{id:long}", (long id, Store store) =>
+        {
+            if (store.GetConfiguration(id) is not { } c || !store.DeleteConfiguration(id)) return Results.NotFound();
+            store.Audit(AdminEndpoints.Actor, "configuration.deleted", c.Name, "Its settings come off the PCs it was deployed to");
+            return Results.NoContent();
+        });
+    }
+
+    private static IResult Save(long? id, ConfigurationRequest r, Store store, WifiSecrets wifi)
+    {
+        var existing = id is null ? null : store.GetConfiguration(id.Value);
+        var type = existing?.Type ?? r.Type ?? "";
+        if (!ConfigurationTypes.IsKnown(type)) return AgentEndpoints.Error(400, "type", "Choose what kind of configuration this is.");
+        var name = r.Name?.Trim() ?? "";
+        if (name.Length is 0 or > 100) return AgentEndpoints.Error(400, "name", "Give the configuration a name of up to 100 characters.");
+        if (r.Description is { Length: > 500 }) return AgentEndpoints.Error(400, "description", "The description can be up to 500 characters.");
+
+        var groups = store.ListGroups().Select(g => g.Id.ToString(CultureInfo.InvariantCulture)).ToHashSet();
+        var devices = store.ListDevices().Where(d => !d.Revoked).Select(d => d.Id.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var targets = new List<ConfigurationTarget>();
+        foreach (var t in r.Targets ?? [])
+        {
+            var ok = t.Kind == TargetKinds.Group ? groups.Contains(t.Id) : t.Kind == TargetKinds.Device && devices.Contains(t.Id);
+            if (!ok) return AgentEndpoints.Error(400, "targets", "One of the chosen groups or PCs no longer exists.");
+            targets.Add(t with { Id = t.Kind == TargetKinds.Device ? Guid.Parse(t.Id).ToString() : t.Id });
+        }
+        if (targets.Count > 500) return AgentEndpoints.Error(400, "targets", "A configuration can name up to 500 groups and PCs. Use a group for more.");
+
+        var settings = ConfigurationTypes.Keep(type, r.Settings ?? UpdatePolicy.Default);
+        if (AdminEndpoints.BlockedAppProblem(settings) is { } blocked) return AgentEndpoints.Error(400, "invalid_app", blocked);
+        if (settings.Browser?.Problem() is { } browser) return AgentEndpoints.Error(400, "invalid_browser", browser);
+        if (type == ConfigurationTypes.Wifi)
+        {
+            var (sealedPolicy, error) = wifi.Seal(settings, existing?.Settings ?? UpdatePolicy.Default);
+            if (error is not null) return AgentEndpoints.Error(400, "invalid_wifi", error);
+            settings = sealedPolicy;
+        }
+
+        var saved = store.SaveConfiguration(id, new ConfigurationSave(name, type, settings, targets, string.IsNullOrWhiteSpace(r.Description) ? null : r.Description.Trim(),
+            r.Paused, r.Priority), AdminEndpoints.Actor!);
+        store.Audit(AdminEndpoints.Actor, id is null ? "configuration.created" : "configuration.changed", name,
+            $"{ConfigurationTypes.Names[type]}; for {targets.Count(t => !t.Exclude)} target(s), {targets.Count(t => t.Exclude)} excluded{(r.Paused ? "; paused" : "")}");
+        return Results.Ok(new { id = saved });
+    }
+
+    /// <summary>For each configuration, the PCs it reaches and how it stands on each (one PC only, if given).</summary>
+    internal static Dictionary<long, List<ConfigurationDeviceStatus>> Statuses(Store store, Guid? onlyDevice = null)
+    {
+        var configurations = store.ListConfigurations();
+        var devices = store.ListDevices().Where(d => !d.Revoked && (onlyDevice is null || d.Id == onlyDevice)).ToDictionary(d => d.Id);
+        var security = store.ListDeviceSecurity(onlyDevice).ToDictionary(s => s.Id);
+        var result = new Dictionary<long, List<ConfigurationDeviceStatus>>();
+        foreach (var c in configurations)
+        {
+            var list = new List<ConfigurationDeviceStatus>();
+            foreach (var d in devices.Values.Where(d => Store.Targets(c, d.Id, d.GroupId)))
+            {
+                var pc = security.GetValueOrDefault(d.Id);
+                var (status, message) = c.Paused ? ("paused", "Paused: its settings are off this PC") : State(c, pc);
+                list.Add(new ConfigurationDeviceStatus(d.Id, d.Hostname, d.GroupName ?? "Everyone", d.LastSeen, status, message));
+            }
+            if (list.Count > 0 || onlyDevice is null) result[c.Id] = list;
+        }
+        return result;
+    }
+
+    private static (string Status, string? Message) State(Configuration c, DeviceSecurity? pc)
+    {
+        var report = pc?.Policy;
+        if (report is null || report.Hash != pc!.WantedPolicyHash) return (States.Pending, "Waiting for the PC to check in and apply it");
+        var needsExtras = c.Type is ConfigurationTypes.Printers or ConfigurationTypes.Wifi or ConfigurationTypes.Certificates or ConfigurationTypes.AdminRights;
+        if (needsExtras && !report.Extras) return (States.OldAgent, "This PC's agent is too old for it. Update the agent.");
+        var mine = (report.Errors ?? []).Where(e => Belongs(c, e)).ToList();
+        return mine.Count > 0 ? (States.Failed, string.Join(" ", mine.Take(3))) : (States.Applied, null);
+    }
+
+    /// <summary>Whether an error the PC reported is about this configuration.</summary>
+    private static bool Belongs(Configuration c, string error)
+    {
+        var s = c.Settings;
+        return c.Type switch
+        {
+            ConfigurationTypes.Printers => (s.Printers ?? []).Any(p => error.StartsWith($"Printer {p.Name}:", StringComparison.Ordinal)),
+            ConfigurationTypes.Wifi => (s.Wifi ?? []).Any(w => error.StartsWith($"Wi-Fi {w.Ssid}:", StringComparison.Ordinal)),
+            ConfigurationTypes.Certificates => (s.Certificates ?? []).Any(x => error.StartsWith($"Certificate {x.Subject}:", StringComparison.Ordinal)),
+            ConfigurationTypes.AdminRights => error.Contains("Administrators", StringComparison.Ordinal) || error.Contains("administrator", StringComparison.Ordinal),
+            ConfigurationTypes.ProgramsUsb => error.Contains("Image File Execution Options", StringComparison.Ordinal) || error.Contains("RemovableStorageDevices", StringComparison.Ordinal),
+            ConfigurationTypes.Browser => error.Contains(@"Policies\Google\Chrome", StringComparison.Ordinal) || error.Contains(@"Policies\Microsoft\Edge", StringComparison.Ordinal),
+            ConfigurationTypes.WindowsUpdate => error.Contains(@"Windows\WindowsUpdate", StringComparison.Ordinal),
+            ConfigurationTypes.Policies => error.StartsWith("Local Group Policy:", StringComparison.Ordinal)
+                || (s.Registry ?? []).Any(v => error.StartsWith($"{v.Hive}\\{v.Path}\\{v.Name}:", StringComparison.OrdinalIgnoreCase))
+                || (s.Settings ?? []).Select(x => Imaging.PolicyCatalog.Find(x.Split('=')[0])).OfType<Imaging.PolicySetting>()
+                    .SelectMany(p => p.Values).Any(v => error.StartsWith($"{v.Hive}\\{v.Path}\\{v.Name}:", StringComparison.OrdinalIgnoreCase)),
+            _ => false,
+        };
+    }
+}

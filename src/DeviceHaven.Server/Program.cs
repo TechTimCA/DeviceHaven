@@ -133,6 +133,7 @@ var app = builder.Build();
 app.Lifetime.ApplicationStopping.Register(() => app.Services.GetRequiredService<LiveHub>().DisconnectAll());
 
 app.Services.GetRequiredService<Database>().Migrate();
+app.Services.GetRequiredService<Store>().MoveGroupSettingsToConfigurations();   // 0.12: once
 if (restoredFrom is not null)
 {
     var restoredStore = app.Services.GetRequiredService<Store>();

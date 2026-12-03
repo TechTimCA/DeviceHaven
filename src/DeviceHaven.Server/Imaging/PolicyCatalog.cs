@@ -509,6 +509,7 @@ public static partial class PolicyCatalog
         foreach (var w in wifi)
             text += $"\nwifi|{w.Ssid}|{w.Security}|{w.Hidden}|{w.AutoConnect}|{(w.Secret is null ? "" : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(w.Secret))))}";
         foreach (var c in certificates) text += $"\ncert|{c.Store}|{c.Thumbprint}";
+        if (policy.Stamp is { } stamp) text += $"\nconfigurations|{stamp}";
         AdminRightsSetting? admins = null;
         if (policy.AdminRights is { Enabled: true } rights)
         {

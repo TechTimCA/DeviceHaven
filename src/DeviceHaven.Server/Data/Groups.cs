@@ -39,7 +39,8 @@ public sealed record UpdatePolicy(
     IReadOnlyList<string>? BlockedApps = null,
     bool WindowsManaged = false,
     BrowserPolicy? Browser = null,
-    AdminRightsPolicy? AdminRights = null)
+    AdminRightsPolicy? AdminRights = null,
+    string? Stamp = null)   // configurations and their revisions, when the settings are a PC's (never stored)
 {
     public static UpdatePolicy Default { get; } = new();
 
@@ -65,6 +66,7 @@ public sealed record UpdatePolicy(
             .DistinctBy(w => w.Ssid, StringComparer.Ordinal).Take(DeployRules.MaxWifi).ToList(),
         Browser = Browser?.Normalize() is { IsEmpty: false } browser ? browser : null,
         AdminRights = AdminRights is { Enabled: true } rights ? rights.Normalize() : null,
+        Stamp = null,
         BlockedApps = (BlockedApps ?? []).Select(AppBlocking.Normalize).Where(a => AppBlocking.IsFileName(a) && !AppBlocking.IsProtected(a))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(AppBlocking.MaxApps).ToList(),
         Certificates = (Certificates ?? []).Select(DeviceHaven.Server.Security.Certificates.Read).OfType<CertificateSetting>()
@@ -190,7 +192,10 @@ public sealed partial class Store
             """;
         cmd.Parameters.AddWithValue("$d", deviceId.ToString());
         using var r = cmd.ExecuteReader();
-        return r.Read() ? (r.GetInt64(0), r.GetString(1), ReadPolicy(r.IsDBNull(2) ? null : r.GetString(2))) : (DefaultGroupId, "Everyone", UpdatePolicy.Default);
+        if (!r.Read()) return (DefaultGroupId, "Everyone", EffectivePolicy(deviceId, DefaultGroupId, UpdatePolicy.Default));
+        var groupId = r.GetInt64(0);
+        // The group's own settings, plus every configuration aimed at this PC.
+        return (groupId, r.GetString(1), EffectivePolicy(deviceId, groupId, ReadPolicy(r.IsDBNull(2) ? null : r.GetString(2))));
     }
 
     /// <summary>The agent settings this PC should use: the global ones plus its group's maintenance window.</summary>

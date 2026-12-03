@@ -1,0 +1,159 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using DeviceHaven.Server.Data;
+using DeviceHaven.Server.Imaging;
+using DeviceHaven.Shared;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DeviceHaven.Server.Tests;
+
+/// <summary>Configurations: built once, deployed to groups and PCs, with exclusions, priority and per-PC status.</summary>
+public sealed class ConfigurationTests : IDisposable
+{
+    private readonly TestServerFactory _factory = new();
+    private readonly HttpClient _admin;
+    private readonly HttpClient _client;
+
+    public ConfigurationTests()
+    {
+        _admin = _factory.CreateAdminClient();
+        _client = _factory.CreateClient(new() { BaseAddress = new Uri("https://localhost") });
+    }
+
+    public void Dispose()
+    {
+        _admin.Dispose();
+        _client.Dispose();
+        _factory.Dispose();
+    }
+
+    private Store Store => _factory.Services.GetRequiredService<Store>();
+
+    private async Task<Guid> EnrollAsync(string host)
+    {
+        var code = await _factory.CreateCodeAsync();
+        var response = await _client.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, host, "Windows 11 Pro", "10.0.26300", "0.12.0"));
+        return (await response.Content.ReadFromJsonAsync<EnrollResponse>())!.DeviceId;
+    }
+
+    private async Task<long> CreateAsync(object body)
+    {
+        var response = await _admin.PostAsJsonAsync("/api/admin/configurations", body);
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+    }
+
+    private UpdatePolicy Effective(Guid id) => Store.GetDeviceGroup(id).Policy;
+
+    [Fact]
+    public async Task Targets_exclusions_pausing_and_priority_decide_what_a_pc_gets()
+    {
+        var a = await EnrollAsync("PC-A");
+        var b = await EnrollAsync("PC-B");
+        var lab = (await (await _admin.PostAsJsonAsync("/api/admin/groups", new { name = "Lab" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        await _admin.PutAsJsonAsync($"/api/admin/devices/{b}/group", new { groupId = lab });
+
+        // Everyone gets the office printer, except PC-A.
+        var printers = await CreateAsync(new
+        {
+            name = "Office printer", type = "printers", settings = new { printers = new[] { new { name = "Office", address = "10.0.0.40" } } },
+            targets = new object[] { new { kind = "group", id = "1" }, new { kind = "group", id = lab.ToString(System.Globalization.CultureInfo.InvariantCulture) }, new { kind = "device", id = a.ToString(), exclude = true } },
+        });
+        Assert.Empty(Effective(a).Printers ?? []);
+        Assert.Equal("Office", Assert.Single(Effective(b).Printers!).Name);
+
+        // Two Windows settings configurations disagree: the higher priority wins.
+        await CreateAsync(new { name = "Lock after 15", type = "policies", priority = 10, settings = new { settings = new[] { "lock-idle=15" } }, targets = new[] { new { kind = "device", id = b.ToString() } } });
+        await CreateAsync(new { name = "Lock after 5", type = "policies", priority = 90, settings = new { settings = new[] { "lock-idle=5" } }, targets = new[] { new { kind = "device", id = b.ToString() } } });
+        Assert.Contains("lock-idle=5", Effective(b).Settings!);
+        Assert.DoesNotContain("lock-idle=15", Effective(b).Settings!);
+
+        // A configuration only keeps its own kind of settings.
+        var keepOwn = await CreateAsync(new { name = "Sneaky", type = "printers", settings = new { windowsManaged = true, blockedApps = new[] { "steam.exe" } }, targets = new[] { new { kind = "device", id = a.ToString() } } });
+        Assert.False(Effective(a).WindowsManaged);
+        Assert.Empty(Effective(a).BlockedApps ?? []);
+
+        // Paused: off the PC (and the fingerprint changes so the PC takes it off).
+        var before = PolicyCatalog.Resolve(Effective(b)).Hash;
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsync($"/api/admin/configurations/{printers}/pause", null)).StatusCode);
+        Assert.Empty(Effective(b).Printers ?? []);
+        Assert.NotEqual(before, PolicyCatalog.Resolve(Effective(b)).Hash);
+
+        // Re-apply changes the fingerprint even though nothing else did.
+        before = PolicyCatalog.Resolve(Effective(a)).Hash;
+        await _admin.PostAsync($"/api/admin/configurations/{keepOwn}/reapply", null);
+        Assert.NotEqual(before, PolicyCatalog.Resolve(Effective(a)).Hash);
+
+        var audit = await _admin.GetStringAsync("/api/admin/audit");
+        Assert.Contains("configuration.created", audit, StringComparison.Ordinal);
+        Assert.Contains("configuration.pause", audit, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Each_pc_shows_pending_applied_or_failed()
+    {
+        var a = await EnrollAsync("PC-A");
+        var id = await CreateAsync(new
+        {
+            name = "Front desk printer", type = "printers", settings = new { printers = new[] { new { name = "Front desk", address = "10.0.0.41" } } },
+            targets = new[] { new { kind = "device", id = a.ToString() } },
+        });
+        async Task<JsonElement> Status() => (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/configurations/{id}")).GetProperty("devices")[0];
+        Assert.Equal("pending", (await Status()).GetProperty("status").GetString());
+
+        var wanted = PolicyCatalog.Resolve(Effective(a)).Hash;
+        Store.SavePolicyResult(a, new PolicyReport(wanted, 3, 0, null, DateTimeOffset.UtcNow, Extras: true));
+        Assert.Equal("applied", (await Status()).GetProperty("status").GetString());
+
+        Store.SavePolicyResult(a, new PolicyReport(wanted, 2, 1, ["Printer Front desk: The driver isn't on this PC."], DateTimeOffset.UtcNow, Extras: true));
+        var failed = await Status();
+        Assert.Equal("failed", failed.GetProperty("status").GetString());
+        Assert.Contains("driver", failed.GetProperty("message").GetString(), StringComparison.Ordinal);
+
+        Store.SavePolicyResult(a, new PolicyReport(wanted, 3, 0, null, DateTimeOffset.UtcNow, Extras: false));
+        Assert.Equal("old-agent", (await Status()).GetProperty("status").GetString());
+
+        var list = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/configurations");
+        Assert.Equal(1, list[0].GetProperty("counts").GetProperty("failed").GetInt32());
+        var onPc = await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/devices/{a}/configurations");
+        Assert.Equal("Front desk printer", onPc[0].GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Group_settings_move_to_configurations_and_pcs_get_the_same_values()
+    {
+        var pc = await EnrollAsync("PC-A");
+        Store.UpdateGroup(1, "Everyone", new UpdatePolicy(
+            WindowsAuto: AutoModes.Security, WindowsManaged: true,
+            Settings: ["lock-idle=10", "usb-read-only"], BlockedApps: ["steam.exe"],
+            Printers: [new PrinterSetting("Office", "10.0.0.40", DeployRules.DefaultDriver)],
+            Browser: new BrowserPolicy(NoPasswordManager: true)));
+        static IEnumerable<string> Values(UpdatePolicy p) => PolicyCatalog.Resolve(p).Values.Select(v => $"{v.Path}|{v.Name}|{v.Value}").Order();
+        var before = Values(Effective(pc)).ToList();
+
+        Assert.Equal(5, Store.MoveGroupSettingsToConfigurations(evenIfDone: true));
+        var group = Store.ListGroups().Single(g => g.Id == 1).Policy;
+        Assert.Equal(AutoModes.Security, group.WindowsAuto);   // update rules stay on the group
+        Assert.False(group.WindowsManaged);
+        Assert.Empty(group.Printers ?? []);
+        Assert.Empty(group.Settings ?? []);
+        Assert.Equal(before, Values(Effective(pc)).ToList());
+        Assert.Equal("Office", Assert.Single(Effective(pc).Printers!).Name);
+        Assert.Contains(Store.ListConfigurations(), c => c.Name == "Everyone: Programs and USB drives" && c.Settings.Settings!.Contains("usb-read-only"));
+        Assert.Equal(0, Store.MoveGroupSettingsToConfigurations());   // only once
+    }
+
+    [Fact]
+    public async Task Configurations_that_cant_work_are_refused()
+    {
+        var bad = await _admin.PostAsJsonAsync("/api/admin/configurations", new { name = "x", type = "nonsense", targets = Array.Empty<object>() });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        bad = await _admin.PostAsJsonAsync("/api/admin/configurations", new { name = "x", type = "printers", targets = new[] { new { kind = "group", id = "999" } } });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        bad = await _admin.PostAsJsonAsync("/api/admin/configurations", new { name = "x", type = "wifi", settings = new { wifi = new[] { new { ssid = "Office", security = "wpa2" } } }, targets = Array.Empty<object>() });
+        Assert.Contains("password for Office", await bad.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        var viewer = _factory.CreateAdminClient("viewer");
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync("/api/admin/configurations", new { name = "x", type = "printers", targets = Array.Empty<object>() })).StatusCode);
+    }
+}

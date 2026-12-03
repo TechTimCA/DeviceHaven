@@ -280,6 +280,7 @@ public sealed partial class Store
             """;
         cmd.Parameters.AddWithValue("$id", (object?)onlyDevice?.ToString() ?? DBNull.Value);
         using var r = cmd.ExecuteReader();
+        var configurations = ListConfigurations();
         var list = new List<DeviceSecurity>();
         while (r.Read())
         {
@@ -288,9 +289,10 @@ public sealed partial class Store
             var inventory = r.IsDBNull(4) ? null : JsonSerializer.Deserialize(r.GetString(4), ProtocolJson.Default.InventorySnapshot);
             var policy = r.IsDBNull(5) ? null : JsonSerializer.Deserialize(r.GetString(5), ProtocolJson.Default.PolicyReport);
             int? days = r.IsDBNull(6) ? null : pendingDays.GetValueOrDefault(id);
-            var managed = group?.Policy.AdminPassword is { Enabled: true } && r.GetInt64(8) != 0;
+            var effective = EffectivePolicy(id, r.GetInt64(2), group?.Policy ?? UpdatePolicy.Default, configurations);
+            var managed = effective.AdminPassword is { Enabled: true } && r.GetInt64(8) != 0;
             var score = SecurityRules.Score(new SecurityRules.Facts(inventory, r.GetInt64(7) != 0, managed, days));
-            var wanted = group is null ? null : Imaging.PolicyCatalog.Resolve(group.Policy).Hash;
+            var wanted = Imaging.PolicyCatalog.Resolve(effective).Hash;
             list.Add(new DeviceSecurity(id, r.GetString(1), group?.Name ?? "Everyone", ParseDate(r, 3), score, policy, wanted));
         }
         return list;
