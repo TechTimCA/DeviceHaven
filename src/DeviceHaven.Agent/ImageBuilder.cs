@@ -65,7 +65,7 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
             mounted = true;
 
             // The app and feature lists, when anything needs them (reading them takes a few minutes on a real image).
-            var inspection = payload.InspectOnly || payload.RemoveApps.Count > 0 || payload.DisableFeatures.Count > 0
+            var inspection = payload.InspectOnly || payload.RemoveApps.Count > 0 || payload.DisableFeatures.Count > 0 || payload.EnableFeatures is { Count: > 0 }
                 ? await InspectAsync(mount, ct).ConfigureAwait(false)
                 : new ImageInspection([], []);
             if (payload.InspectOnly)
@@ -101,6 +101,29 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
                 await DismAsync(ct, $"/Image:{mount}", "/Disable-Feature", $"/FeatureName:{feature}").ConfigureAwait(false);
             }
 
+            // 4b. Windows features to turn on. .NET Framework 3.5 comes from the ISO's sources\sxs folder.
+            foreach (var feature in (payload.EnableFeatures ?? []).Where(ImageRules.IsFeatureName))
+            {
+                if (!present.TryGetValue(feature, out var state)) { await ProgressAsync("Turning on features", 48, $"Feature {feature} isn't in this edition; skipped.", ct).ConfigureAwait(false); continue; }
+                if (state.StartsWith("Enabled", StringComparison.OrdinalIgnoreCase)) continue;
+                await ProgressAsync($"Turning on {feature}", 48, null, ct).ConfigureAwait(false);
+                if (feature.Equals("NetFx3", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (payload.Sxs is not { } sxs) { await ProgressAsync("Turning on features", 48, "NetFx3 needs the ISO's sources\\sxs folder, which this ISO doesn't have; skipped.", ct).ConfigureAwait(false); continue; }
+                    var zip = Path.Combine(work, "sxs.zip");
+                    var folder = Path.Combine(work, "sxs");
+                    await DownloadAsync($"api/agent/imaging/{payload.ImageId}/sxs", zip, sxs.SizeBytes, sxs.Sha256, ct).ConfigureAwait(false);
+                    ZipFile.ExtractToDirectory(zip, folder, overwriteFiles: true);
+                    File.Delete(zip);
+                    await DismAsync(ct, $"/Image:{mount}", "/Enable-Feature", "/FeatureName:NetFx3", "/All", "/LimitAccess", $"/Source:{folder}").ConfigureAwait(false);
+                    CleanFolder(folder);
+                }
+                else
+                {
+                    await DismAsync(ct, $"/Image:{mount}", "/Enable-Feature", $"/FeatureName:{feature}", "/All").ConfigureAwait(false);
+                }
+            }
+
             // 5. Drivers.
             foreach (var driver in payload.Drivers)
             {
@@ -117,6 +140,9 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
             // 6. Settings: registry values written straight into the image's registry files.
             await ProgressAsync("Writing settings", 60, null, ct).ConfigureAwait(false);
             await WriteRegistryAsync(mount, payload.Registry.Where(ImageRules.IsValid).ToList(), ct).ConfigureAwait(false);
+
+            // 6b. Files, pins and default apps.
+            await AddFilesAndLayoutAsync(work, mount, ct).ConfigureAwait(false);
 
             // 7. The DeviceHaven agent, installed by Windows Setup so new PCs enrol themselves.
             if (payload.Agent is { } agent)
@@ -192,6 +218,42 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
             if (mounted) await RunAsync(Dism, ["/Unmount-Image", $"/MountDir:{mount}", "/Discard"], CancellationToken.None).ConfigureAwait(false);
             CleanFolder(work);
             store.Update(s => s.ImageBuilding = false);
+        }
+    }
+
+    /// <summary>Copies the image's files in (ZIPs unpacked), and writes Start and taskbar pins and default apps for new users.</summary>
+    private async Task AddFilesAndLayoutAsync(string work, string mount, CancellationToken ct)
+    {
+        foreach (var item in _p.Files ?? [])
+        {
+            if (!ImageRules.IsImageFolder(item.Folder)) { await ProgressAsync("Copying files in", 61, $"Skipped {item.FileName}: {item.Folder} isn't allowed.", ct).ConfigureAwait(false); continue; }
+            await ProgressAsync($"Copying {item.FileName} in", 61, null, ct).ConfigureAwait(false);
+            var download = Path.Combine(work, $"file-{item.Id:N}");
+            await DownloadAsync($"api/agent/imaging/{_p.ImageId}/files/{item.Id}", download, item.SizeBytes, item.Sha256, ct).ConfigureAwait(false);
+            var target = Path.Combine(mount, item.Folder.Replace('/', '\\'));
+            Directory.CreateDirectory(target);
+            if (item.Unzip) ZipFile.ExtractToDirectory(download, target, overwriteFiles: true);   // refuses entries that would land outside the folder
+            else File.Copy(download, Path.Combine(target, Path.GetFileName(item.FileName)), overwrite: true);
+            File.Delete(download);
+        }
+        if (_p.StartLayoutJson is { } start)
+        {
+            var shell = Path.Combine(mount, "Users", "Default", "AppData", "Local", "Microsoft", "Windows", "Shell");
+            Directory.CreateDirectory(shell);
+            await File.WriteAllTextAsync(Path.Combine(shell, "LayoutModification.json"), start, ct).ConfigureAwait(false);
+        }
+        if (_p.TaskbarLayoutXml is { } taskbar)
+        {
+            var oem = Path.Combine(mount, "Windows", "OEM");
+            Directory.CreateDirectory(oem);
+            await File.WriteAllTextAsync(Path.Combine(oem, "TaskbarLayoutModification.xml"), taskbar, ct).ConfigureAwait(false);
+        }
+        if (_p.DefaultAppsXml is { } apps)
+        {
+            await ProgressAsync("Setting default apps", 63, null, ct).ConfigureAwait(false);
+            var file = Path.Combine(work, "defaultapps.xml");
+            await File.WriteAllTextAsync(file, apps, ct).ConfigureAwait(false);
+            await DismAsync(ct, $"/Image:{mount}", $"/Import-DefaultAppAssociations:{file}").ConfigureAwait(false);
         }
     }
 

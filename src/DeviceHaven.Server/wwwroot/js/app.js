@@ -1976,6 +1976,15 @@
         loadImaging();
       } }], `Actions for ${u.name}`) : null))));
     $('no-update-packs').hidden = imaging.updates.length > 0;
+    $('image-files').replaceChildren(...imaging.files.map((f) => el('tr', {},
+      el('td', { class: 'name', title: `SHA-256 ${f.sha256}` }, f.name, el('div', { class: 'muted small' }, f.fileName)),
+      el('td', {}, bytes(f.sizeBytes)),
+      el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: 'Delete file', icon: 'trash-2', danger: true, onclick: async () => {
+        if (!await ask(`Delete ${f.name}?`, 'Images already built keep it.', { ok: 'Delete', danger: true })) return;
+        await api(`imaging/files/${f.id}`, { method: 'DELETE' });
+        loadImaging();
+      } }], `Actions for ${f.name}`) : null))));
+    $('no-image-files').hidden = imaging.files.length > 0;
 
     const builders = imaging.builders.filter((b) => b.scriptsAllowed !== false);
     const pickBuilder = (anchor, i, inspect) => {
@@ -2103,6 +2112,41 @@
   $('drv-open').addEventListener('click', () => openDrawer($('drv-form'), 'Upload a driver pack'));
   $('upd-upload').addEventListener('click', () => imagingUpload('upd-file', 'upd-progress', 'imaging/updates', 'update file'));
   $('upd-open').addEventListener('click', () => openDrawer($('upd-form'), 'Upload a Windows update'));
+  $('fil-upload').addEventListener('click', () => imagingUpload('fil-file', 'fil-progress', 'imaging/files', 'file'));
+  $('fil-open').addEventListener('click', () => openDrawer($('fil-form'), 'Upload a file for images'));
+
+  // Rows of files to copy in and of extra accounts.
+  const pictures = () => imaging.files.filter((f) => /\.(jpe?g|png|bmp)$/i.test(f.fileName));
+  function fileRow(copy = { fileId: imaging.files[0]?.id, folder: 'ProgramData\\' }) {
+    const pick = el('select', { 'aria-label': 'File', class: 'file-pick' }, ...imaging.files.map((f) => el('option', { value: f.id }, f.name)));
+    if (copy.fileId) pick.value = copy.fileId;
+    const folder = el('input', { 'aria-label': 'Folder on the PC', class: 'file-folder', value: copy.folder, spellcheck: 'false', maxlength: 200, required: true });
+    const row = el('div', { class: 'row-line' }, pick, folder, el('span'),
+      el('button', { type: 'button', class: 'btn small', 'aria-label': 'Remove', onclick: () => row.remove() }, icon('x')));
+    return row;
+  }
+  function accountRow(a = { name: '', admin: false }, saved = false) {
+    const name = el('input', { 'aria-label': 'Account name', class: 'acct-name', value: a.name, maxlength: 20, required: true, placeholder: 'Account name' });
+    const pass = el('input', { 'aria-label': 'Password', class: 'acct-pass', type: 'password', autocomplete: 'new-password', minlength: 8, maxlength: 127,
+      placeholder: saved ? 'Unchanged' : 'Password (8 or more)', required: !saved });
+    const admin = el('input', { type: 'checkbox', class: 'acct-admin' });
+    admin.checked = a.admin;
+    const row = el('div', { class: 'row-line' }, name, pass, el('label', { class: 'check' }, admin, 'Admin'),
+      el('button', { type: 'button', class: 'btn small', 'aria-label': 'Remove', onclick: () => row.remove() }, icon('x')));
+    return row;
+  }
+  $('if-file-add').addEventListener('click', () => {
+    if (!imaging.files.length) { showNotice('Upload the file under Files for images first.'); return; }
+    $('if-files').append(fileRow());
+  });
+  $('if-account-add').addEventListener('click', () => $('if-accounts').append(accountRow()));
+  function pinBoxes(id, chosen) {
+    $(id).replaceChildren(...imaging.pins.map((p) => {
+      const box = el('input', { type: 'checkbox', value: p.id });
+      box.checked = chosen.includes(p.id);
+      return el('label', {}, box, p.title);
+    }));
+  }
 
   // The image form
   function fillEditions(selected) {
@@ -2160,7 +2204,7 @@
     const s = i?.settings ?? {
       removeApps: imaging.apps.filter((a) => a.suggestRemoving).map((a) => a.name),
       tweaks: ['no-suggested-apps', 'min-telemetry', 'no-ad-id', 'no-tailored', 'no-web-search', 'no-finish-setup', 'file-extensions'],
-      customRegistry: [], disableFeatures: [], driverIds: [], updateIds: [], latestUpdate: true,
+      customRegistry: [], disableFeatures: [], driverIds: [], updateIds: [], latestUpdate: true, enableFeatures: [], files: [], look: null,
       setup: { adminName: 'Admin', computerName: null, timeZone: 'Mountain Standard Time', locale: 'en-US', productKey: null, enroll: true, groupId: 1, enrollDays: 30,
         wifiSsid: null, wifiSecurity: 'wpa2', wifiHidden: false },
     };
@@ -2185,6 +2229,24 @@
       return el('label', { title: u.fileName }, box, u.name);
     }));
     $('if-no-updates').hidden = imaging.updates.length > 0;
+    const look = s.look ?? {};
+    const known = new Set(imaging.pins.map((p) => p.id));
+    pinBoxes('if-start', look.startPins ?? []);
+    pinBoxes('if-taskbar', look.taskbarPins ?? []);
+    $('if-start-own').value = (look.startPins ?? []).filter((p) => !known.has(p)).join('\n');
+    $('if-taskbar-own').value = (look.taskbarPins ?? []).filter((p) => !known.has(p)).join('\n');
+    $('if-browser').value = look.browser ?? '';
+    $('if-pdf').value = look.pdfApp ?? '';
+    $('if-wallpaper').replaceChildren(el('option', { value: '' }, "Windows' own"), ...pictures().map((f) => el('option', { value: f.id }, f.name)));
+    $('if-wallpaper').value = look.wallpaperFileId ?? '';
+    $('if-wallpaper-note').hidden = pictures().length > 0;
+    $('if-sup-name').value = look.supportName ?? '';
+    $('if-sup-phone').value = look.supportPhone ?? '';
+    $('if-sup-url').value = look.supportUrl ?? '';
+    $('if-sup-hours').value = look.supportHours ?? '';
+    $('if-defaults-xml').value = look.defaultAppsXml ?? '';
+    $('if-features-on').value = (s.enableFeatures ?? []).join('\n');
+    $('if-files').replaceChildren(...(s.files ?? []).map((f) => fileRow(f)));
     $('if-features').value = s.disableFeatures.join('\n');
     $('if-registry').value = s.customRegistry.map((v) => `${v.hive}\\${v.path} | ${v.name} | ${v.type} | ${v.value}`).join('\n');
     $('if-admin').value = s.setup.adminName;
@@ -2201,6 +2263,12 @@
     $('if-group').value = String(s.setup.groupId);
     $('if-days').value = s.setup.enrollDays;
     $('if-enroll-wrap').hidden = !s.setup.enroll;
+    $('if-keyboards').replaceChildren(...imaging.keyboards.map((k) => {
+      const box = el('input', { type: 'checkbox', value: k.id });
+      box.checked = (s.setup.keyboards ?? []).includes(k.id);
+      return el('label', {}, box, k.title);
+    }));
+    $('if-accounts').replaceChildren(...(s.setup.accounts ?? []).map((a) => accountRow(a, !!i)));
     $('if-wifi').checked = !!s.setup.wifiSsid;
     $('if-ssid').value = s.setup.wifiSsid ?? '';
     $('if-wifi-sec').value = s.setup.wifiSecurity ?? 'wpa2';
@@ -2254,6 +2322,7 @@
       editionIndex: Number($('if-edition').value),
       adminPassword: $('if-password').value || null,
       wifiPassword: $('if-wifi').checked && $('if-wifi-sec').value !== 'open' ? ($('if-wifi-pass').value || null) : null,
+      accountPasswords: Object.fromEntries([...$('if-accounts').children].map((r) => [r.querySelector('.acct-name').value.trim(), r.querySelector('.acct-pass').value]).filter(([, p]) => p)),
       settings: {
         removeApps: [...$('if-apps').querySelectorAll('input:not(:checked):not(:disabled)')].map((b) => b.value),
         tweaks: [...$('if-tweaks').querySelectorAll('input:checked')].map((b) => b.value),
@@ -2262,6 +2331,20 @@
         driverIds: [...$('if-drivers').querySelectorAll('input:checked')].map((b) => b.value),
         updateIds: [...$('if-updates').querySelectorAll('input:checked')].map((b) => b.value),
         latestUpdate: $('if-latest').checked,
+        enableFeatures: lines('if-features-on'),
+        files: [...$('if-files').children].map((r) => ({ fileId: r.querySelector('.file-pick').value, folder: r.querySelector('.file-folder').value.trim().replace(/^[A-Za-z]:\\/, '') })),
+        look: {
+          startPins: [...[...$('if-start').querySelectorAll('input:checked')].map((b) => b.value), ...lines('if-start-own')],
+          taskbarPins: [...[...$('if-taskbar').querySelectorAll('input:checked')].map((b) => b.value), ...lines('if-taskbar-own')],
+          browser: $('if-browser').value || null,
+          pdfApp: $('if-pdf').value || null,
+          defaultAppsXml: $('if-defaults-xml').value.trim() || null,
+          wallpaperFileId: $('if-wallpaper').value || null,
+          supportName: $('if-sup-name').value.trim() || null,
+          supportPhone: $('if-sup-phone').value.trim() || null,
+          supportUrl: $('if-sup-url').value.trim() || null,
+          supportHours: $('if-sup-hours').value.trim() || null,
+        },
         setup: {
           adminName: $('if-admin').value.trim(),
           computerName: $('if-pcname').value.trim() || null,
@@ -2274,6 +2357,8 @@
           wifiSsid: $('if-wifi').checked ? $('if-ssid').value.trim() || null : null,
           wifiSecurity: $('if-wifi-sec').value,
           wifiHidden: $('if-wifi').checked && $('if-wifi-hidden').checked,
+          keyboards: [...$('if-keyboards').querySelectorAll('input:checked')].map((b) => b.value),
+          accounts: [...$('if-accounts').children].map((r) => ({ name: r.querySelector('.acct-name').value.trim(), admin: r.querySelector('.acct-admin').checked })),
         },
       },
     };

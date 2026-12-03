@@ -9,7 +9,7 @@ public sealed record BootDisk(int Number, string? Name, long SizeBytes);
 /// On a DeviceHaven USB drive (DeviceHaven\usb.json): the installer on the drive installs this image
 /// itself, choosing the disk at the PC, instead of Windows Setup wiping disk 0.
 /// </summary>
-public sealed record UsbPlan(string ImageName, string AnswerFile, string? WifiProfile = null);
+public sealed record UsbPlan(string ImageName, string AnswerFile, string? WifiProfile = null, string? ComputerNamePattern = null);
 
 public static class InstallFiles
 {

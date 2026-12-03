@@ -7,6 +7,15 @@ namespace DeviceHaven.Server.Imaging;
 /// <summary>What the answer file needs to enrol a new PC with this server.</summary>
 public sealed record EnrollInfo(string ServerUrl, string Fingerprint, string Code);
 
+/// <summary>An extra local account and its password.</summary>
+public sealed record UnattendAccount(string Name, bool Admin, string Password);
+
+/// <summary>
+/// More for the answer file: other local accounts, the wallpaper's path in the image, and the PC's
+/// name when it's already known (a network install whose name comes from a pattern).
+/// </summary>
+public sealed record UnattendExtras(IReadOnlyList<UnattendAccount>? Accounts = null, string? WallpaperPath = null, string? ComputerName = null);
+
 /// <summary>
 /// Writes autounattend.xml: the answer file Windows Setup reads so it installs with nobody at the PC.
 /// It wipes and partitions the first drive (if asked), skips every setup question, creates the local
@@ -32,8 +41,9 @@ public static class Unattend
 
     public const string AgentPathInImage = @"C:\Windows\Setup\DeviceHaven\DeviceHaven-Agent.msi";
 
-    public static string Write(ImageSetup setup, string? editionId, string arch, string? adminPassword, EnrollInfo? enroll)
+    public static string Write(ImageSetup setup, string? editionId, string arch, string? adminPassword, EnrollInfo? enroll, UnattendExtras? extras = null)
     {
+        var inputLocales = string.Join(';', new[] { setup.Locale }.Concat(setup.Keyboards ?? []).Distinct(StringComparer.OrdinalIgnoreCase));
         var cpu = arch.Equals("ARM64", StringComparison.OrdinalIgnoreCase) ? "arm64" : "amd64";
         var key = setup.ProductKey ?? (editionId is not null && GenericKeys.TryGetValue(editionId, out var k) ? k : null);
         var sb = new StringBuilder();
@@ -107,7 +117,9 @@ public static class Unattend
             // ---- specialize: name, time zone, the agent ----
             Pass(x, "specialize");
             Component(x, "Microsoft-Windows-Shell-Setup", cpu);
-            El(x, "ComputerName", string.IsNullOrWhiteSpace(setup.ComputerName) ? "*" : setup.ComputerName);
+            // A pattern (FAM-{serial}) is filled in at the PC: until then Windows would pick a name.
+            El(x, "ComputerName", extras?.ComputerName
+                ?? (string.IsNullOrWhiteSpace(setup.ComputerName) || DeviceHaven.Shared.ComputerNames.IsPattern(setup.ComputerName) ? "*" : setup.ComputerName));
             El(x, "TimeZone", setup.TimeZone);
             x.WriteEndElement();
             if (enroll is not null)
@@ -128,7 +140,7 @@ public static class Unattend
             // ---- oobeSystem: skip every question, create the admin account ----
             Pass(x, "oobeSystem");
             Component(x, "Microsoft-Windows-International-Core", cpu);
-            Locales(x, setup.Locale);
+            Locales(x, setup.Locale, inputLocales);
             x.WriteEndElement();
             Component(x, "Microsoft-Windows-Shell-Setup", cpu);
             x.WriteStartElement("OOBE", Ns);
@@ -139,21 +151,34 @@ public static class Unattend
             El(x, "HideLocalAccountScreen", "true");
             El(x, "ProtectYourPC", "3");
             x.WriteEndElement();
-            if (!string.IsNullOrEmpty(adminPassword))
+            if (extras?.WallpaperPath is { } wallpaper)
+            {
+                x.WriteStartElement("Themes", Ns);
+                El(x, "ThemeName", "DeviceHaven");
+                El(x, "DesktopBackground", wallpaper);
+                x.WriteEndElement();
+            }
+            var accounts = new List<UnattendAccount>();
+            if (!string.IsNullOrEmpty(adminPassword)) accounts.Add(new UnattendAccount(setup.AdminName, true, adminPassword));
+            accounts.AddRange(extras?.Accounts ?? []);
+            if (accounts.Count > 0)
             {
                 x.WriteStartElement("UserAccounts", Ns);
                 x.WriteStartElement("LocalAccounts", Ns);
-                x.WriteStartElement("LocalAccount", Ns);
-                Add(x);
-                x.WriteStartElement("Password", Ns);
-                // Windows' own (reversible) encoding: base64 of UTF-16 password + "Password". Keep the USB drive safe.
-                El(x, "Value", Convert.ToBase64String(Encoding.Unicode.GetBytes(adminPassword + "Password")));
-                El(x, "PlainText", "false");
-                x.WriteEndElement();
-                El(x, "Name", setup.AdminName);
-                El(x, "DisplayName", setup.AdminName);
-                El(x, "Group", "Administrators");
-                x.WriteEndElement();
+                foreach (var account in accounts)
+                {
+                    x.WriteStartElement("LocalAccount", Ns);
+                    Add(x);
+                    x.WriteStartElement("Password", Ns);
+                    // Windows' own (reversible) encoding: base64 of UTF-16 password + "Password". Keep the USB drive safe.
+                    El(x, "Value", Convert.ToBase64String(Encoding.Unicode.GetBytes(account.Password + "Password")));
+                    El(x, "PlainText", "false");
+                    x.WriteEndElement();
+                    El(x, "Name", account.Name);
+                    El(x, "DisplayName", account.Name);
+                    El(x, "Group", account.Admin ? "Administrators" : "Users");
+                    x.WriteEndElement();
+                }
                 x.WriteEndElement();
                 x.WriteEndElement();
             }
@@ -183,9 +208,9 @@ public static class Unattend
         x.WriteAttributeString("versionScope", "nonSxS");
     }
 
-    private static void Locales(XmlWriter x, string locale)
+    private static void Locales(XmlWriter x, string locale, string? inputLocales = null)
     {
-        El(x, "InputLocale", locale);
+        El(x, "InputLocale", inputLocales ?? locale);
         El(x, "SystemLocale", locale);
         El(x, "UILanguage", locale);
         El(x, "UserLocale", locale);

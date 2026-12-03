@@ -11,7 +11,7 @@ using Microsoft.Extensions.Options;
 namespace DeviceHaven.Server.Endpoints;
 
 public sealed record ImageRequest(string? Name, Guid SourceId, int EditionIndex, ImageSettings? Settings, string? AdminPassword,
-    string? WifiPassword = null);
+    string? WifiPassword = null, Dictionary<string, string>? AccountPasswords = null);
 public sealed record ImageBuildRequest(Guid DeviceId, bool Inspect = false);
 
 /// <summary>Imaging: Windows ISOs, driver packs, images, builds on a PC, and USB media.</summary>
@@ -24,6 +24,11 @@ public static partial class ImagingEndpoints
     private const string PasswordPurpose = "DeviceHaven.ImageAdminPassword";
     private const long MaxDriverBytes = 4L * 1024 * 1024 * 1024;
     private const long MaxUpdateBytes = 6L * 1024 * 1024 * 1024;
+    private const long MaxFileBytes = 4L * 1024 * 1024 * 1024;
+    private static readonly string[] PictureTypes = [".jpg", ".jpeg", ".png", ".bmp"];
+
+    private static bool UsesFile(ImageSettings s, Guid fileId) =>
+        s.Look?.WallpaperFileId == fileId || s.Files?.Any(f => f.FileId == fileId) == true;
     private const string SecretsPurpose = "DeviceHaven.ImageSecrets";
 
     /// <summary>Windows time zone names offered for new PCs (the ones people in North America and Europe use most).</summary>
@@ -44,6 +49,9 @@ public static partial class ImagingEndpoints
             sources = store.ListSources(),
             drivers = store.ListDriverPacks(),
             updates = store.ListUpdatePackages(),
+            files = store.ListImagingFiles(),
+            pins = ImageLayout.Apps.Select(a => new { a.Id, a.Title, desktop = a.AppId is null }),
+            keyboards = ImageLayout.Keyboards,
             // The newest Windows update for each build your ISOs have, from Microsoft's monthly security data.
             latestUpdates = store.ListSources().SelectMany(x => x.Editions).Select(e => e.Build).OfType<string>().Distinct()
                 .Select(b => (Build: b, Kb: int.TryParse(b.Split('.')[0], out var n) ? store.LatestWindowsUpdate(n) : null))
@@ -157,6 +165,42 @@ public static partial class ImagingEndpoints
             return Results.Ok(store.ListDriverPacks().First(d => d.Id == id));
         });
 
+        // A file for images: a wallpaper, a logo, a settings file, or a ZIP of folders to copy in.
+        admin.MapPost("/imaging/files", async (HttpContext http, Store store, ImagingFiles files, Uploads uploads) =>
+        {
+            var (upload, uploadError) = UploadEndpoints.Named(http, uploads);
+            if (uploadError is not null) return uploadError;
+            var raw = Path.GetFileName(upload?.FileName ?? http.Request.Query["fileName"].ToString());
+            var fileName = Regex.Replace(raw, @"[^A-Za-z0-9 ._()-]", "_").Trim();
+            if (fileName.Length is 0 or > 120 || fileName.StartsWith('.'))
+            {
+                if (upload is not null) Uploads.Discard(upload);
+                return AgentEndpoints.Error(400, "file_name", "Give the file a plain name (letters, digits, spaces, dots, dashes).");
+            }
+            AllowBigBody(http, MaxFileBytes);
+            var id = Guid.NewGuid();
+            var path = files.FilePath(id);
+            var (sha, size, problem) = upload is not null
+                ? ImagingFiles.Adopt(upload, path, MaxFileBytes)
+                : await ImagingFiles.ReceiveAsync(http.Request.Body, path, MaxFileBytes, http.RequestAborted);
+            if (problem is not null) return AgentEndpoints.Error(400, "bad_file", problem);
+            var name = Clip(http.Request.Query["name"].ToString().Trim(), 100) is { Length: > 0 } n ? n : Path.GetFileNameWithoutExtension(fileName);
+            store.AddImagingFile(new ImagingFile(id, name, fileName, size, sha!, DateTimeOffset.UtcNow, AdminEndpoints.Actor));
+            store.Audit(AdminEndpoints.Actor, "imaging.file_added", name, $"{fileName}, SHA-256 {sha}");
+            return Results.Ok(store.ListImagingFiles().First(f => f.Id == id));
+        });
+
+        admin.MapDelete("/imaging/files/{id:guid}", (Guid id, Store store, ImagingFiles files) =>
+        {
+            if (store.ListImagingFiles().FirstOrDefault(f => f.Id == id) is not { } file) return Results.NotFound();
+            if (store.ListImages().Where(i => UsesFile(i.Settings, id)).Select(i => i.Name).ToList() is { Count: > 0 } users)
+                return AgentEndpoints.Error(409, "in_use", $"Images still use it: {string.Join(", ", users)}.");
+            store.DeleteImagingFile(id);
+            ImagingFiles.Delete(files.FilePath(id));
+            store.Audit(AdminEndpoints.Actor, "imaging.file_deleted", file.Name);
+            return Results.NoContent();
+        });
+
         // A Windows update package (.msu or .cab, from Microsoft's Update Catalog) to add to images.
         admin.MapPost("/imaging/updates", async (HttpContext http, Store store, ImagingFiles files, Uploads uploads) =>
         {
@@ -244,7 +288,26 @@ public static partial class ImagingEndpoints
             var edition = source.Editions.FirstOrDefault(e => e.Index == image.EditionIndex);
             var latest = !request.Inspect && image.Settings.LatestUpdate && int.TryParse(edition?.Build?.Split('.')[0], out var buildNumber)
                 && store.LatestWindowsUpdate(buildNumber) is { } kb ? new ImageLatestUpdate(kb, buildNumber, edition!.Arch ?? "x64") : null;
-            var registry = ImageCatalog.ValuesFor(image.Settings.Tweaks).Concat(image.Settings.CustomRegistry).ToList();
+            var look = image.Settings.Look;
+            var startJson = ImageLayout.StartJson(look?.StartPins);
+            var taskbarXml = ImageLayout.TaskbarXml(look?.TaskbarPins);
+            var registry = ImageCatalog.ValuesFor(image.Settings.Tweaks).Concat(image.Settings.CustomRegistry)
+                .Concat(ImageLayout.SupportValues(look)).Concat(taskbarXml is null ? [] : [ImageLayout.TaskbarPointer]).ToList();
+            var library = store.ListImagingFiles().ToDictionary(f => f.Id);
+            var fileItems = (image.Settings.Files ?? []).Where(f => library.ContainsKey(f.FileId)).Select(f => library[f.FileId] is var lf
+                    ? new ImageFileItem(lf.Id, lf.FileName, lf.Sha256, lf.SizeBytes, f.Folder, lf.FileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) : null!)
+                .ToList();
+            if (look?.WallpaperFileId is { } wallpaperId && library.TryGetValue(wallpaperId, out var wallpaper))
+                fileItems.Add(new ImageFileItem(wallpaper.Id, wallpaper.FileName, wallpaper.Sha256, wallpaper.SizeBytes, ImageLayout.WallpaperFolder, false));
+            var (defaultApps, _) = ImageLayout.DefaultApps(look?.Browser, look?.PdfApp, look?.DefaultAppsXml);
+            // .NET Framework 3.5 comes from the ISO's own sources\sxs folder.
+            ImageFileItem? sxs = null;
+            if (!request.Inspect && (image.Settings.EnableFeatures ?? []).Any(f => f.Equals("NetFx3", StringComparison.OrdinalIgnoreCase)))
+            {
+                using var media = new WindowsMedia(files.SourcePath(source.Id));
+                if (ImagingFiles.WriteSxs(media, files.SxsPath(id)) is { } packed)
+                    sxs = new ImageFileItem(Guid.Empty, "sxs.zip", packed.Sha256, packed.Size, "", true);
+            }
             var commandId = Guid.NewGuid();
             files.ClearIncoming(id);
             var token = store.StartImageBuild(id, builder.Id, request.Inspect, commandId);
@@ -257,7 +320,9 @@ public static partial class ImagingEndpoints
                     ? new ImageBootPayload(b.BootWimSha256, b.BootWimSize, b.BootIndex, b.BcdSha256, b.BcdSize, h.Sha256, h.Size,
                         JsonSerializer.Serialize(new BootConfig(addresses.ForAgents(), certs.Fingerprint), ProtocolJson.Default.BootConfig))
                     : null,
-                Updates: request.Inspect ? null : updates, LatestUpdate: latest);
+                Updates: request.Inspect ? null : updates, LatestUpdate: latest,
+                EnableFeatures: image.Settings.EnableFeatures, Sxs: sxs, Files: request.Inspect ? null : fileItems,
+                StartLayoutJson: startJson, TaskbarLayoutXml: taskbarXml, DefaultAppsXml: defaultApps);
             store.CreateCommandWithId(commandId, builder.Id, CommandKinds.BuildImage, JsonSerializer.Serialize(payload, ProtocolJson.Default.ImageBuildPayload), AdminEndpoints.Actor);
             store.Audit(AdminEndpoints.Actor, request.Inspect ? "imaging.inspect_sent" : "imaging.build_sent", image.Name, $"on {builder.Hostname}");
             return Results.Ok(store.GetImage(id));
@@ -282,19 +347,22 @@ public static partial class ImagingEndpoints
                 // ZIP writing is synchronous: give it a buffered pipe to the response.
                 http.Features.Get<IHttpBodyControlFeature>()!.AllowSynchronousIO = true;
                 using var media = new WindowsMedia(files.SourcePath(source.Id));
-                UsbMedia.Write(output, media, files.BuiltDir(id), image.Files, answer, image.Name, installer ? new UsbPlan(image.Name, answer, wifi) : null, wifi);
+                UsbMedia.Write(output, media, files.BuiltDir(id), image.Files, answer, image.Name, installer ? new UsbPlan(image.Name, answer, wifi,
+                    ComputerNames.IsPattern(image.Settings.Setup.ComputerName) ? image.Settings.Setup.ComputerName : null) : null, wifi);
                 await output.FlushAsync();
             }, "application/zip", $"DeviceHaven-USB-{(safeName.Length > 0 ? safeName : "image")}.zip");
         });
 
         // The answer file on its own, to check what setup will do (the password and code are left out).
-        admin.MapGet("/imaging/images/{id:guid}/autounattend.xml", (Guid id, Store store) =>
+        admin.MapGet("/imaging/images/{id:guid}/autounattend.xml", (Guid id, Store store, IDataProtectionProvider dp) =>
         {
             if (store.GetImage(id) is not { } image || store.GetSource(image.SourceId) is not { } source) return Results.NotFound();
             var edition = source.Editions.FirstOrDefault(e => e.Index == image.EditionIndex);
             var xml = Unattend.Write(image.Settings.Setup with { EraseDisk = false }, edition?.EditionId, edition?.Arch ?? "x64",
                 image.HasAdminPassword ? "(password)" : null,
-                image.Settings.Setup.Enroll ? new EnrollInfo("https://(server)", "(fingerprint)", "(code made when you download the USB files)") : null);
+                image.Settings.Setup.Enroll ? new EnrollInfo("https://(server)", "(fingerprint)", "(code made when you download the USB files)") : null,
+                new UnattendExtras((image.Settings.Setup.Accounts ?? []).Select(a => new UnattendAccount(a.Name, a.Admin, "(password)")).ToList(),
+                    Extras(image, store, dp, null).WallpaperPath));
             return Results.Text(xml, "application/xml");
         });
     }
@@ -354,6 +422,17 @@ public static partial class ImagingEndpoints
     }
 
     /// <summary>The answer file for USB media, with a fresh enrolment code that puts PCs in the image's group.</summary>
+    private static UnattendExtras Extras(OsImage image, Store store, IDataProtectionProvider dp, string? computerName)
+    {
+        var secrets = ReadSecrets(store, dp, image.Id);
+        var accounts = (image.Settings.Setup.Accounts ?? [])
+            .Select(a => secrets.AccountPasswords?.GetValueOrDefault(a.Name) is { } pw ? new UnattendAccount(a.Name, a.Admin, pw) : null)
+            .OfType<UnattendAccount>().ToList();
+        var wallpaper = image.Settings.Look?.WallpaperFileId is { } id && store.ListImagingFiles().FirstOrDefault(f => f.Id == id) is { } file
+            ? $@"%WINDIR%\{ImageLayout.WallpaperFolder["Windows\\".Length..]}\{file.FileName}" : null;
+        return new UnattendExtras(accounts, wallpaper, computerName);
+    }
+
     /// <summary>The Wi-Fi network new PCs join (a WLAN profile with its password), or null.</summary>
     internal static string? WifiProfile(OsImage image, Store store, IDataProtectionProvider dp)
     {
@@ -362,7 +441,8 @@ public static partial class ImagingEndpoints
         return DeployRules.WifiProfileXml(new WifiSetting(ssid, setup.WifiSecurity, secrets.WifiPassword, setup.WifiHidden));
     }
 
-    internal static (string Xml, string Note) AnswerFile(OsImage image, WindowsSource source, Store store, IDataProtectionProvider dp, CertificateProvider certs, ServerAddresses addresses)
+    internal static (string Xml, string Note) AnswerFile(OsImage image, WindowsSource source, Store store, IDataProtectionProvider dp, CertificateProvider certs, ServerAddresses addresses,
+        string? computerName = null)
     {
         // The disk is always chosen at the PC (or when approving a network install), never "disk 0" in advance.
         var setup = image.Settings.Setup with { EraseDisk = false };
@@ -378,7 +458,7 @@ public static partial class ImagingEndpoints
             enroll = new EnrollInfo(string.Join(' ', addresses.ForAgents()), certs.Fingerprint, code);
             note = $"enrolment code for up to 100 PCs, valid until {expires:yyyy-MM-dd}";
         }
-        return (Unattend.Write(setup, edition?.EditionId, edition?.Arch ?? "x64", password, enroll), note);
+        return (Unattend.Write(setup, edition?.EditionId, edition?.Arch ?? "x64", password, enroll, Extras(image, store, dp, computerName)), note);
     }
 
     private static IResult SaveImage(Guid? id, ImageRequest r, Store store, IDataProtectionProvider dp)
@@ -411,6 +491,17 @@ public static partial class ImagingEndpoints
             return AgentEndpoints.Error(400, "wifi", "Give the Wi-Fi password.");
         if (secrets.WifiPassword is { } wifiPassword && s.Setup.WifiSecurity != "open" && wifiPassword.Length is < 8 or > 63)
             return AgentEndpoints.Error(400, "wifi", "A Wi-Fi password is 8 to 63 characters.");
+        // Other accounts: a blank password keeps the saved one for an account that's still there.
+        var passwords = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var account in s.Setup.Accounts ?? [])
+        {
+            var given = r.AccountPasswords?.FirstOrDefault(p => p.Key.Equals(account.Name, StringComparison.OrdinalIgnoreCase)).Value;
+            var accountPassword = !string.IsNullOrEmpty(given) ? given : secrets.AccountPasswords?.GetValueOrDefault(account.Name);
+            if (string.IsNullOrEmpty(accountPassword)) return AgentEndpoints.Error(400, "password", $"Give {account.Name} a password.");
+            if (accountPassword.Length is < 8 or > 127) return AgentEndpoints.Error(400, "password", $"{account.Name}'s password must be 8 to 127 characters.");
+            passwords[account.Name] = accountPassword;
+        }
+        secrets = secrets with { AccountPasswords = passwords.Count > 0 ? passwords : null };
         var imageId = id ?? Guid.NewGuid();
         store.SaveImage(imageId, id is null, name, source.Id, edition.Index, edition.Name, s with
         {
@@ -419,6 +510,8 @@ public static partial class ImagingEndpoints
             DisableFeatures = s.DisableFeatures.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
             DriverIds = s.DriverIds.Distinct().ToList(),
             UpdateIds = s.UpdateIds?.Distinct().ToList(),
+            EnableFeatures = s.EnableFeatures?.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            Files = s.Files?.Select(f => f with { Folder = f.Folder.Replace('/', '\\').Trim('\\') }).ToList(),
         }, password, AdminEndpoints.Actor);
         store.SetImageSecrets(imageId, dp.CreateProtector(SecretsPurpose).Protect(
             System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(secrets, ImagingJson.Default.ImageSecrets))));
@@ -439,6 +532,44 @@ public static partial class ImagingEndpoints
 
     private static string? CheckSettings(ImageSettings s, Store store)
     {
+        if (s.EnableFeatures is { } on && (on.Count > 50 || on.Any(f => !ImageRules.IsFeatureName(f)))) return "A Windows feature name to turn on isn't valid.";
+        if (s.EnableFeatures?.Intersect(s.DisableFeatures, StringComparer.OrdinalIgnoreCase).FirstOrDefault() is { } both) return $"{both} is both turned on and off.";
+        var library = store.ListImagingFiles().ToDictionary(f => f.Id);
+        if (s.Files is { } copies)
+        {
+            if (copies.Count > 50) return "Copy at most 50 files into an image.";
+            if (copies.Any(c => !library.ContainsKey(c.FileId))) return "A file to copy in has been deleted.";
+            if (copies.FirstOrDefault(c => !ImageRules.IsImageFolder(c.Folder)) is { } bad)
+                return $"\"{bad.Folder}\" isn't a folder files can go to. Write it without the drive, like ProgramData\\Contoso (not Windows\\System32).";
+        }
+        if (s.Look is { } look)
+        {
+            if ((look.StartPins?.Count ?? 0) > 40 || (look.TaskbarPins?.Count ?? 0) > 20) return "That's too many pins.";
+            if ((look.StartPins ?? []).Concat(look.TaskbarPins ?? []).FirstOrDefault(p => !ImageLayout.IsPin(p)) is { } pin)
+                return $"\"{pin}\" isn't a pin: use an app ID like Microsoft.WindowsCalculator_8wekyb3d8bbwe!App or a shortcut like %ALLUSERSPROFILE%\\Microsoft\\Windows\\Start Menu\\Programs\\App.lnk.";
+            if (look.Browser is { } browser && !ImageLayout.BrowserIds.Contains(browser)) return "Choose the web browser from the list.";
+            if (look.PdfApp is { } pdf && !ImageLayout.PdfIds.Contains(pdf)) return "Choose the PDF app from the list.";
+            if (look.DefaultAppsXml is { Length: > 100_000 }) return "The default apps list is too long.";
+            if (ImageLayout.DefaultApps(look.Browser, look.PdfApp, look.DefaultAppsXml).Problem is { } appsProblem) return appsProblem;
+            if (look.WallpaperFileId is { } wallpaperId && (!library.TryGetValue(wallpaperId, out var picture)
+                    || !PictureTypes.Contains(Path.GetExtension(picture.FileName).ToLowerInvariant())))
+                return "The wallpaper must be a .jpg, .png or .bmp from the files for images.";
+            if (new[] { look.SupportName, look.SupportPhone, look.SupportHours }.Any(v => v is { Length: > 100 }) || look.SupportUrl is { Length: > 300 })
+                return "Support details are at most 100 characters (the website 300).";
+            if (look.SupportUrl is { Length: > 0 } url && !(Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp)))
+                return "The support website must start with https://.";
+        }
+        if (s.Setup.Keyboards is { } keyboards && (keyboards.Count > 5 || keyboards.Any(k => ImageLayout.Keyboards.All(l => l.Id != k)))) return "Choose up to 5 keyboards from the list.";
+        if (s.Setup.Accounts is { } accounts)
+        {
+            if (accounts.Count > 10) return "Add at most 10 more accounts.";
+            foreach (var a in accounts)
+            {
+                if (!AccountName().IsMatch(a.Name) || a.Name is "Administrator" or "Guest" || a.Name.Equals(s.Setup.AdminName, StringComparison.OrdinalIgnoreCase))
+                    return $"\"{a.Name}\" can't be an account name: 1 to 20 letters, digits, spaces, dots, dashes or underscores, and not the admin account's name.";
+            }
+            if (accounts.Select(a => a.Name.ToLowerInvariant()).Distinct().Count() != accounts.Count) return "Two accounts have the same name.";
+        }
         var updates = store.ListUpdatePackages().Select(u => u.Id).ToHashSet();
         if ((s.UpdateIds ?? []).Any(u => !updates.Contains(u))) return "An update package has been deleted.";
         if (s.Setup.WifiSsid is { } ssid)
@@ -457,8 +588,12 @@ public static partial class ImagingEndpoints
         var setup = s.Setup;
         if (!AccountName().IsMatch(setup.AdminName) || setup.AdminName.Equals("Administrator", StringComparison.OrdinalIgnoreCase) || setup.AdminName.Equals("Guest", StringComparison.OrdinalIgnoreCase))
             return "The admin account name must be 1 to 20 letters, digits, spaces, dots, dashes or underscores (and not Administrator or Guest).";
-        if (setup.ComputerName is { Length: > 0 } pc && (!ComputerName().IsMatch(pc) || pc.All(char.IsDigit)))
-            return "A computer name is 1 to 15 letters, digits or dashes. Leave it empty to let Windows pick one for each PC.";
+        if (setup.ComputerName is { Length: > 0 } pattern && ComputerNames.IsPattern(pattern))
+        {
+            if (ComputerNames.Check(pattern) is { } nameProblem) return nameProblem;
+        }
+        else if (setup.ComputerName is { Length: > 0 } pc && (!ComputerName().IsMatch(pc) || pc.All(char.IsDigit)))
+            return "A computer name is 1 to 15 letters, digits or dashes, or a pattern like FAM-{serial}. Leave it empty to let Windows pick one for each PC.";
         if (!TimeZones.Contains(setup.TimeZone)) return "Choose a time zone.";
         if (!LocaleName().IsMatch(setup.Locale)) return "The language must look like en-US.";
         if (setup.ProductKey is { Length: > 0 } key && !ProductKey().IsMatch(key)) return "A product key is five groups of five letters or digits.";
@@ -507,6 +642,16 @@ public static partial class ImagingEndpoints
         agent.MapGet("/imaging/{id:guid}/drivers/{driverId:guid}", (Guid id, Guid driverId, HttpContext http, Store store, ImagingFiles files) =>
             Builder(id, http, store) is { } image && image.Settings.DriverIds.Contains(driverId) && File.Exists(files.DriverPath(driverId))
                 ? Results.File(files.DriverPath(driverId), "application/zip", enableRangeProcessing: true)
+                : Results.NotFound());
+
+        agent.MapGet("/imaging/{id:guid}/files/{fileId:guid}", (Guid id, Guid fileId, HttpContext http, Store store, ImagingFiles files) =>
+            Builder(id, http, store) is { } image && UsesFile(image.Settings, fileId) && File.Exists(files.FilePath(fileId))
+                ? Results.File(files.FilePath(fileId), "application/octet-stream", enableRangeProcessing: true)
+                : Results.NotFound());
+
+        agent.MapGet("/imaging/{id:guid}/sxs", (Guid id, HttpContext http, Store store, ImagingFiles files) =>
+            Builder(id, http, store) is not null && File.Exists(files.SxsPath(id))
+                ? Results.File(files.SxsPath(id), "application/zip", enableRangeProcessing: true)
                 : Results.NotFound());
 
         agent.MapGet("/imaging/{id:guid}/updates/{updateId:guid}", (Guid id, Guid updateId, HttpContext http, Store store, ImagingFiles files) =>

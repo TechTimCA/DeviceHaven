@@ -188,7 +188,14 @@ internal static class Program
             ? ["/English", "/Apply-Image", $"/ImageFile:{split}", $"/SWMFile:{Path.Combine(sources, "install*.swm")}", "/Index:1", @"/ApplyDir:W:\"]
             : ["/English", "/Apply-Image", $"/ImageFile:{Path.Combine(sources, "install.wim")}", "/Index:1", @"/ApplyDir:W:\"];
         await RunAsync("dism.exe", apply).ConfigureAwait(false);
-        await FinishAsync(plan.AnswerFile, plan.WifiProfile, plan.ImageName).ConfigureAwait(false);
+        var answerFile = plan.AnswerFile;
+        if (plan.ComputerNamePattern is { } pattern)
+        {
+            var name = ComputerNames.Resolve(pattern, hello.Serial, hello.Macs);
+            answerFile = ComputerNames.Apply(answerFile, name);
+            Line($"This PC will be called {name}.");
+        }
+        await FinishAsync(answerFile, plan.WifiProfile, plan.ImageName).ConfigureAwait(false);
         Console.ForegroundColor = ConsoleColor.Green;
         Line("Done. Take out the USB drive now. Restarting in 20 seconds…");
         Console.ResetColor();

@@ -510,6 +510,11 @@ details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
 .app-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 14px; }
 .app-grid label, .tweak-list label { display: flex; flex-direction: row; align-items: flex-start; gap: 8px; font-weight: 500; color: var(--ink); }
 .app-grid label.kept { opacity: .55; }
+.rows { display: grid; gap: 8px; margin: 6px 0 10px; }
+.rows:empty { display: none; }
+.row-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto auto; gap: 8px; align-items: center; }
+.row-line .check { margin: 0; white-space: nowrap; }
+@media (max-width: 640px) { .row-line { grid-template-columns: 1fr 1fr; } }
 .tweak-group { margin-bottom: 10px; }
 .tweak-group h4 { margin: 8px 0 6px; }
 .tweak-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px 14px; }

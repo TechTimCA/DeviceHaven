@@ -74,6 +74,7 @@ public sealed class ImagingTests : IDisposable
         builder.AddFile(@"sources\boot.wim", BootWim);
         builder.AddFile(@"efi\microsoft\boot\bcd", Encoding.ASCII.GetBytes("fake uefi bcd"));
         builder.AddFile(@"boot\boot.sdi", Encoding.ASCII.GetBytes("fake sdi"));
+        builder.AddFile(@"sources\sxs\microsoft-windows-netfx3-ondemand-package.cab", Encoding.ASCII.GetBytes("fake netfx3"));
         if (windows) builder.AddFile(@"sources\install.wim", FakeWim());
         var path = Path.Combine(_temp, $"{Guid.NewGuid():N}.iso");
         builder.Build(path);
@@ -463,6 +464,129 @@ public sealed class ImagingTests : IDisposable
         Assert.True(DeviceHaven.Agent.UpdateCatalog.MatchesName($"windows11.0-kb1-x64_{sha1}.msu", new MemoryStream(content)));
         Assert.False(DeviceHaven.Agent.UpdateCatalog.MatchesName($"windows11.0-kb1-x64_{new string('0', 40)}.msu", new MemoryStream(content)));
         Assert.True(DeviceHaven.Agent.UpdateCatalog.MatchesName("my-update.msu", new MemoryStream(content)));
+    }
+
+    [Fact]
+    public async Task Pins_default_apps_files_features_and_accounts_go_into_the_build_and_answer_file()
+    {
+        var picture = await UploadAsync("/api/admin/imaging/files?fileName=Mason%20Lab.png", [0x89, 0x50, 0x4E, 0x47, 1, 2, 3]);
+        var pictureId = (await picture.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var configZip = new MemoryStream();
+        using (var z = new ZipArchive(configZip, ZipArchiveMode.Create, leaveOpen: true))
+            using (var w = new StreamWriter(z.CreateEntry("Config/app.ini").Open())) w.Write("[app]");
+        var zipId = (await (await UploadAsync("/api/admin/imaging/files?fileName=config.zip", configZip.ToArray())).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+
+        object Image(object? look = null, object? files = null, string? name = "FAM-{serial}", object? accounts = null, object? passwords = null) => new
+        {
+            name = "Family", sourceId, editionIndex = 2, adminPassword = "a long password", accountPasswords = passwords,
+            settings = new
+            {
+                removeApps = Array.Empty<string>(), tweaks = Array.Empty<string>(), customRegistry = Array.Empty<object>(), disableFeatures = Array.Empty<string>(),
+                driverIds = Array.Empty<Guid>(), enableFeatures = new[] { "NetFx3" }, files, look,
+                setup = new { adminName = "Tim", computerName = name, timeZone = "Mountain Standard Time", locale = "en-US", enroll = true, groupId = 1, enrollDays = 30,
+                    keyboards = new[] { "1009:00011009" }, accounts },
+            },
+        };
+        var look = new
+        {
+            startPins = new[] { "edge", "calculator", @"%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs\Contoso.lnk" },
+            taskbarPins = new[] { "explorer", "outlook", "chrome" },
+            browser = "chrome", pdfApp = "acrobat",
+            defaultAppsXml = "<DefaultAssociations><Association Identifier=\".pdf\" ProgId=\"MSEdgePDF\" ApplicationName=\"Microsoft Edge\" /></DefaultAssociations>",
+            wallpaperFileId = pictureId, supportName = "MasonLab IT", supportUrl = "https://masonlab.dev",
+        };
+        var files = new[] { new { fileId = zipId, folder = @"ProgramData\MasonLab" } };
+        var kids = new[] { new { name = "Kids", admin = false } };
+
+        // What's refused.
+        foreach (var (bad, why) in new (object Body, string Why)[]
+        {
+            (Image(look: new { startPins = new[] { "not a pin" } }), "isn't a pin"),
+            (Image(look: new { browser = "netscape" }), "web browser"),
+            (Image(look: new { defaultAppsXml = "<nope" }), "valid XML"),
+            (Image(look: new { wallpaperFileId = zipId }), "wallpaper"),
+            (Image(files: new[] { new { fileId = zipId, folder = @"Windows\System32\drivers" } }), "isn't a folder"),
+            (Image(files: new[] { new { fileId = zipId, folder = @"..\evil" } }), "isn't a folder"),
+            (Image(name: "{serial}{serial}-TOO-LONG-NAME"), "Leave room"),
+            (Image(name: "FAM-{model}"), "isn't something"),
+            (Image(accounts: kids), "Give Kids a password"),
+            (Image(accounts: new[] { new { name = "Tim", admin = false } }, passwords: new { Tim = "long enough 1" }), "can't be an account name"),
+        })
+        {
+            var r = await _admin.PostAsJsonAsync("/api/admin/imaging/images", bad);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Contains(why, (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString(), StringComparison.Ordinal);
+        }
+
+        var created = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image(look, files, accounts: kids, passwords: new { Kids = "Kids password 1" }));
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var imageId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.DoesNotContain("Kids password 1", await _admin.GetStringAsync("/api/admin/imaging"), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Conflict, (await _admin.DeleteAsync($"/api/admin/imaging/files/{pictureId}")).StatusCode);
+
+        var pc = await EnrollAsync();
+        await _admin.PostAsJsonAsync($"/api/admin/imaging/images/{imageId}/build", new { deviceId = pc.DeviceId });
+        var (_, payload) = await TakeBuildAsync(pc);
+        Assert.Equal(["NetFx3"], payload.EnableFeatures);
+        var sxs = await (await _admin.SendAsync(AsBuilder(HttpMethod.Get, $"/api/agent/imaging/{imageId}/sxs", pc, payload.Token))).Content.ReadAsByteArrayAsync();
+        Assert.Equal(payload.Sxs!.Sha256, Convert.ToHexStringLower(SHA256.HashData(sxs)));
+        using (var sxsZip = new ZipArchive(new MemoryStream(sxs))) Assert.Equal("microsoft-windows-netfx3-ondemand-package.cab", Assert.Single(sxsZip.Entries).FullName);
+
+        Assert.Equal(2, payload.Files!.Count);
+        Assert.Contains(payload.Files, f => f is { FileName: "config.zip", Folder: @"ProgramData\MasonLab", Unzip: true });
+        Assert.Contains(payload.Files, f => f is { FileName: "Mason Lab.png", Folder: @"Windows\Web\Wallpaper\DeviceHaven", Unzip: false });
+        var got = await (await _admin.SendAsync(AsBuilder(HttpMethod.Get, $"/api/agent/imaging/{imageId}/files/{zipId}", pc, payload.Token))).Content.ReadAsByteArrayAsync();
+        Assert.Equal(configZip.ToArray(), got);
+
+        using (var start = JsonDocument.Parse(payload.StartLayoutJson!))
+        {
+            var pins = start.RootElement.GetProperty("pinnedList").EnumerateArray().ToList();
+            Assert.Equal(3, pins.Count);
+            Assert.Equal(@"%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs\Microsoft Edge.lnk", pins[0].GetProperty("desktopAppLink").GetString());
+            Assert.Equal("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", pins[1].GetProperty("packagedAppId").GetString());
+        }
+        var taskbar = XDocument.Parse(payload.TaskbarLayoutXml!);
+        XNamespace tb = "http://schemas.microsoft.com/Start/2014/TaskbarLayout";
+        var taskbarPins = taskbar.Descendants(tb + "TaskbarPinList").Single().Elements().ToList();
+        Assert.Equal("Microsoft.Windows.Explorer", (string?)taskbarPins[0].Attribute("DesktopApplicationID"));
+        Assert.Equal("Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows", (string?)taskbarPins[1].Attribute("AppUserModelID"));
+        Assert.EndsWith("Google Chrome.lnk", (string?)taskbarPins[2].Attribute("DesktopApplicationLinkPath"), StringComparison.Ordinal);
+        Assert.Contains(payload.Registry, v => v is { Name: "LayoutXMLPath", Value: @"C:\Windows\OEM\TaskbarLayoutModification.xml" });
+        Assert.Contains(payload.Registry, v => v is { Path: @"Microsoft\Windows\CurrentVersion\OEMInformation", Name: "Manufacturer", Value: "MasonLab IT" });
+        var apps = XDocument.Parse(payload.DefaultAppsXml!).Root!.Elements().ToDictionary(e => (string)e.Attribute("Identifier")!, e => (string)e.Attribute("ProgId")!);
+        Assert.Equal(("ChromeHTML", "MSEdgePDF"), (apps["https"], apps[".pdf"]));   // your own list wins over the PDF choice
+
+        // The answer file: other accounts, keyboards, the wallpaper, and "*" until the PC fills in its name.
+        var answer = await _admin.GetStringAsync($"/api/admin/imaging/images/{imageId}/autounattend.xml");
+        Assert.Contains("<ComputerName>*</ComputerName>", answer, StringComparison.Ordinal);
+        Assert.Contains("<InputLocale>en-US;1009:00011009</InputLocale>", answer, StringComparison.Ordinal);
+        Assert.Contains("<Name>Kids</Name>", answer, StringComparison.Ordinal);
+        Assert.Contains(@"<DesktopBackground>%WINDIR%\Web\Wallpaper\DeviceHaven\Mason Lab.png</DesktopBackground>", answer, StringComparison.Ordinal);
+        XDocument.Parse(answer);
+    }
+
+    [Fact]
+    public void Pc_name_patterns_fill_in_the_serial_and_fit_windows_rules()
+    {
+        Assert.Null(ComputerNames.Check("FAM-{serial}"));
+        Assert.Null(ComputerNames.Check("{rand}"));
+        Assert.NotNull(ComputerNames.Check("FAM {serial}"));
+        Assert.NotNull(ComputerNames.Check("FAM-{serial"));
+        Assert.Equal("FAM-PF3ABC12", ComputerNames.Resolve("FAM-{serial}", "pf3abc12", []));
+        Assert.Equal("FAM-6789ABCDEFG", ComputerNames.Resolve("FAM-{serial}", "VMware-56 4d 12 34 56 789abcdefg", []));   // the end of a long serial, 15 characters
+        Assert.Equal("LAB-AABBCC", ComputerNames.Resolve("LAB-{mac}", null, ["00-11-22-AA-BB-CC"]));
+        var noSerial = ComputerNames.Resolve("FAM-{serial}", "To be filled by O.E.M.", []);
+        Assert.Matches("^FAM-[A-Z2-9]{6}$", noSerial);
+        Assert.StartsWith("PC-", ComputerNames.Resolve("{serial}", "1234567", []), StringComparison.Ordinal);
+        Assert.Equal("<ComputerName>FAM-1</ComputerName>", ComputerNames.Apply("<ComputerName>*</ComputerName>", "FAM-1"));
+
+        Assert.True(ImageRules.IsImageFolder(@"ProgramData\Contoso"));
+        Assert.True(ImageRules.IsImageFolder(@"Windows\Web\Wallpaper\Contoso"));
+        Assert.False(ImageRules.IsImageFolder(@"C:\ProgramData"));
+        Assert.False(ImageRules.IsImageFolder(@"ProgramData\..\Windows"));
+        Assert.False(ImageRules.IsImageFolder(@"windows\system32\drivers"));
+        Assert.False(ImageRules.IsImageFolder(""));
     }
 
     [Fact]

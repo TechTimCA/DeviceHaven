@@ -230,14 +230,18 @@ public sealed class NetworkBoot(
         if (store.GetImage(imageId) is not { BuiltVersion: > 0 } image || !image.Files.Any(f => f.Name == "install.wim")) return "Build the image first.";
         if (store.GetSource(image.SourceId) is not { } source) return "Its Windows ISO has been deleted.";
         if (s.Hello.Disks.Count > 0 && s.Hello.Disks.All(d => d.Number != disk)) return "Choose one of the PC's disks.";
-        var (answer, note) = Endpoints.ImagingEndpoints.AnswerFile(image, source, store, dp, certs, addresses);
+        // A name pattern (FAM-{serial}) is filled in here: the PC said its serial when it started.
+        var name = ComputerNames.IsPattern(image.Settings.Setup.ComputerName)
+            ? ComputerNames.Resolve(image.Settings.Setup.ComputerName!, s.Hello.Serial, s.Hello.Macs) : null;
+        var (answer, note) = Endpoints.ImagingEndpoints.AnswerFile(image, source, store, dp, certs, addresses, name);
         s.ImageId = image.Id;
         s.ImageName = image.Name;
         s.DiskNumber = disk;
         s.AnswerFile = answer;
         s.WifiProfile = Endpoints.ImagingEndpoints.WifiProfile(image, store, dp);
         s.Status = BootStatus.Approved;
-        store.Audit(actor, "imaging.network_approved", $"{s.Hello.Model} {s.Hello.Serial} (code {s.Code})".Trim(), $"{image.Name} onto disk {disk}; {note}");
+        store.Audit(actor, "imaging.network_approved", $"{s.Hello.Model} {s.Hello.Serial} (code {s.Code})".Trim(),
+            $"{image.Name} onto disk {disk}{(name is null ? "" : $" as {name}")}; {note}");
         return null;
     }
 

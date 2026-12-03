@@ -8,6 +8,23 @@ public sealed record RegistryValue(string Hive, string Path, string Name, string
 
 public sealed record ImageDriver(Guid Id, string Name, string Sha256, long SizeBytes);
 
+public static partial class ImageRules
+{
+    /// <summary>
+    /// A folder on the PC's Windows drive, written without the drive: ProgramData\Contoso. Nothing that climbs
+    /// out, and not straight into Windows' own system folders.
+    /// </summary>
+    public static bool IsImageFolder(string folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder) || folder.Length > 200 || Path.IsPathRooted(folder) || folder.Contains(':', StringComparison.Ordinal)) return false;
+        var parts = folder.Replace('/', '\\').Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0 || parts.Any(p => p is "." or ".." || p.Trim() != p || p.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || p.IndexOfAny(['<', '>', '"', '|', '?', '*']) >= 0)) return false;
+        var path = string.Join('\\', parts);
+        string[] guarded = [@"Windows\System32", @"Windows\SysWOW64", @"Windows\WinSxS", @"Windows\servicing", "Boot", "EFI"];
+        return !guarded.Any(g => path.Equals(g, StringComparison.OrdinalIgnoreCase) || path.StartsWith(g + "\\", StringComparison.OrdinalIgnoreCase));
+    }
+}
+
 /// <summary>A Windows update package (.msu or .cab) to add to the image.</summary>
 public sealed record ImageUpdate(Guid Id, string Name, string FileName, string Sha256, long SizeBytes);
 
@@ -42,7 +59,16 @@ public sealed record ImageBuildPayload(
     bool Split,
     ImageBootPayload? Boot = null,
     IReadOnlyList<ImageUpdate>? Updates = null,
-    ImageLatestUpdate? LatestUpdate = null);
+    ImageLatestUpdate? LatestUpdate = null,
+    IReadOnlyList<string>? EnableFeatures = null,
+    ImageFileItem? Sxs = null,                      // the ISO's sources\sxs folder as a ZIP, for .NET Framework 3.5
+    IReadOnlyList<ImageFileItem>? Files = null,
+    string? StartLayoutJson = null,                 // Start pins for new users
+    string? TaskbarLayoutXml = null,                // taskbar pins for new users
+    string? DefaultAppsXml = null);                 // which app opens web links, PDFs and so on
+
+/// <summary>A file the builder downloads and puts into the image: Folder is under the Windows drive (ProgramData\Contoso).</summary>
+public sealed record ImageFileItem(Guid Id, string FileName, string Sha256, long SizeBytes, string Folder, bool Unzip);
 
 /// <summary>The newest Windows update for the image's build: the PC building the image fetches it from Microsoft's Update Catalog.</summary>
 public sealed record ImageLatestUpdate(string Kb, int Build, string Arch);

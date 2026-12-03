@@ -524,6 +524,15 @@ public sealed class Database
         using (var updates = connection.CreateCommand())
         {
             updates.CommandText = """
+                CREATE TABLE IF NOT EXISTS imaging_files (
+                    id         TEXT PRIMARY KEY,
+                    name       TEXT NOT NULL,
+                    file_name  TEXT NOT NULL,
+                    size       INTEGER NOT NULL,
+                    sha256     TEXT NOT NULL,
+                    added_at   TEXT NOT NULL,
+                    added_by   TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS imaging_updates (
                     id         TEXT PRIMARY KEY,
                     name       TEXT NOT NULL,

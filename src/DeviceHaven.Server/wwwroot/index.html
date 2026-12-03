@@ -933,6 +933,15 @@
             </table></div>
             <p class="empty" id="no-update-packs">None yet. Images can also fetch the newest update from Microsoft by themselves.</p>
           </div>
+          <div class="card">
+            <div class="card-head"><div><h2>Files for images</h2><p class="muted small">Wallpapers, and files or ZIPs of folders to copy onto every PC.</p></div>
+              <button type="button" class="btn small admin-only" id="fil-open"><svg class="i"><use href="#i-upload"/></svg>Upload file</button></div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>File</th><th>Size</th><th></th></tr></thead>
+              <tbody id="image-files"></tbody>
+            </table></div>
+            <p class="empty" id="no-image-files">None yet.</p>
+          </div>
         </div>
 
         <div class="dest-form admin-only" id="iso-form" hidden>
@@ -952,6 +961,12 @@
           <label>Update file <input type="file" id="upd-file" accept=".msu,.cab"></label>
           <progress id="upd-progress" max="1" value="0" hidden></progress>
           <div class="row-actions left"><button type="button" class="btn primary" id="upd-upload">Upload update</button></div>
+        </div>
+        <div class="dest-form admin-only" id="fil-form" hidden>
+          <p class="muted small">A picture (.jpg, .png) for the wallpaper, a single file, or a ZIP whose folders are unpacked where you choose in the image.</p>
+          <label>File <input type="file" id="fil-file"></label>
+          <progress id="fil-progress" max="1" value="0" hidden></progress>
+          <div class="row-actions left"><button type="button" class="btn primary" id="fil-upload">Upload file</button></div>
         </div>
 
         <form class="dest-form admin-only" id="image-form" hidden>
@@ -975,13 +990,56 @@
           <div class="targets" id="if-updates"></div>
           <p class="muted small" id="if-no-updates">To add a particular update yourself, upload it under Windows updates on the Imaging page.</p>
 
+          <h3>Start menu and taskbar</h3>
+          <p class="muted small">For every new user. Leave a list empty to keep Windows' own pins. Apps your packages install, like Chrome or Word, are pinned only if they're installed before someone first signs in.</p>
+          <div class="grid2 tight">
+            <div><h4>Pinned to Start</h4><div class="app-grid" id="if-start"></div></div>
+            <div><h4>Pinned to the taskbar</h4><div class="app-grid" id="if-taskbar"></div></div>
+          </div>
+
+          <h3>Default apps and branding</h3>
+          <div class="grid3">
+            <label>Web browser <select id="if-browser"><option value="">As Windows has it (Edge)</option><option value="edge">Microsoft Edge</option><option value="chrome">Google Chrome</option><option value="firefox">Firefox</option></select>
+              <small>Chrome and Firefox must be installed by a package.</small></label>
+            <label>PDF files open in <select id="if-pdf"><option value="">As Windows has it</option><option value="edge">Microsoft Edge</option><option value="acrobat">Adobe Acrobat</option></select></label>
+            <label>Desktop wallpaper <select id="if-wallpaper"></select>
+              <small id="if-wallpaper-note">Upload a .jpg or .png under Files for images.</small></label>
+          </div>
+          <h4>Support details</h4>
+          <p class="muted small">Shown in Settings, System, About, so people know who to call.</p>
+          <div class="grid3">
+            <label>Company or name <input id="if-sup-name" maxlength="100" placeholder="MasonLab IT"></label>
+            <label>Phone <input id="if-sup-phone" maxlength="100"></label>
+            <label>Website <input id="if-sup-url" maxlength="300" placeholder="https://"></label>
+            <label>Hours <input id="if-sup-hours" maxlength="100" placeholder="Weekdays 9 to 5"></label>
+          </div>
+
           <details class="advanced">
-            <summary>More: drivers, Windows features, your own registry values</summary>
+            <summary>More: drivers, Windows features, files to copy in, your own pins, default apps and registry values</summary>
             <h4>Drivers</h4>
             <div class="targets" id="if-drivers"></div>
             <p class="muted small" id="if-no-drivers">No driver packs yet. Upload them on the Imaging page.</p>
-            <label>Windows features to turn off (one per line, as DISM names them)
-              <textarea id="if-features" rows="3" spellcheck="false" placeholder="Recall&#10;MicrosoftWindowsPowerShellV2Root"></textarea></label>
+            <div class="grid2 tight">
+              <label>Windows features to turn on (one per line, as DISM names them)
+                <textarea id="if-features-on" rows="3" spellcheck="false" placeholder="NetFx3&#10;Microsoft-Windows-Subsystem-Linux&#10;VirtualMachinePlatform"></textarea>
+                <small>NetFx3 (.NET Framework 3.5) comes from the ISO.</small></label>
+              <label>Windows features to turn off
+                <textarea id="if-features" rows="3" spellcheck="false" placeholder="Recall&#10;MicrosoftWindowsPowerShellV2Root"></textarea></label>
+            </div>
+            <h4>Files to copy in</h4>
+            <p class="muted small">Folders are on the Windows drive, written without C:\, like ProgramData\Contoso. ZIPs are unpacked into the folder.</p>
+            <div class="rows" id="if-files"></div>
+            <button type="button" class="btn small" id="if-file-add"><svg class="i"><use href="#i-plus"/></svg>Add a file</button>
+            <div class="grid2 tight">
+              <label>Your own Start pins (one per line)
+                <textarea id="if-start-own" rows="2" spellcheck="false" placeholder="Contoso.App_abcdefghjkmnp!App&#10;%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs\App.lnk"></textarea>
+                <small>An app ID (Get-StartApps shows them) or a Start menu shortcut.</small></label>
+              <label>Your own taskbar pins (one per line)
+                <textarea id="if-taskbar-own" rows="2" spellcheck="false"></textarea></label>
+            </div>
+            <label>Other default apps (what Dism /Online /Export-DefaultAppAssociations saves)
+              <textarea id="if-defaults-xml" rows="3" spellcheck="false" placeholder="&lt;DefaultAssociations&gt;&#10;  &lt;Association Identifier=&quot;.txt&quot; ProgId=&quot;txtfile&quot; ApplicationName=&quot;Notepad&quot; /&gt;&#10;&lt;/DefaultAssociations&gt;"></textarea>
+              <small>Export it on a PC set up the way you like. It wins over the browser and PDF choices above.</small></label>
             <label>Your own registry values (one per line: hive\path | name | DWORD or SZ | value)
               <textarea id="if-registry" rows="3" spellcheck="false" placeholder="SOFTWARE\Policies\Contoso | Setting | DWORD | 1&#10;DEFAULTUSER\Software\Contoso | Name | SZ | Value"></textarea>
               <small>Hives: SOFTWARE and SYSTEM (use ControlSet001, not CurrentControlSet) for the PC, DEFAULTUSER for every new user.</small></label>
@@ -992,7 +1050,8 @@
           <div class="grid3">
             <label>Local admin account <input id="if-admin" required maxlength="20" value="Admin"></label>
             <label>Its password <input id="if-password" type="password" autocomplete="new-password" minlength="8" maxlength="127"></label>
-            <label>Computer name <input id="if-pcname" maxlength="15" placeholder="Leave empty: Windows picks one"></label>
+            <label>Computer name <input id="if-pcname" maxlength="30" placeholder="Leave empty: Windows picks one" spellcheck="false">
+              <small>Or a pattern: FAM-{serial} uses the serial number; {mac} and {rand} work too.</small></label>
             <label>Time zone <select id="if-tz"></select></label>
             <label>Language <select id="if-locale">
               <option value="en-US">English (United States)</option><option value="en-CA">English (Canada)</option><option value="en-GB">English (United Kingdom)</option>
@@ -1000,6 +1059,12 @@
             </select></label>
             <label>Product key <input id="if-key" maxlength="29" placeholder="Leave empty: uses the PC's own licence" spellcheck="false"></label>
           </div>
+          <h4>More keyboards</h4>
+          <div class="app-grid" id="if-keyboards"></div>
+          <h4>Other accounts</h4>
+          <p class="muted small">Local accounts made on every PC besides the admin account, such as a shared account for the kids.</p>
+          <div class="rows" id="if-accounts"></div>
+          <button type="button" class="btn small" id="if-account-add"><svg class="i"><use href="#i-plus"/></svg>Add an account</button>
           <label class="check"><input type="checkbox" id="if-enroll" checked> Install the DeviceHaven agent and enrol each PC</label>
           <div class="grid3" id="if-enroll-wrap">
             <label>Put new PCs in this group <select id="if-group"></select>

@@ -18,7 +18,29 @@ public sealed record SourceBoot(long BootWimSize, string BootWimSha256, int Boot
 public sealed record UpdatePackage(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy);
 
 /// <summary>Passwords an image needs, kept encrypted apart from its settings.</summary>
-public sealed record ImageSecrets(string? WifiPassword = null);
+public sealed record ImageSecrets(string? WifiPassword = null, IReadOnlyDictionary<string, string>? AccountPasswords = null);
+
+/// <summary>A file to put into images: a wallpaper, or anything copied into a folder (ZIPs are unpacked there).</summary>
+public sealed record ImagingFile(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy);
+
+/// <summary>Another local account made on each PC (its password is kept with the image's other passwords).</summary>
+public sealed record ImageAccount(string Name, bool Admin = false);
+
+/// <summary>A library file copied into a folder on the PC's Windows drive, such as ProgramData\Contoso.</summary>
+public sealed record ImageFileCopy(Guid FileId, string Folder);
+
+/// <summary>How Windows looks and what it opens things with, for every new user.</summary>
+public sealed record ImageLook(
+    IReadOnlyList<string>? StartPins = null,      // catalog ids, or your own app IDs and shortcut paths
+    IReadOnlyList<string>? TaskbarPins = null,
+    string? Browser = null,                       // edge, chrome, firefox
+    string? PdfApp = null,                        // edge, acrobat
+    string? DefaultAppsXml = null,                // from Dism /Online /Export-DefaultAppAssociations
+    Guid? WallpaperFileId = null,
+    string? SupportName = null,                   // shown in Settings, System, About
+    string? SupportPhone = null,
+    string? SupportUrl = null,
+    string? SupportHours = null);
 
 /// <summary>A ZIP of driver folders (.inf files) to add to images.</summary>
 public sealed record DriverPack(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy);
@@ -36,7 +58,9 @@ public sealed record ImageSetup(
     int EnrollDays = 30,
     string? WifiSsid = null,              // a Wi-Fi network new PCs join, so laptops with no cable can enrol
     string WifiSecurity = "wpa2",
-    bool WifiHidden = false);
+    bool WifiHidden = false,
+    IReadOnlyList<string>? Keyboards = null,     // extra keyboard layouts, as LCID:KLID
+    IReadOnlyList<ImageAccount>? Accounts = null);
 
 /// <summary>Everything that goes into an image.</summary>
 public sealed record ImageSettings(
@@ -47,7 +71,10 @@ public sealed record ImageSettings(
     IReadOnlyList<Guid> DriverIds,
     ImageSetup Setup,
     IReadOnlyList<Guid>? UpdateIds = null,
-    bool LatestUpdate = false)
+    bool LatestUpdate = false,
+    IReadOnlyList<string>? EnableFeatures = null,
+    ImageLook? Look = null,
+    IReadOnlyList<ImageFileCopy>? Files = null)
 {
     public static ImageSettings Default => new(
         ImageCatalog.Apps.Where(a => a.SuggestRemoving).Select(a => a.Name).ToList(),
@@ -207,6 +234,27 @@ public sealed partial class Store
 
     public void SetImageSecrets(Guid id, byte[]? protectedSecrets) =>
         Execute("UPDATE os_images SET secrets = $s WHERE id = $id", ("$id", id.ToString()), ("$s", (object?)protectedSecrets ?? DBNull.Value));
+
+    // ---------- Files for images ----------
+
+    public void AddImagingFile(ImagingFile f) => Execute("""
+        INSERT INTO imaging_files (id, name, file_name, size, sha256, added_at, added_by) VALUES ($id, $n, $f, $s, $h, $at, $by)
+        """, ("$id", f.Id.ToString()), ("$n", Clip(f.Name, 100)), ("$f", Clip(f.FileName, 200)), ("$s", f.SizeBytes), ("$h", f.Sha256),
+        ("$at", f.AddedAt.ToString("O", CultureInfo.InvariantCulture)), ("$by", Clip(f.AddedBy, 128)));
+
+    public IReadOnlyList<ImagingFile> ListImagingFiles()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id, name, file_name, size, sha256, added_at, added_by FROM imaging_files ORDER BY name";
+        using var r = cmd.ExecuteReader();
+        var list = new List<ImagingFile>();
+        while (r.Read())
+            list.Add(new ImagingFile(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4), ParseDate(r, 5)!.Value, r.GetString(6)));
+        return list;
+    }
+
+    public bool DeleteImagingFile(Guid id) => Execute("DELETE FROM imaging_files WHERE id = $id", ("$id", id.ToString())) == 1;
 
     // ---------- Update packages ----------
 

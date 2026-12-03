@@ -13,6 +13,8 @@ public sealed class ImagingFiles(string root)
     public string Root => root;
     public string SourcePath(Guid id) => Path.Combine(root, "sources", $"{id:N}.iso");
     public string DriverPath(Guid id) => Path.Combine(root, "drivers", $"{id:N}.zip");
+    public string FilePath(Guid id) => Path.Combine(root, "files", $"{id:N}.bin");
+    public string SxsPath(Guid imageId) => Path.Combine(root, "images", $"{imageId:N}", "sxs.zip");
     public string UpdatePath(Guid id, string fileName) => Path.Combine(root, "updates", $"{id:N}{Path.GetExtension(fileName).ToLowerInvariant()}");
     public string IncomingDir(Guid imageId) => Path.Combine(root, "images", $"{imageId:N}", "incoming");
     public string BuiltDir(Guid imageId) => Path.Combine(root, "images", $"{imageId:N}", "built");
@@ -58,6 +60,30 @@ public sealed class ImagingFiles(string root)
     }
 
     /// <summary>Moves a finished upload (already fingerprinted) to <paramref name="path"/>.</summary>
+    /// <summary>
+    /// The ISO's sources\sxs folder (where .NET Framework 3.5 comes from) as a ZIP for the builder.
+    /// Null when the ISO has none.
+    /// </summary>
+    public static (string Sha256, long Size)? WriteSxs(WindowsMedia media, string path)
+    {
+        var parts = media.AllFiles().Where(f => f.Name.StartsWith(@"sources\sxs\", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (parts.Count == 0) return null;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using (var file = File.Create(path))
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+        {
+            foreach (var (name, inside) in parts)
+            {
+                var entry = zip.CreateEntry(name[@"sources\sxs\".Length..].Replace('\\', '/'), CompressionLevel.NoCompression);
+                using var target = entry.Open();
+                using var source = media.Open(inside);
+                source.CopyTo(target);
+            }
+        }
+        using var check = File.OpenRead(path);
+        return (Convert.ToHexStringLower(SHA256.HashData(check)), check.Length);
+    }
+
     public static (string? Sha256, long Size, string? Problem) Adopt(Uploads.Finished upload, string path, long maxBytes)
     {
         if (upload.Size > maxBytes)
