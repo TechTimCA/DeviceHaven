@@ -40,7 +40,10 @@ public sealed record UpdatePolicy(
     bool WindowsManaged = false,
     BrowserPolicy? Browser = null,
     AdminRightsPolicy? AdminRights = null,
-    string? Stamp = null)   // configurations and their revisions, when the settings are a PC's (never stored)
+    string? Stamp = null,   // configurations and their revisions, when the settings are a PC's (never stored)
+    long? RolloutAfter = null,   // patch ring: updates wait until they've installed on this group's PCs
+    int RolloutPercent = 80,     // ...on at least this share of the PCs there that tried them
+    int? DeadlineDays = null)    // approved installs this many days old go ahead outside the maintenance window
 {
     public static UpdatePolicy Default { get; } = new();
 
@@ -49,6 +52,9 @@ public sealed record UpdatePolicy(
         WindowsAuto = WindowsAuto is AutoModes.Security or AutoModes.All ? WindowsAuto : AutoModes.Off,
         AppsAuto = AppsAuto is AutoModes.Listed or AutoModes.All ? AppsAuto : AutoModes.Off,
         WindowsDelayDays = Math.Clamp(WindowsDelayDays, 0, 60),
+        RolloutAfter = RolloutAfter is > 0 ? RolloutAfter : null,
+        RolloutPercent = Math.Clamp(RolloutPercent == 0 ? 80 : RolloutPercent, 50, 100),
+        DeadlineDays = DeadlineDays is > 0 ? Math.Clamp(DeadlineDays.Value, 1, 60) : null,
         AppDelayDays = Math.Clamp(AppDelayDays, 0, 60),
         AppAllowList = (AppAllowList ?? []).Select(a => a.Trim()).Where(a => a.Length is > 0 and <= 128)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList(),
@@ -213,8 +219,9 @@ public sealed partial class Store
     /// </summary>
     public int AutoApprove(Guid deviceId)
     {
-        var (_, groupName, policy) = GetDeviceGroup(deviceId);
+        var (groupId, groupName, policy) = GetDeviceGroup(deviceId);
         if (policy.WindowsAuto == AutoModes.Off && policy.AppsAuto == AutoModes.Off && !policy.WindowsManaged) return 0;
+        var pilot = policy.RolloutAfter is { } after && after != groupId ? after : (long?)null;
 
         var now = Time.GetUtcNow();
         var items = new List<ApprovalItem>();
@@ -222,9 +229,9 @@ public sealed partial class Store
         using (var cmd = c.CreateCommand())
         {
             cmd.CommandText = """
-                SELECT u.kind, u.key, u.severity, COALESCE(u.categories, ''), f.first_seen_at
+                SELECT u.kind, u.key, u.severity, COALESCE(u.categories, ''), f.first_seen_at, u.available_version
                 FROM device_updates u
-                LEFT JOIN update_first_seen f ON f.kind = u.kind AND f.key = u.key
+                LEFT JOIN update_first_seen f ON f.kind = u.kind AND f.key = CASE WHEN u.kind = 'app' AND u.available_version IS NOT NULL THEN u.key || '@' || u.available_version ELSE u.key END
                 WHERE u.device_id = $d
                   AND NOT EXISTS (SELECT 1 FROM update_approvals a WHERE a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key)
                   AND NOT EXISTS (SELECT 1 FROM update_declines x WHERE x.kind = u.kind AND x.key = u.key)
@@ -239,11 +246,15 @@ public sealed partial class Store
                 var categories = r.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries);
                 var firstSeen = r.IsDBNull(4) ? now : DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
                 var age = now - firstSeen;
+                var version = r.IsDBNull(5) ? null : r.GetString(5);
+                var definitions = categories.Any(cat => cat.Contains("Definition", StringComparison.OrdinalIgnoreCase));
 
-                if (kind == UpdateKinds.Windows && Allows(policy, severity, categories, age))
-                    items.Add(new ApprovalItem(kind, key, [deviceId]));
-                else if (kind == UpdateKinds.App && AllowsApp(policy, key, age))
-                    items.Add(new ApprovalItem(kind, key, [deviceId]));
+                var allowed = (kind == UpdateKinds.Windows && Allows(policy, severity, categories, age))
+                    || (kind == UpdateKinds.App && AllowsApp(policy, key, age));
+                // Patch ring: wait until the earlier group has installed it (virus definitions never wait).
+                if (allowed && pilot is { } ring && !definitions && !RolloutState(c, kind, key, version, ring, policy.RolloutPercent).Released)
+                    allowed = false;
+                if (allowed) items.Add(new ApprovalItem(kind, key, [deviceId]));
             }
         }
 
@@ -253,6 +264,76 @@ public sealed partial class Store
             Audit($"auto-approve ({groupName})", "updates.auto_approved", deviceId.ToString(),
                 string.Join(", ", items.Take(20).Select(i => $"{i.Kind}:{i.Key}")));
         return count;
+    }
+
+    /// <summary>How an update is doing in a patch ring's earlier group.</summary>
+    public sealed record RolloutGate(bool Released, int Installed, int Failed, int Tried, int Waiting);
+
+    /// <summary>
+    /// Has an update gone well enough on the earlier group's PCs to move on? Yes once it installed on at least
+    /// <paramref name="percent"/>% of the PCs there that tried it (and on at least one). If no PC there needs it,
+    /// it doesn't hold anything up. For apps, it's the same version that counts.
+    /// </summary>
+    internal RolloutGate RolloutState(Microsoft.Data.Sqlite.SqliteConnection c, string kind, string key, string? version, long group, int percent)
+    {
+        int installed = 0, failed = 0, pending = 0, waiting = 0;
+        using (var cmd = c.CreateCommand())
+        {
+            // The latest result per PC in that group, from the last 90 days.
+            cmd.CommandText = """
+                SELECT h.status FROM update_history h
+                JOIN devices d ON d.id = h.device_id AND d.revoked = 0 AND COALESCE(d.group_id, 1) = $g
+                WHERE h.kind = $k AND h.key = $key AND ($v IS NULL OR h.version IS NULL OR h.version = $v) AND h.at >= $since
+                  AND h.rowid = (SELECT MAX(h2.rowid) FROM update_history h2 WHERE h2.device_id = h.device_id AND h2.kind = h.kind AND h2.key = h.key
+                              AND ($v IS NULL OR h2.version IS NULL OR h2.version = $v))
+                """;
+            cmd.Parameters.AddWithValue("$g", group);
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$key", key);
+            cmd.Parameters.AddWithValue("$v", (object?)version ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$since", Time.GetUtcNow().AddDays(-90).ToString("O", CultureInfo.InvariantCulture));
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) { if (r.GetString(0) == "installed") installed++; else failed++; }
+        }
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT SUM(a.status = 'approved'), COUNT(u.device_id)
+                FROM device_updates u
+                JOIN devices d ON d.id = u.device_id AND d.revoked = 0 AND COALESCE(d.group_id, 1) = $g
+                LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
+                WHERE u.kind = $k AND u.key = $key AND ($v IS NULL OR u.available_version IS NULL OR u.available_version = $v)
+                """;
+            cmd.Parameters.AddWithValue("$g", group);
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$key", key);
+            cmd.Parameters.AddWithValue("$v", (object?)version ?? DBNull.Value);
+            using var r = cmd.ExecuteReader();
+            if (r.Read()) { pending = r.IsDBNull(0) ? 0 : r.GetInt32(0); waiting = r.IsDBNull(1) ? 0 : r.GetInt32(1); }
+        }
+        var tried = installed + failed + pending;
+        var released = tried == 0
+            ? waiting == 0                                   // nobody there needs it: don't hold the next group
+            : installed > 0 && installed * 100 >= percent * tried;
+        return new RolloutGate(released, installed, failed, tried, waiting);
+    }
+
+    /// <summary>For the Updates page: where each update stands in every group that waits on another.</summary>
+    public IReadOnlyList<UpdateGroup> WithRollout(IReadOnlyList<UpdateGroup> updates)
+    {
+        var groups = ListGroups().ToDictionary(g => g.Id);
+        var rings = groups.Values.Where(g => g.Policy.RolloutAfter is { } p && p != g.Id && groups.ContainsKey(p)).ToList();
+        if (rings.Count == 0) return updates;
+        using var c = Db.Open();
+        return updates.Select(u => u with
+        {
+            Rollout = rings.Select(g =>
+            {
+                var pilot = groups[g.Policy.RolloutAfter!.Value];
+                var gate = RolloutState(c, u.Kind, u.Key, u.Kind == UpdateKinds.App ? u.AvailableVersion : null, pilot.Id, g.Policy.RolloutPercent);
+                return new RolloutStatus(g.Id, g.Name, pilot.Id, pilot.Name, gate.Released, gate.Installed, gate.Failed, gate.Tried, gate.Waiting, g.Policy.RolloutPercent);
+            }).ToList(),
+        }).ToList();
     }
 
     internal static bool IsDriver(IEnumerable<string> categories) =>
@@ -292,3 +373,5 @@ public sealed partial class Store
         return window is null || window.Contains(Time.GetLocalNow().DateTime);
     }
 }
+
+public sealed record RolloutStatus(long GroupId, string Group, long AfterId, string After, bool Released, int Installed, int Failed, int Tried, int Waiting, int Percent);

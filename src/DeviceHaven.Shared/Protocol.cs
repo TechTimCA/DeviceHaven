@@ -122,12 +122,13 @@ public static class CommandKinds
     public const string Wipe = "device.wipe";    // reset Windows to factory settings, removing everything
     public const string Shutdown = "power.shutdown";
     public const string AdminGrant = "admin.grant";   // make an account a local administrator for a while
+    public const string VendorUpdates = "drivers.vendor";   // driver, BIOS and firmware updates with the maker's tool (Dell, HP, Lenovo)
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Shutdown, AdminGrant,
+        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Shutdown, AdminGrant, VendorUpdates,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
@@ -434,4 +435,5 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(LostModePayload))]
 [JsonSerializable(typeof(ShutdownPayload))]
 [JsonSerializable(typeof(AdminGrantPayload))]
+[JsonSerializable(typeof(DriverUpdatePayload))]
 public sealed partial class ProtocolJson : JsonSerializerContext;

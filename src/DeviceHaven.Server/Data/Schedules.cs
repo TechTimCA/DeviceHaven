@@ -15,9 +15,10 @@ public static class ScheduleKinds
     public const string ScanUpdates = "updates.scan";
     public const string Shutdown = "shutdown";            // after a warning, whoever is signed in
     public const string ShutdownIdle = "shutdown.idle";   // only PCs nobody is signed in to
+    public const string Drivers = "drivers";              // driver, BIOS and firmware updates with the maker's tool
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
-        { Script, InstallPackage, UninstallPackage, Restart, Wake, ScanUpdates, Shutdown, ShutdownIdle };
+        { Script, InstallPackage, UninstallPackage, Restart, Wake, ScanUpdates, Shutdown, ShutdownIdle, Drivers };
 }
 
 /// <summary>

@@ -323,6 +323,7 @@
           <button type="button" class="btn small" data-bulk="message"><svg class="i"><use href="#i-message-square"/></svg>Message</button>
           <button type="button" class="btn small" data-bulk="restart"><svg class="i"><use href="#i-rotate-ccw"/></svg>Restart</button>
           <button type="button" class="btn small" data-bulk="scan"><svg class="i"><use href="#i-scan-search"/></svg>Scan</button>
+          <button type="button" class="btn small" data-bulk="drivers"><svg class="i"><use href="#i-cpu"/></svg>Drivers and BIOS</button>
           <button type="button" class="btn small" data-bulk="app"><svg class="i"><use href="#i-download"/></svg>Install app</button>
           <button type="button" class="btn small" data-bulk="script"><svg class="i"><use href="#i-square-terminal"/></svg>Run script</button>
           <button type="button" class="btn small" data-bulk="wake"><svg class="i"><use href="#i-power"/></svg>Wake</button>
@@ -486,6 +487,30 @@
               <small id="gf-list-hint"></small></label>
             <label>Wait this many days after an update first appears
               <input type="number" id="gf-app-days" min="0" max="60" required></label>
+          </fieldset>
+          <fieldset class="toggles">
+            <legend>Rollout and deadline</legend>
+            <label>Wait for another group first
+              <select id="gf-ring"><option value="">No, don't wait</option></select>
+              <small>A patch ring: automatic approvals here wait until the update has installed on that group's PCs. Pair a small test group with everyone else.</small></label>
+            <label id="gf-ring-pct-wrap">Move on once it has installed on
+              <select id="gf-ring-pct">
+                <option value="50">half the PCs there that tried it</option>
+                <option value="80">80% of the PCs there that tried it</option>
+                <option value="90">90% of the PCs there that tried it</option>
+                <option value="100">every PC there that tried it</option>
+              </select></label>
+            <label>Install deadline
+              <select id="gf-deadline">
+                <option value="">None: always wait for the maintenance window</option>
+                <option value="1">1 day after approval</option>
+                <option value="2">2 days after approval</option>
+                <option value="3">3 days after approval</option>
+                <option value="5">5 days after approval</option>
+                <option value="7">7 days after approval</option>
+                <option value="14">14 days after approval</option>
+              </select>
+              <small>Approved updates still waiting this long install at the next check-in, even outside the maintenance window. Useful for PCs that are off at night.</small></label>
           </fieldset>
           <fieldset class="toggles">
             <legend>Maintenance window</legend>
@@ -1144,6 +1169,7 @@
               <option value="shutdown">Shut down PCs (people get a warning)</option>
               <option value="shutdown.idle">Shut down PCs nobody is signed in to</option>
               <option value="updates.scan">Check for updates</option>
+              <option value="drivers">Driver and BIOS updates (Dell, HP, Lenovo)</option>
               <option value="wake">Wake PCs up</option>
             </select></label>
           <label id="sj-script-wrap">Script <select id="sj-script"></select></label>

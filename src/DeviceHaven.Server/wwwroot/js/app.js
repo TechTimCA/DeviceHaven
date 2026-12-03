@@ -550,6 +550,7 @@
       admin ? { label: 'Send message', icon: 'message-square', onclick: () => openMessage([d.id]) } : null,
       admin ? { label: 'Request restart', icon: 'rotate-ccw', onclick: () => openRestart([d.id]) } : null,
       admin ? { label: 'Scan now', icon: 'scan-search', onclick: () => scanDevices([d.id]) } : null,
+      admin ? { label: 'Driver and BIOS updates', icon: 'cpu', onclick: () => driverUpdates([d.id]) } : null,
       admin && !isOnline(d) ? { label: 'Wake up', icon: 'power', onclick: () => wakeDevices([d.id]) } : null,
       admin ? { label: 'Move to group', icon: 'layers', onclick: () => groupMenu(anchor, [d.id]) } : null,
       admin ? '-' : null,
@@ -939,6 +940,17 @@
     toast(`Asked ${plural(r.devices, 'PC')} to scan. Results appear within a few minutes.`, 'ok');
   }
 
+  /** Driver, BIOS and firmware updates with the PC maker's own tool. */
+  async function driverUpdates(ids) {
+    const n = ids.length;
+    if (!(await ask(n === 1 ? `Update drivers and BIOS on ${hostOf(ids[0])}?` : `Update drivers and BIOS on ${plural(n, 'PC')}?`,
+      'Uses the maker\'s own tool (Dell Command | Update, HP Image Assistant or Lenovo System Update), installing it with winget the first time. '
+      + 'BIOS updates finish at the next restart; DeviceHaven doesn\'t restart the PC for you. Other makers get their drivers through Windows Update.',
+      { ok: 'Update drivers' }))) return;
+    const r = await api('commands/broadcast', { method: 'POST', body: JSON.stringify({ kind: 'drivers.vendor', deviceIds: ids }) });
+    toast(`Sent driver and BIOS updates to ${plural(r.devices, 'PC')}. Results show in each PC's Activity.`, 'ok');
+  }
+
   async function wakeDevices(ids) {
     const asleep = ids.filter((id) => { const d = state.devices.find((x) => x.id === id); return d && !isOnline(d); });
     if (!asleep.length) { toast(ids.length === 1 ? 'That PC is already on.' : 'Those PCs are already on.'); return; }
@@ -968,6 +980,7 @@
       case 'message': openMessage(ids); break;
       case 'restart': openRestart(ids); break;
       case 'scan': scanDevices(ids); break;
+      case 'drivers': driverUpdates(ids); break;
       case 'app': openAppJob(ids); break;
       case 'script': openScript(null, ids); break;
       case 'wake': wakeDevices(ids); break;
@@ -1020,9 +1033,19 @@
       : [u.devices.every((d) => d.approvalStatus === 'approved') ? null
           : el('button', { type: 'button', class: 'btn small', onclick: () => approve([{ kind: u.kind, key: u.key }]) }, 'Approve'),
         moreMenu([{ label: 'Decline everywhere', icon: 'ban', onclick: () => declineItems(u, true) }], `More for ${u.title}`)]);
+    // Patch rings: a line per group that waits for another, for updates its PCs list.
+    const rolloutLine = (u) => {
+      const mine = new Set(u.devices.map((d) => state.devices.find((x) => x.id === d.id)?.groupId ?? 1).map(String));
+      const rings = (u.rollout ?? []).filter((r) => mine.has(String(r.groupId)));
+      return rings.length ? el('span', { class: 'sub-line ring-line' }, ...rings.map((r) => el('span', {
+        class: `pill ${r.released ? 'ok' : 'paused'}`,
+        title: r.tried ? `${r.after}: installed on ${r.installed} of ${r.tried} PCs that tried it${r.failed ? `, failed on ${r.failed}` : ''}. ${r.group} moves on at ${r.percent}%.`
+          : r.waiting ? `${r.after} hasn't installed it yet.` : `No PC in ${r.after} needs it.`,
+      }, r.released ? `${r.group}: released` : `${r.group}: waiting for ${r.after}${r.tried ? ` (${r.installed}/${r.tried})` : ''}`))) : null;
+    };
     const statusCell = (u) => el('td', {}, u.declinedAt
       ? el('span', { class: 'pill paused', title: `Declined by ${u.declinedBy} ${ago(u.declinedAt).toLowerCase()}` }, 'Declined')
-      : statusPill(u.devices));
+      : statusPill(u.devices), u.declinedAt ? null : rolloutLine(u));
     const byDecline = (a, b) => (a.declinedAt ? 1 : 0) - (b.declinedAt ? 1 : 0);
     apps.sort(byDecline);
     wins.sort(byDecline);
@@ -1059,7 +1082,8 @@
     const only = p.windowsManaged ? 'Only through DeviceHaven: ' : '';
     if (p.windowsAuto === 'off') return `${only}${only ? 'you' : 'You'} approve`;
     const what = p.windowsAuto === 'security' ? 'Security' : 'All';
-    return `${only}${only ? what.toLowerCase() : what}, after ${p.windowsDelayDays} day${p.windowsDelayDays === 1 ? '' : 's'}${p.skipDrivers ? ', no drivers' : ''}`;
+    const ring = p.rolloutAfter ? state.groups?.find((x) => x.id === p.rolloutAfter)?.name : null;
+    return `${only}${only ? what.toLowerCase() : what}, after ${p.windowsDelayDays} day${p.windowsDelayDays === 1 ? '' : 's'}${ring ? ` and ${ring}` : ''}${p.skipDrivers ? ', no drivers' : ''}`;
   }
   function appsText(p) {
     if (p.appsAuto === 'off') return 'You approve';
@@ -1126,9 +1150,10 @@
     $('gf-drivers').disabled = readOnly || $('gf-win').value === 'off';
     $('gf-app-days').disabled = readOnly || $('gf-apps').value === 'off';
     $('gf-laps-wrap').hidden = !$('gf-laps').checked;
+    $('gf-ring-pct-wrap').hidden = !$('gf-ring').value;
     syncManagedUpdates();
   }
-  for (const id of ['gf-window-on', 'gf-apps', 'gf-win', 'gf-laps', 'gf-managed']) $(id).addEventListener('change', syncGroupForm);
+  for (const id of ['gf-window-on', 'gf-apps', 'gf-win', 'gf-laps', 'gf-managed', 'gf-ring']) $(id).addEventListener('change', syncGroupForm);
 
   // "Only DeviceHaven installs Windows updates": the Windows Update settings that would hand control back are
   // overruled, and PCs on Windows Home (which ignores update policies) are named.
@@ -1406,6 +1431,12 @@
     $('gf-apps').value = p.appsAuto;
     $('gf-list').value = (p.appAllowList ?? []).join('\n');
     $('gf-app-days').value = p.appDelayDays;
+    $('gf-ring').replaceChildren(el('option', { value: '' }, 'No, don\'t wait'),
+      ...state.groups.filter((x) => x.id !== g.id).map((x) => el('option', { value: x.id }, x.name)));
+    $('gf-ring').value = p.rolloutAfter && state.groups.some((x) => x.id === p.rolloutAfter) ? String(p.rolloutAfter) : '';
+    $('gf-ring-pct').value = String([50, 80, 90, 100].includes(p.rolloutPercent) ? p.rolloutPercent : 80);
+    $('gf-deadline').value = p.deadlineDays ? String(p.deadlineDays) : '';
+    if (p.deadlineDays && !$('gf-deadline').value) $('gf-deadline').append(el('option', { value: p.deadlineDays, selected: '' }, `${p.deadlineDays} days after approval`));
     $('gf-window-on').checked = !!p.window;
     const w = p.window ?? { days: [1, 2, 3, 4, 5], startHour: 22, endHour: 5 };
     $('gf-days').querySelectorAll('input').forEach((b) => { b.checked = w.days.includes(Number(b.value)); });
@@ -1436,6 +1467,9 @@
       appAllowList: $('gf-list').value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean),
       appDelayDays: Number($('gf-app-days').value),
       window: $('gf-window-on').checked ? { days, startHour: Number($('gf-start').value), endHour: Number($('gf-end').value) } : null,
+      rolloutAfter: $('gf-ring').value ? Number($('gf-ring').value) : null,
+      rolloutPercent: Number($('gf-ring-pct').value),
+      deadlineDays: $('gf-deadline').value ? Number($('gf-deadline').value) : null,
     };
     await api(`groups/${editing.id}`, { method: 'PUT', body: JSON.stringify({ name: $('gf-name').value.trim(), policy }) });
     toast(`Saved ${$('gf-name').value.trim()}. Its PCs pick up the changes at their next check-in.`, 'ok');
@@ -1579,7 +1613,7 @@
 
   // ---------- Reports ----------
 
-  const reportTabs = [['updates', 'Patch status'], ['health', 'Health'], ['hardware', 'Hardware'], ['software', 'Installed software'], ['assets', 'Assets']];
+  const reportTabs = [['updates', 'Patch status'], ['compliance', 'Compliance'], ['health', 'Health'], ['hardware', 'Hardware'], ['software', 'Installed software'], ['assets', 'Assets']];
   let currentReport = 'updates';
   let report = null;
   let sort = { col: 0, dir: 1 };
@@ -2780,6 +2814,7 @@
     restart: 'Restart PCs',
     wake: 'Wake PCs up',
     'updates.scan': 'Check for updates',
+    drivers: 'Driver and BIOS updates',
   };
   let editingSchedule = null;
 
@@ -3429,6 +3464,7 @@
   const jobNames = {
     'inventory.scan': 'Scan inventory', 'updates.scan': 'Look for updates', 'apps.upgrade': 'Install app updates',
     'windows.install': 'Install Windows updates', 'notify': 'Message', 'restart.request': 'Restart request',
+    'drivers.vendor': 'Driver and BIOS updates',
   };
 
   // ---------- Remote screen ----------

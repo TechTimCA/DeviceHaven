@@ -47,7 +47,8 @@ public sealed record UpdateGroup(
     string? Kb,
     IReadOnlyList<UpdateGroupDevice> Devices,
     DateTimeOffset? DeclinedAt = null,
-    string? DeclinedBy = null);
+    string? DeclinedBy = null,
+    IReadOnlyList<RolloutStatus>? Rollout = null);
 
 public sealed record UpdateGroupDevice(Guid Id, string Hostname, string? CurrentVersion, string? ApprovalStatus, string? ApprovalMessage);
 
@@ -105,7 +106,10 @@ public sealed partial class Store
     public IReadOnlyList<AgentCommand> TakePendingCommands(Guid deviceId)
     {
         // Update installs wait for the group's maintenance window; everything else goes straight away.
+        // With an install deadline, installs approved that long ago go ahead anyway.
         var installsAllowed = InMaintenanceWindow(deviceId);
+        var deadline = installsAllowed ? null : GetDeviceGroup(deviceId).Policy.DeadlineDays;
+        var cutoff = deadline is { } days ? Time.GetUtcNow().AddDays(-days).ToString("O", CultureInfo.InvariantCulture) : null;
         using var c = Db.Open();
         using var tx = c.BeginTransaction();
         using (var expire = c.CreateCommand())
@@ -127,10 +131,11 @@ public sealed partial class Store
             read.Transaction = tx;
             read.CommandText = $"""
                 SELECT id, kind, payload FROM commands WHERE device_id = $d AND status = 'pending'
-                {(installsAllowed ? "" : $"AND kind NOT IN ('{CommandKinds.InstallAppUpdates}', '{CommandKinds.InstallWindowsUpdates}')")}
+                {(installsAllowed ? "" : $"AND (kind NOT IN ('{CommandKinds.InstallAppUpdates}', '{CommandKinds.InstallWindowsUpdates}') OR created_at <= $cutoff)")}
                 ORDER BY created_at LIMIT 20
                 """;
             read.Parameters.AddWithValue("$d", deviceId.ToString());
+            read.Parameters.AddWithValue("$cutoff", (object?)cutoff ?? DBNull.Value);
             using var r = read.ExecuteReader();
             while (r.Read()) list.Add(new AgentCommand(Guid.Parse(r.GetString(0)), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2)));
         }
@@ -175,6 +180,22 @@ public sealed partial class Store
 
             foreach (var item in result.Items ?? [])
             {
+                // Kept after the approval itself is tidied away, so patch rings can see how an update went.
+                using (var history = c.CreateCommand())
+                {
+                    history.Transaction = tx;
+                    history.CommandText = """
+                        INSERT INTO update_history (device_id, kind, key, version, status, message, at)
+                        VALUES ($d, $k, $key, (SELECT available_version FROM device_updates WHERE device_id = $d AND kind = $k AND key = $key), $s, $m, $now)
+                        """;
+                    history.Parameters.AddWithValue("$d", deviceId.ToString());
+                    history.Parameters.AddWithValue("$k", kind == CommandKinds.InstallAppUpdates ? UpdateKinds.App : UpdateKinds.Windows);
+                    history.Parameters.AddWithValue("$key", item.Key);
+                    history.Parameters.AddWithValue("$s", item.Success ? "installed" : "failed");
+                    history.Parameters.AddWithValue("$m", (object?)Clip(item.Message, 500) ?? DBNull.Value);
+                    history.Parameters.AddWithValue("$now", Now);
+                    history.ExecuteNonQuery();
+                }
                 using var approval = c.CreateCommand();
                 approval.Transaction = tx;
                 approval.CommandText = """
@@ -253,6 +274,8 @@ public sealed partial class Store
                 INSERT OR REPLACE INTO device_updates (device_id, kind, key, title, current_version, available_version, severity, kb, size_bytes, may_restart, categories)
                 VALUES ($d, $k, $key, $t, $cur, $av, $sev, $kb, $size, $r, $cat);
                 INSERT OR IGNORE INTO update_first_seen (kind, key, first_seen_at) VALUES ($k, $key, $now);
+                INSERT OR IGNORE INTO update_first_seen (kind, key, first_seen_at)
+                    SELECT $k, $key || '@' || $av, $now WHERE $k = 'app' AND $av IS NOT NULL;
                 """;
             cmd.Parameters.AddWithValue("$cat", (object?)Clip(categories, 300) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$now", Now);

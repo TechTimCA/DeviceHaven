@@ -497,6 +497,24 @@ public sealed class Database
             vulns.ExecuteNonQuery();
         }
 
+        // Version 0.13: every install result, kept after its approval is tidied away (patch rings, compliance).
+        using (var history = connection.CreateCommand())
+        {
+            history.CommandText = """
+                CREATE TABLE IF NOT EXISTS update_history (
+                    device_id  TEXT NOT NULL,
+                    kind       TEXT NOT NULL,
+                    key        TEXT NOT NULL,
+                    version    TEXT,
+                    status     TEXT NOT NULL,
+                    message    TEXT,
+                    at         TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS update_history_key ON update_history (kind, key, device_id, at);
+                """;
+            history.ExecuteNonQuery();
+        }
+
         // Version 0.11: updates you've declined everywhere.
         using (var declines = connection.CreateCommand())
         {

@@ -13,6 +13,7 @@ public sealed partial class Store
     public static readonly IReadOnlyList<(string Name, string Title)> ReportNames =
     [
         ("updates", "Patch status"),
+        ("compliance", "Patch compliance by group"),
         ("health", "Health"),
         ("hardware", "Hardware"),
         ("software", "Installed software"),
@@ -46,6 +47,7 @@ public sealed partial class Store
     public Report? BuildReport(string name) => name switch
     {
         "updates" => UpdatesReport(),
+        "compliance" => ComplianceReport(),
         "health" => HealthReport(),
         "hardware" => HardwareReport(),
         "software" => SoftwareReport(),
@@ -56,6 +58,64 @@ public sealed partial class Store
     private static string When(DateTimeOffset? at) => at?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "Never";
     private static string Gb(long bytes) => (bytes / 1_073_741_824.0).ToString("0.#", CultureInfo.InvariantCulture) + " GB";
     private static string YesNo(bool? value, string yes = "Yes", string no = "No") => value is null ? "Unknown" : value.Value ? yes : no;
+
+    /// <summary>
+    /// A PC is compliant when it checked for updates in the last 7 days, has no security update that's been waiting
+    /// more than 14 days, and its latest install of each update didn't fail.
+    /// </summary>
+    private Report ComplianceReport()
+    {
+        const int Grace = 14, Stale = 7;
+        var now = Time.GetUtcNow();
+        var oldest = PendingSecurityUpdateDays();
+        var failed = new HashSet<Guid>();
+        using (var c = Db.Open())
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT DISTINCT h.device_id FROM update_history h
+                WHERE h.status = 'failed' AND h.at >= $since
+                  AND h.rowid = (SELECT MAX(h2.rowid) FROM update_history h2 WHERE h2.device_id = h.device_id AND h2.kind = h.kind AND h2.key = h.key)
+                  AND EXISTS (SELECT 1 FROM device_updates u WHERE u.device_id = h.device_id AND u.kind = h.kind AND u.key = h.key)
+                """;
+            cmd.Parameters.AddWithValue("$since", now.AddDays(-30).ToString("O", CultureInfo.InvariantCulture));
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) failed.Add(Guid.Parse(r.GetString(0)));
+        }
+
+        var devices = ReportDevices();
+        var perPc = devices.Select(d =>
+        {
+            var stale = d.UpdatesAt is null || now - d.UpdatesAt.Value > TimeSpan.FromDays(Stale);
+            var overdue = oldest.GetValueOrDefault(d.Id) > Grace;
+            var broken = failed.Contains(d.Id);
+            return (d.Group, Stale: stale, Overdue: overdue, Failed: broken, d.RebootPending, Compliant: !stale && !overdue && !broken);
+        }).ToList();
+
+        static string Pct(int part, int whole) => whole == 0 ? "–" : $"{(int)Math.Floor(100.0 * part / whole)}%";
+        IReadOnlyList<string> Row(string name, IReadOnlyCollection<(string Group, bool Stale, bool Overdue, bool Failed, bool RebootPending, bool Compliant)> pcs) =>
+        [
+            name, pcs.Count.ToString(CultureInfo.InvariantCulture), pcs.Count(p => p.Compliant).ToString(CultureInfo.InvariantCulture),
+            Pct(pcs.Count(p => p.Compliant), pcs.Count), pcs.Count(p => p.Overdue).ToString(CultureInfo.InvariantCulture),
+            pcs.Count(p => p.Stale).ToString(CultureInfo.InvariantCulture), pcs.Count(p => p.Failed).ToString(CultureInfo.InvariantCulture),
+            pcs.Count(p => p.RebootPending).ToString(CultureInfo.InvariantCulture),
+        ];
+        var rows = perPc.GroupBy(p => p.Group).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g => Row(g.Key, g.ToList())).ToList();
+        if (rows.Count > 1) rows.Add(Row("All PCs", perPc));
+
+        var compliant = perPc.Count(p => p.Compliant);
+        return new Report("compliance", "Patch compliance by group",
+            $"Compliant means: checked for updates in the last {Stale} days, no security update waiting more than {Grace} days, and no failed install still waiting.",
+            now,
+            ["Group", "PCs", "Compliant", "Compliance", $"Security updates over {Grace} days", $"Not checked in {Stale} days", "Failed installs", "Restart needed"],
+            rows,
+            [
+                $"{Pct(compliant, perPc.Count)} of PCs are compliant ({compliant} of {perPc.Count}).",
+                $"{perPc.Count(p => p.Overdue)} PC(s) have had a security update waiting more than {Grace} days.",
+                $"{perPc.Count(p => p.Failed)} PC(s) have a failed install that's still waiting.",
+            ]);
+    }
 
     private Report UpdatesReport()
     {

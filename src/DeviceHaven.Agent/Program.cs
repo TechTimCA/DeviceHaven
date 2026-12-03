@@ -64,6 +64,7 @@ if (OperatingSystem.IsWindows())
     builder.Services.AddSingleton<ILostDevice>(sp => sp.GetRequiredService<WindowsLostDevice>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<WindowsLostDevice>());
     builder.Services.AddHostedService<AdminGrantExpiry>();
+    builder.Services.AddSingleton<IVendorUpdates, VendorUpdates>();
     builder.Services.AddSingleton<Func<ServerClient>>(sp =>
     {
         var store = sp.GetRequiredService<AgentStore>();

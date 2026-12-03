@@ -11,7 +11,8 @@ namespace DeviceHaven.Agent;
 /// saved until the server confirms it has them.
 /// </summary>
 public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null, PackageInstaller? packages = null, ImageBuilder? images = null,
-    IPcSecurity? security = null, Func<ServerClient>? server = null, IMonitor? monitor = null, ILostDevice? lost = null, ISystemActions? system = null)
+    IPcSecurity? security = null, Func<ServerClient>? server = null, IMonitor? monitor = null, ILostDevice? lost = null, ISystemActions? system = null,
+    IVendorUpdates? vendor = null)
 {
     private readonly Channel<AgentCommand> _queue = Channel.CreateUnbounded<AgentCommand>();
     private readonly HashSet<Guid> _seen = [];
@@ -355,6 +356,19 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 var until = DateTimeOffset.UtcNow.AddMinutes(minutes);
                 store.Update(s => { s.TempAdmins.RemoveAll(t => string.Equals(t.Account, payload.Account, StringComparison.OrdinalIgnoreCase)); s.TempAdmins.Add(new TempAdmin(payload.Account, until)); });
                 return new CommandResult(command.Id, true, $"{payload.Account} is an administrator until {until.ToLocalTime():g}. They need to sign out and back in first.", now);
+            }
+
+            case CommandKinds.VendorUpdates:
+            {
+                if (vendor is null) return new CommandResult(command.Id, false, "Driver and BIOS updates need Windows.", now);
+                var what = command.PayloadJson is null ? new DriverUpdatePayload() : Parse(command, ProtocolJson.Default.DriverUpdatePayload);
+                store.Update(s => s.Notify(NotificationKinds.UpdatesInstalling, "Updating drivers",
+                    "Your PC's maker's updates are installing. The screen may flicker briefly."));
+                var outcome = await vendor.RunAsync(what, ct).ConfigureAwait(false);
+                if (outcome.Success && !outcome.NothingToDo)
+                    store.Update(s => s.Notify(NotificationKinds.UpdatesInstalled, "Drivers updated",
+                        outcome.RestartNeeded ? "Restart when you can to finish." : "All done."));
+                return new CommandResult(command.Id, outcome.Success, outcome.Message, DateTimeOffset.UtcNow);
             }
 
             case CommandKinds.Shutdown:

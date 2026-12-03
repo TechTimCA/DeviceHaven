@@ -101,6 +101,12 @@ public sealed class Scheduler(Store store, WakeService wake, PackageFiles files,
                 foreach (var pc in pcs) store.CreateCommand(pc.Id, CommandKinds.Shutdown, payload, actor, expiresAt: expires);
                 return idle ? $"Shutdown sent to {pcs.Count} PC(s); any with someone signed in stay on." : $"Shutdown in {minutes} min sent to {pcs.Count} PC(s).";
             }
+            case ScheduleKinds.Drivers:
+            {
+                var payload = JsonSerializer.Serialize(new DriverUpdatePayload(), ProtocolJson.Default.DriverUpdatePayload);
+                foreach (var pc in pcs) store.CreateCommand(pc.Id, CommandKinds.VendorUpdates, payload, actor, expiresAt: expires);
+                return $"Driver and BIOS updates sent to {pcs.Count} PC(s).";
+            }
             case ScheduleKinds.ScanUpdates:
             {
                 foreach (var pc in pcs) store.CreateCommand(pc.Id, CommandKinds.ScanUpdates, null, actor, expiresAt: expires);
