@@ -340,12 +340,21 @@ jobs:
           [IsoSaver]::Save($fsi.CreateResultImage().ImageStream, $iso)
           $src = Invoke-RestMethod -Method Post "https://localhost:8443/api/admin/imaging/sources?fileName=CiWindows.iso" -Headers $script:auth -ContentType 'application/octet-stream' -InFile $iso
           if ($src.editions[0].name -ne 'Windows 11 Pro') { throw "Editions weren't read from the ISO: $($src | ConvertTo-Json -Depth 4 -Compress)" }
+          # A ZIP of a folder to copy into the image.
+          New-Item -ItemType Directory -Force "$img\cifiles\CI" | Out-Null
+          'hello from CI' | Set-Content "$img\cifiles\CI\hello.txt"
+          Compress-Archive "$img\cifiles\CI" "$img\ci-files.zip"
+          $ciFile = Invoke-RestMethod -Method Post "https://localhost:8443/api/admin/imaging/files?fileName=ci-files.zip" -Headers $script:auth -ContentType 'application/octet-stream' -InFile "$img\ci-files.zip"
           $settings = @{
             removeApps = @(); tweaks = @('taskbar-left', 'no-fast-startup'); disableFeatures = @(); driverIds = @()
             customRegistry = @(@{ hive = 'SOFTWARE'; path = 'DeviceHaven\CI'; name = 'Built'; type = 'SZ'; value = 'yes' })
-            setup = @{ eraseDisk = $true; adminName = 'Admin'; timeZone = 'Mountain Standard Time'; locale = 'en-US'; enroll = $true; groupId = 1; enrollDays = 7 }
+            files = @(@{ fileId = $ciFile.id; folder = 'ProgramData\DeviceHavenCI' })
+            look = @{ startPins = @('edge', 'calculator'); taskbarPins = @('explorer', 'edge'); supportName = 'DeviceHaven CI' }
+            setup = @{ adminName = 'Admin'; computerName = 'CI-{serial}'; timeZone = 'Mountain Standard Time'; locale = 'en-US'; enroll = $true; groupId = 1; enrollDays = 7
+                       wifiSsid = 'CI-WiFi'; wifiSecurity = 'wpa2'; accounts = @(@{ name = 'CI user'; admin = $false }) }
           }
-          $image = Post 'imaging/images' (@{ name = 'CI image'; sourceId = $src.id; editionIndex = 1; adminPassword = 'CI password 123'; settings = $settings } | ConvertTo-Json -Depth 6)
+          $image = Post 'imaging/images' (@{ name = 'CI image'; sourceId = $src.id; editionIndex = 1; adminPassword = 'CI password 123'; wifiPassword = 'CI wifi pass 1'
+                                              accountPasswords = @{ 'CI user' = 'CI user pass 1' }; settings = $settings } | ConvertTo-Json -Depth 6)
           Post "imaging/images/$($image.id)/build" (@{ deviceId = $id } | ConvertTo-Json) | Out-Null
           $built = WaitFor { $i = (Api 'imaging').images | Where-Object { $_.id -eq $image.id }; if ($i.status -in 'ready', 'failed') { $i } } 900 'image build'
           if ($built.status -ne 'ready') {
@@ -355,8 +364,17 @@ jobs:
           "Image built: $($built.message)"
           Invoke-WebRequest "https://localhost:8443/api/admin/imaging/images/$($image.id)/usb" -Headers $script:auth -OutFile "$img\usb.zip"
           Expand-Archive "$img\usb.zip" "$img\usb"
-          foreach ($f in 'setup.exe', 'efi\boot\bootx64.efi', 'sources\install.wim', 'autounattend.xml') { if (-not (Test-Path "$img\usb\$f")) { throw "The USB files are missing $f" } }
-          if ((Get-Content "$img\usb\autounattend.xml" -Raw) -notmatch 'ENROLLCODE="') { throw 'The answer file has no enrolment code' }
+          # A new build's USB drive starts the DeviceHaven installer (the built Windows PE), never Windows Setup with an answer file.
+          foreach ($f in 'setup.exe', 'efi\boot\bootx64.efi', 'sources\install.wim', 'sources\boot.wim', 'DeviceHaven\usb.json') { if (-not (Test-Path "$img\usb\$f")) { throw "The USB files are missing $f" } }
+          if (Test-Path "$img\usb\autounattend.xml") { throw 'The USB drive still has an answer file for Windows Setup' }
+          $plan = Get-Content "$img\usb\DeviceHaven\usb.json" -Raw | ConvertFrom-Json
+          if ($plan.answerFile -notmatch 'ENROLLCODE="') { throw 'The answer file has no enrolment code' }
+          if ($plan.answerFile -match 'WillWipeDisk') { throw 'The answer file still erases a disk by itself' }
+          if ($plan.answerFile -notmatch '<Name>CI user</Name>') { throw 'The extra account is missing from the answer file' }
+          if ($plan.wifiProfile -notmatch '<name>CI-WiFi</name>' -or $plan.computerNamePattern -ne 'CI-{serial}') { throw "The USB plan is missing the Wi-Fi network or name pattern: $($plan | ConvertTo-Json -Compress)" }
+          $builtPe = "$env:ProgramData\DeviceHaven\Server\imaging\images\$($image.id.Replace('-', ''))\built\boot.wim"
+          if ((Get-FileHash "$img\usb\sources\boot.wim").Hash -ne (Get-FileHash $builtPe).Hash) { throw "The USB drive's boot.wim isn't the built Windows PE" }
+          "USB drive: starts the DeviceHaven installer; Wi-Fi, name pattern and accounts in its plan"
           New-Item -ItemType Directory "$img\check" | Out-Null
           dism /English /Mount-Image /ImageFile:"$img\usb\sources\install.wim" /Index:1 /MountDir:"$img\check" /ReadOnly | Out-Null
           try {
@@ -373,8 +391,19 @@ jobs:
             if ($soft -notmatch 'Built\s+REG_SZ\s+yes') { throw "Custom registry value missing from the image: $soft" }
             if ($user -notmatch 'TaskbarAl\s+REG_DWORD\s+0x0') { throw "Taskbar setting missing from the image: $user" }
             if ($sys -notmatch 'HiberbootEnabled\s+REG_DWORD\s+0x0') { throw "Fast Startup setting missing from the image: $sys" }
+            if ((Get-Content "$img\check\ProgramData\DeviceHavenCI\CI\hello.txt" -ErrorAction SilentlyContinue) -ne 'hello from CI') { throw 'The copied-in files are missing from the image' }
+            $start = Get-Content "$img\check\Users\Default\AppData\Local\Microsoft\Windows\Shell\LayoutModification.json" -Raw -ErrorAction SilentlyContinue
+            if ($start -notmatch 'Microsoft Edge\.lnk' -or $start -notmatch 'WindowsCalculator') { throw "Start pins missing from the image: $start" }
+            $taskbar = Get-Content "$img\check\Windows\OEM\TaskbarLayoutModification.xml" -Raw -ErrorAction SilentlyContinue
+            if ($taskbar -notmatch 'Microsoft\.Windows\.Explorer') { throw "Taskbar pins missing from the image: $taskbar" }
+            reg load HKLM\DHCI_SOFT "$img\check\Windows\System32\config\SOFTWARE" | Out-Null
+            $oem = reg query "HKLM\DHCI_SOFT\Microsoft\Windows\CurrentVersion\OEMInformation" /v Manufacturer | Out-String
+            $layout = reg query "HKLM\DHCI_SOFT\Microsoft\Windows\CurrentVersion\Explorer" /v LayoutXMLPath | Out-String
+            reg unload HKLM\DHCI_SOFT | Out-Null
+            if ($oem -notmatch 'DeviceHaven CI') { throw "Support details missing from the image: $oem" }
+            if ($layout -notmatch 'TaskbarLayoutModification\.xml') { throw "The taskbar file isn't pointed to: $layout" }
           } finally { dism /English /Unmount-Image /MountDir:"$img\check" /Discard | Out-Null }
-          "Image checked: agent inside; settings in the machine, system and new-user registry"
+          "Image checked: agent inside; settings in the machine, system and new-user registry; files, pins and support details"
 
           # Network boot: Windows PE starts the DeviceHaven installer, the boot configuration is tuned, and TFTP serves them
           if (-not ($built.files | Where-Object name -eq 'boot.wim') -or -not ($built.files | Where-Object name -eq 'bcd')) { throw "The build made no network boot files: $($built.files | ConvertTo-Json -Compress)" }
