@@ -1960,9 +1960,9 @@
         loadImaging();
       } }], `Actions for ${s.name}`) : null))));
     $('driver-packs').replaceChildren(...imaging.drivers.map((d) => el('tr', {},
-      el('td', { class: 'name' }, d.name, el('div', { class: 'muted small' }, d.fileName)),
+      el('td', { class: 'name' }, d.name, el('div', { class: 'muted small' }, d.models?.length ? `For ${d.models.join(', ')}` : d.fileName)),
       el('td', {}, bytes(d.sizeBytes)),
-      el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: 'Delete drivers', icon: 'trash-2', danger: true, onclick: async () => {
+      el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: 'Set models', icon: 'pencil', onclick: () => editDriverModels(d) }, { label: 'Delete drivers', icon: 'trash-2', danger: true, onclick: async () => {
         if (!await ask(`Delete ${d.name}?`, '', { ok: 'Delete', danger: true })) return;
         await api(`imaging/drivers/${d.id}`, { method: 'DELETE' });
         loadImaging();
@@ -1985,6 +1985,21 @@
         loadImaging();
       } }], `Actions for ${f.name}`) : null))));
     $('no-image-files').hidden = imaging.files.length > 0;
+
+    // Pre-staged PCs
+    const groupName = (id) => state.groups.find((g) => g.id === id)?.name ?? '–';
+    $('prestaged').replaceChildren(...imaging.prestaged.map((p) => el('tr', {},
+      el('td', { class: 'name' }, p.serial ?? '', p.mac ? el('div', { class: 'muted small' }, p.mac.match(/../g).join('-')) : null, p.note ? el('div', { class: 'muted small' }, p.note) : null),
+      el('td', {}, p.name ?? el('span', { class: 'muted' }, "Image's naming")),
+      el('td', {}, p.groupId ? groupName(p.groupId) : el('span', { class: 'muted' }, "Image's group")),
+      el('td', {}, p.imageId ? (imaging.images.find((i) => i.id === p.imageId)?.name ?? 'Deleted image') : el('span', { class: 'muted' }, 'You approve')),
+      el('td', {}, p.usedBy ? el('a', { href: `#device/${p.usedBy}` }, ago(p.usedAt)) : el('span', { class: 'muted' }, 'Not yet')),
+      el('td', { class: 'actions-cell' }, admin ? moreMenu([
+        { label: 'Edit', icon: 'pencil', onclick: () => editPrestaged(p) },
+        { label: 'Delete', icon: 'trash-2', danger: true, onclick: async () => { await api(`imaging/prestaged/${p.id}`, { method: 'DELETE' }); loadImaging(); } },
+      ], `Actions for ${p.serial ?? p.mac}`) : null))));
+    $('no-prestaged').hidden = imaging.prestaged.length > 0;
+    loadSetupRuns().catch(() => {});
 
     const builders = imaging.builders.filter((b) => b.scriptsAllowed !== false);
     const pickBuilder = (anchor, i, inspect) => {
@@ -2042,6 +2057,126 @@
     loadImaging();
   }
 
+  // PCs setting up: their image's after-install steps
+  let setupTimer = null;
+  async function loadSetupRuns() {
+    const runs = await api('imaging/setup-runs');
+    const admin = isFullAdmin();
+    $('setup-card').hidden = runs.length === 0;
+    const mark = { done: '✓', failed: '✗', skipped: '–', running: '›', waiting: '·' };
+    $('setup-runs').replaceChildren(...runs.map((r) => {
+      const done = r.steps.filter((s) => s.status === 'done' || s.status === 'skipped' || s.status === 'failed').length;
+      const label = r.status === 'done' ? 'Finished' : r.status === 'failed' ? 'Stopped at a failed step' : r.status === 'stopped' ? 'Stopped' : `Step ${Math.min(r.current + 1, r.steps.length)} of ${r.steps.length}`;
+      const actions = admin && (r.status === 'failed' || r.status === 'running') ? [
+        r.status === 'failed' ? { label: 'Try the step again', icon: 'rotate-ccw', onclick: () => setupAction(r, 'retry') } : null,
+        { label: 'Skip this step', icon: 'skip-forward', onclick: () => setupAction(r, 'skip') },
+        { label: 'Stop setting up', icon: 'square', danger: true, onclick: () => setupAction(r, 'stop') },
+      ] : [];
+      return el('tr', {},
+        el('td', { class: 'name' }, el('a', { href: `#device/${r.deviceId}` }, r.hostname)),
+        el('td', {}, r.imageName),
+        el('td', {},
+          el('div', { class: r.status === 'failed' ? 'bad' : r.status === 'done' ? 'ok' : '' }, label),
+          el('progress', { class: 'bar', max: r.steps.length, value: done }),
+          el('ul', { class: 'step-list' }, ...r.steps.map((s) => el('li', { class: s.status, title: s.message ?? '' },
+            el('span', { class: 'dot', 'aria-hidden': 'true' }, mark[s.status] ?? '·'), s.title,
+            s.status === 'failed' && s.message ? el('span', { class: 'muted small' }, `(${s.message})`) : null)))),
+        el('td', {}, ago(r.updatedAt)),
+        el('td', { class: 'actions-cell' }, actions.length ? moreMenu(actions, `Actions for ${r.hostname}`) : null));
+    }));
+    clearTimeout(setupTimer);
+    if (runs.some((r) => r.status === 'running')) setupTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadSetupRuns().catch(() => {}); }, 5000);
+  }
+  async function setupAction(r, action) {
+    if (action === 'stop' && !await ask(`Stop setting up ${r.hostname}?`, 'Steps not done yet won\'t run. What already ran stays.', { ok: 'Stop', danger: true })) return;
+    await api(`imaging/setup-runs/${r.deviceId}/${action}`, { method: 'POST' });
+    loadSetupRuns();
+  }
+
+  // Pre-staged PCs
+  let editingPrestaged = null;
+  function editPrestaged(p) {
+    editingPrestaged = p;
+    $('pre-serial').value = p?.serial ?? '';
+    $('pre-mac').value = p?.mac ?? '';
+    $('pre-name').value = p?.name ?? '';
+    $('pre-note').value = p?.note ?? '';
+    $('pre-group').replaceChildren(el('option', { value: '' }, "The image's group"), ...state.groups.map((g) => el('option', { value: g.id }, g.name)));
+    $('pre-group').value = p?.groupId ?? '';
+    $('pre-image').replaceChildren(el('option', { value: '' }, 'None: I approve each install'), ...imaging.images.map((i) => el('option', { value: i.id }, i.name)));
+    $('pre-image').value = p?.imageId ?? '';
+    $('pre-list').value = '';
+    $('pre-list-wrap').hidden = !!p;
+    openDrawer($('pre-form'), p ? `Pre-staged: ${p.name ?? p.serial ?? p.mac}` : 'Pre-stage PCs');
+  }
+  $('pre-open').addEventListener('click', () => editPrestaged(null));
+  $('pre-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const common = { groupId: $('pre-group').value ? Number($('pre-group').value) : null, imageId: $('pre-image').value || null };
+    const list = lines('pre-list').map((l) => l.split(/[,;\t]/).map((x) => x.trim()));
+    if (!editingPrestaged && list.length) {
+      let added = 0;
+      for (const [serial, name] of list) {
+        try { await api('imaging/prestaged', { method: 'POST', body: JSON.stringify({ serial, name: name || null, note: $('pre-note').value.trim() || null, ...common }) }); added++; } catch { /* message shown */ }
+      }
+      toast(`Pre-staged ${plural(added, 'PC')}.`, 'ok');
+    } else {
+      const body = { serial: $('pre-serial').value.trim() || null, mac: $('pre-mac').value.trim() || null, name: $('pre-name').value.trim() || null, note: $('pre-note').value.trim() || null, ...common };
+      await api(editingPrestaged ? `imaging/prestaged/${editingPrestaged.id}` : 'imaging/prestaged', { method: editingPrestaged ? 'PUT' : 'POST', body: JSON.stringify(body) });
+    }
+    closeDrawer();
+    loadImaging();
+  });
+
+  // Driver packs for particular models
+  function editDriverModels(d) {
+    const box = el('textarea', { rows: 5, spellcheck: 'false', placeholder: 'Latitude 5440\nOptiPlex 7010\n21JK' }, (d.models ?? []).join('\n'));
+    const form = el('form', { class: 'dest-form' },
+      el('p', { class: 'muted small' }, "One model per line, as Windows shows it (System Information, System Model). Part of the name is enough: \"Latitude 5440\" matches \"Latitude 5440 2-in-1\". With models set, the pack is added only to those PCs as they install, when the image has that turned on."),
+      el('label', {}, 'Models', box),
+      el('div', { class: 'row-actions left' }, el('button', { type: 'submit', class: 'btn primary' }, 'Save')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await api(`imaging/drivers/${d.id}`, { method: 'PUT', body: JSON.stringify({ name: d.name, models: box.value.split('\n').map((m) => m.trim()).filter(Boolean) }) });
+      closeDrawer();
+      loadImaging();
+    });
+    openDrawer(form, `Models for ${d.name}`);
+  }
+
+  // After-install steps
+  const stepKinds = [
+    ['package', 'Install a package'], ['app', 'Install an app'], ['script', 'Run a script'], ['library', 'Run a ready-made script'],
+    ['capability', 'Add a Windows capability'], ['restart', 'Restart'],
+  ];
+  function stepRow(step = { kind: 'package', ref: null, continueOnError: false }) {
+    const kind = el('select', { class: 'step-kind', 'aria-label': 'Step' }, ...stepKinds.map(([v, t]) => el('option', { value: v }, t)));
+    kind.value = step.kind;
+    const what = el('span', { class: 'step-what' });
+    const fill = () => {
+      const choices = { package: imaging.stepChoices.packages, app: imaging.stepChoices.apps, script: imaging.stepChoices.scripts, library: imaging.stepChoices.library }[kind.value];
+      if (choices) {
+        const pick = el('select', { class: 'step-ref', 'aria-label': 'Which' }, ...choices.map((c) => el('option', { value: c.id }, c.name)));
+        if (!choices.length) pick.append(el('option', { value: '' }, 'None yet'));
+        if (step.ref && kind.value === step.kind) pick.value = step.ref;
+        what.replaceChildren(pick);
+      } else if (kind.value === 'capability') {
+        what.replaceChildren(el('input', { class: 'step-ref', 'aria-label': 'Capability name', value: kind.value === step.kind ? step.ref ?? '' : '', placeholder: 'OpenSSH.Server~~~~0.0.1.0 or Rsat.*', spellcheck: 'false', required: true }));
+      } else what.replaceChildren(el('span', { class: 'muted small' }, 'Asks to restart within 5 minutes; nobody is signed in on a new PC.'));
+    };
+    kind.addEventListener('change', fill);
+    fill();
+    const keepGoing = el('input', { type: 'checkbox', class: 'step-continue' });
+    keepGoing.checked = !!step.continueOnError;
+    const row = el('div', { class: 'row-line step' }, kind, what,
+      el('label', { class: 'check', title: 'Carry on with the next step if this one fails' }, keepGoing, 'Keep going if it fails'),
+      el('button', { type: 'button', class: 'btn small', 'aria-label': 'Move up', onclick: () => row.previousElementSibling?.before(row) }, icon('arrow-up')),
+      el('button', { type: 'button', class: 'btn small', 'aria-label': 'Move down', onclick: () => row.nextElementSibling?.after(row) }, icon('arrow-down')),
+      el('button', { type: 'button', class: 'btn small', 'aria-label': 'Remove', onclick: () => row.remove() }, icon('x')));
+    return row;
+  }
+  $('if-step-add').addEventListener('click', () => $('if-steps').append(stepRow()));
+
   // Network installs
   let netTimer = null;
 
@@ -2065,7 +2200,8 @@
       const waiting = sess.status === 'waiting';
       return el('tr', {},
         el('td', { class: 'name' }, el('strong', {}, sess.code)),
-        el('td', {}, `${h.manufacturer ?? ''} ${h.model ?? ''}`.trim() || 'Unknown PC', el('div', { class: 'muted small' }, `Serial ${h.serial ?? '?'} · ${h.macs.join(', ')} · ${sess.ip}`)),
+        el('td', {}, `${h.manufacturer ?? ''} ${h.model ?? ''}`.trim() || 'Unknown PC', el('div', { class: 'muted small' }, `Serial ${h.serial ?? '?'} · ${h.macs.join(', ')} · ${sess.ip}`),
+          sess.prestagedName ? el('div', { class: 'small ok' }, `Pre-staged as ${sess.prestagedName}`) : null),
         el('td', {}, h.disks.map((d) => `${d.number}: ${d.name ?? ''} ${Math.round(d.sizeBytes / 1e9)} GB`).join('; ') || '–'),
         el('td', { class: sess.failed ? 'warn' : '' }, waiting ? 'Waiting for you' : sess.status === 'rejected' ? 'Cancelled'
           : el('div', {}, `${sess.imageName}: ${sess.step ?? 'starting'} ${sess.percent}%`, el('progress', { class: 'bar', max: 100, value: sess.percent }))),
@@ -2140,6 +2276,7 @@
     $('if-files').append(fileRow());
   });
   $('if-account-add').addEventListener('click', () => $('if-accounts').append(accountRow()));
+  $('if-domain').addEventListener('change', () => { $('if-domain-wrap').hidden = !$('if-domain').checked; });
   function pinBoxes(id, chosen) {
     $(id).replaceChildren(...imaging.pins.map((p) => {
       const box = el('input', { type: 'checkbox', value: p.id });
@@ -2247,6 +2384,16 @@
     $('if-defaults-xml').value = look.defaultAppsXml ?? '';
     $('if-features-on').value = (s.enableFeatures ?? []).join('\n');
     $('if-files').replaceChildren(...(s.files ?? []).map((f) => fileRow(f)));
+    $('if-model-drivers').checked = !!s.modelDrivers;
+    $('if-steps').replaceChildren(...(s.afterSteps ?? []).map((st) => stepRow(st)));
+    const domain = s.setup.domain;
+    $('if-domain').checked = !!domain;
+    $('if-domain-wrap').hidden = !domain;
+    $('if-domain-name').value = domain?.name ?? '';
+    $('if-domain-user').value = domain?.username ?? '';
+    $('if-domain-ou').value = domain?.organizationalUnit ?? '';
+    $('if-domain-pass').value = '';
+    $('if-domain-pass').placeholder = domain && i ? 'Unchanged' : '';
     $('if-features').value = s.disableFeatures.join('\n');
     $('if-registry').value = s.customRegistry.map((v) => `${v.hive}\\${v.path} | ${v.name} | ${v.type} | ${v.value}`).join('\n');
     $('if-admin').value = s.setup.adminName;
@@ -2322,6 +2469,7 @@
       editionIndex: Number($('if-edition').value),
       adminPassword: $('if-password').value || null,
       wifiPassword: $('if-wifi').checked && $('if-wifi-sec').value !== 'open' ? ($('if-wifi-pass').value || null) : null,
+      domainPassword: $('if-domain').checked ? ($('if-domain-pass').value || null) : null,
       accountPasswords: Object.fromEntries([...$('if-accounts').children].map((r) => [r.querySelector('.acct-name').value.trim(), r.querySelector('.acct-pass').value]).filter(([, p]) => p)),
       settings: {
         removeApps: [...$('if-apps').querySelectorAll('input:not(:checked):not(:disabled)')].map((b) => b.value),
@@ -2332,6 +2480,12 @@
         updateIds: [...$('if-updates').querySelectorAll('input:checked')].map((b) => b.value),
         latestUpdate: $('if-latest').checked,
         enableFeatures: lines('if-features-on'),
+        modelDrivers: $('if-model-drivers').checked,
+        afterSteps: [...$('if-steps').children].map((r) => ({
+          kind: r.querySelector('.step-kind').value,
+          ref: r.querySelector('.step-ref')?.value.trim() || null,
+          continueOnError: r.querySelector('.step-continue').checked,
+        })),
         files: [...$('if-files').children].map((r) => ({ fileId: r.querySelector('.file-pick').value, folder: r.querySelector('.file-folder').value.trim().replace(/^[A-Za-z]:\\/, '') })),
         look: {
           startPins: [...[...$('if-start').querySelectorAll('input:checked')].map((b) => b.value), ...lines('if-start-own')],
@@ -2359,6 +2513,9 @@
           wifiHidden: $('if-wifi').checked && $('if-wifi-hidden').checked,
           keyboards: [...$('if-keyboards').querySelectorAll('input:checked')].map((b) => b.value),
           accounts: [...$('if-accounts').children].map((r) => ({ name: r.querySelector('.acct-name').value.trim(), admin: r.querySelector('.acct-admin').checked })),
+          domain: $('if-domain').checked ? {
+            name: $('if-domain-name').value.trim(), username: $('if-domain-user').value.trim(), organizationalUnit: $('if-domain-ou').value.trim() || null,
+          } : null,
         },
       },
     };

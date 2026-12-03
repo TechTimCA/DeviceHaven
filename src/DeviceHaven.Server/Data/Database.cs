@@ -521,9 +521,34 @@ public sealed class Database
         // Version 0.13: image passwords beyond the admin's, what a build contains, and update packages for images.
         AddColumnIfMissing(connection, "os_images", "secrets", "BLOB");
         AddColumnIfMissing(connection, "os_images", "built_features", "INTEGER");
+        AddColumnIfMissing(connection, "imaging_drivers", "models", "TEXT");
+        AddColumnIfMissing(connection, "enrollment_codes", "image_id", "TEXT");
+        AddColumnIfMissing(connection, "devices", "image_id", "TEXT");
         using (var updates = connection.CreateCommand())
         {
             updates.CommandText = """
+                CREATE TABLE IF NOT EXISTS setup_runs (
+                    device_id  TEXT PRIMARY KEY,
+                    image_id   TEXT NOT NULL,
+                    image_name TEXT NOT NULL,
+                    steps      TEXT NOT NULL,
+                    current    INTEGER NOT NULL,
+                    status     TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS prestaged_pcs (
+                    id         TEXT PRIMARY KEY,
+                    serial     TEXT,
+                    mac        TEXT,
+                    name       TEXT,
+                    group_id   INTEGER,
+                    image_id   TEXT,
+                    note       TEXT,
+                    created_at TEXT NOT NULL,
+                    used_by    TEXT,
+                    used_at    TEXT
+                );
                 CREATE TABLE IF NOT EXISTS imaging_files (
                     id         TEXT PRIMARY KEY,
                     name       TEXT NOT NULL,

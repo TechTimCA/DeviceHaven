@@ -16,7 +16,7 @@ public sealed record NetworkBootSettings(bool Enabled = false, Guid? BootImageId
 
 /// <summary>A PC that started from the network, as shown in the console.</summary>
 public sealed record BootSessionView(Guid Id, string Code, string Ip, BootHello Hello, DateTimeOffset StartedAt, string Status,
-    string? ImageName, int DiskNumber, string? Step, int Percent, bool Failed, DateTimeOffset LastSeen);
+    string? ImageName, int DiskNumber, string? Step, int Percent, bool Failed, DateTimeOffset LastSeen, string? PrestagedName = null);
 
 /// <summary>
 /// Network installs. When switched on, the server answers TFTP on port 69 with Windows PE from the
@@ -52,6 +52,8 @@ public sealed class NetworkBoot(
         public int DiskNumber { get; set; }
         public string? AnswerFile { get; set; }
         public string? WifiProfile { get; set; }
+        public List<BootDriverPack> Drivers { get; set; } = [];
+        public PrestagedPc? Prestaged { get; set; }
         public string? Message { get; set; }
         public string? Step { get; set; }
         public int Percent { get; set; }
@@ -169,6 +171,14 @@ public sealed class NetworkBoot(
         };
         _sessions[session.Id] = session;
         store.Audit($"network boot@{ip}", "imaging.network_hello", $"{session.Hello.Manufacturer} {session.Hello.Model}".Trim(), $"code {session.Code}, serial {session.Hello.Serial}");
+
+        // A PC you pre-staged with an image installs without waiting, when there's no doubt which disk.
+        session.Prestaged = store.FindPrestaged(session.Hello.Serial, session.Hello.Macs);
+        if (session.Prestaged is { ImageId: { } imageId } && session.Hello.Disks.Where(d => d.SizeBytes is 0 or >= 20_000_000_000).ToList() is [var only])
+        {
+            if (Approve(session.Id, imageId, only.Number, "pre-staged") is { } problem)
+                store.Audit("pre-staged", "imaging.network_not_approved", session.Prestaged.Serial ?? session.Prestaged.Mac, problem);
+        }
         return new BootHelloResponse(session.Id, session.Code, token);
     }
 
@@ -193,8 +203,12 @@ public sealed class NetworkBoot(
         if (s.Status != BootStatus.Approved || s.ImageId is not { } imageId || store.GetImage(imageId) is not { } image)
             return new BootPlan(s.Status, null, 0, 0, null, null, s.Message);
         var wim = image.Files.FirstOrDefault(f => f.Name == "install.wim");
-        return new BootPlan(s.Status, image.Name, s.DiskNumber, wim?.SizeBytes ?? 0, wim?.Sha256, s.AnswerFile, null, s.WifiProfile);
+        return new BootPlan(s.Status, image.Name, s.DiskNumber, wim?.SizeBytes ?? 0, wim?.Sha256, s.AnswerFile, null, s.WifiProfile, s.Drivers);
     }
+
+    /// <summary>A driver pack chosen for that PC's model, for that PC only.</summary>
+    public string? DriverPath(Guid id, string? token, Guid driverId) =>
+        Find(id, token) is { Status: BootStatus.Approved } s && s.Drivers.Any(d => d.Id == driverId) && files.DriverPath(driverId) is var path && File.Exists(path) ? path : null;
 
     /// <summary>The approved image's file, for that PC only.</summary>
     public string? ImagePath(Guid id, string? token) =>
@@ -218,7 +232,8 @@ public sealed class NetworkBoot(
     {
         Tidy();
         return _sessions.Values.OrderByDescending(s => s.StartedAt)
-            .Select(s => new BootSessionView(s.Id, s.Code, s.Ip, s.Hello, s.StartedAt, s.Status, s.ImageName, s.DiskNumber, s.Step, s.Percent, s.Failed, s.LastSeen))
+            .Select(s => new BootSessionView(s.Id, s.Code, s.Ip, s.Hello, s.StartedAt, s.Status, s.ImageName, s.DiskNumber, s.Step, s.Percent, s.Failed, s.LastSeen,
+                s.Prestaged is { } p ? p.Name ?? "pre-staged" : null))
             .ToList();
     }
 
@@ -230,10 +245,15 @@ public sealed class NetworkBoot(
         if (store.GetImage(imageId) is not { BuiltVersion: > 0 } image || !image.Files.Any(f => f.Name == "install.wim")) return "Build the image first.";
         if (store.GetSource(image.SourceId) is not { } source) return "Its Windows ISO has been deleted.";
         if (s.Hello.Disks.Count > 0 && s.Hello.Disks.All(d => d.Number != disk)) return "Choose one of the PC's disks.";
-        // A name pattern (FAM-{serial}) is filled in here: the PC said its serial when it started.
-        var name = ComputerNames.IsPattern(image.Settings.Setup.ComputerName)
-            ? ComputerNames.Resolve(image.Settings.Setup.ComputerName!, s.Hello.Serial, s.Hello.Macs) : null;
-        var (answer, note) = Endpoints.ImagingEndpoints.AnswerFile(image, source, store, dp, certs, addresses, name);
+        // A pre-staged PC's name and group; otherwise a name pattern (FAM-{serial}) filled in from what the PC said.
+        var prestaged = s.Prestaged ?? store.FindPrestaged(s.Hello.Serial, s.Hello.Macs);
+        var name = prestaged?.Name ?? (ComputerNames.IsPattern(image.Settings.Setup.ComputerName)
+            ? ComputerNames.Resolve(image.Settings.Setup.ComputerName!, s.Hello.Serial, s.Hello.Macs) : null);
+        var (answer, note) = Endpoints.ImagingEndpoints.AnswerFile(image, source, store, dp, certs, addresses, name, prestaged?.GroupId);
+        s.Drivers = image.Settings.ModelDrivers
+            ? store.ListDriverPacks().Where(d => ImageRules.ModelMatches(s.Hello.Model, d.Models) && File.Exists(files.DriverPath(d.Id)))
+                .Select(d => new BootDriverPack(d.Id, d.Name, d.SizeBytes, d.Sha256)).ToList()
+            : [];
         s.ImageId = image.Id;
         s.ImageName = image.Name;
         s.DiskNumber = disk;

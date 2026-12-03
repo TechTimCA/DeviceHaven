@@ -141,7 +141,7 @@ public static class UsbMedia
     /// DeviceHaven\usb.json and asks which disk to use. Without one, Windows Setup runs from the answer file.
     /// </summary>
     public static void Write(Stream output, WindowsMedia media, string builtDir, IReadOnlyList<ImageOutputFile> files, string autounattend, string imageName,
-        UsbPlan? plan = null, string? wifiProfile = null)
+        UsbPlan? plan = null, string? wifiProfile = null, IReadOnlyList<(string Name, string Path)>? drivers = null)
     {
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
         var replaced = new List<string> { @"sources\install.wim", @"sources\install.esd", @"sources\install.swm", "autounattend.xml" };
@@ -166,6 +166,8 @@ public static class UsbMedia
         {
             using (var boot = File.OpenRead(Path.Combine(builtDir, "boot.wim"))) Copy(zip, "sources/boot.wim", boot, buffer);
             using (var json = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(plan, ProtocolJson.Default.UsbPlan))) Copy(zip, "DeviceHaven/usb.json", json, buffer);
+            foreach (var (name, path) in drivers ?? [])
+                using (var pack = File.OpenRead(path)) Copy(zip, $"DeviceHaven/drivers/{name}", pack, buffer);
             readme = $"""
                 DeviceHaven: {imageName}
 

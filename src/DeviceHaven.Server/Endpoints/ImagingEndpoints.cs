@@ -11,7 +11,11 @@ using Microsoft.Extensions.Options;
 namespace DeviceHaven.Server.Endpoints;
 
 public sealed record ImageRequest(string? Name, Guid SourceId, int EditionIndex, ImageSettings? Settings, string? AdminPassword,
-    string? WifiPassword = null, Dictionary<string, string>? AccountPasswords = null);
+    string? WifiPassword = null, Dictionary<string, string>? AccountPasswords = null, string? DomainPassword = null);
+
+public sealed record DriverPackRequest(string? Name, IReadOnlyList<string>? Models);
+
+public sealed record PrestageRequest(string? Serial, string? Mac, string? Name, long? GroupId, Guid? ImageId, string? Note);
 public sealed record ImageBuildRequest(Guid DeviceId, bool Inspect = false);
 
 /// <summary>Imaging: Windows ISOs, driver packs, images, builds on a PC, and USB media.</summary>
@@ -52,6 +56,15 @@ public static partial class ImagingEndpoints
             files = store.ListImagingFiles(),
             pins = ImageLayout.Apps.Select(a => new { a.Id, a.Title, desktop = a.AppId is null }),
             keyboards = ImageLayout.Keyboards,
+            prestaged = store.ListPrestaged(),
+            // What an image's after-install steps can use.
+            stepChoices = new
+            {
+                packages = store.ListPackages().Select(p => new { id = p.Id.ToString(), p.Name }),
+                apps = store.ListCatalog().Select(a => new { a.Id, a.Name }),
+                scripts = store.ListScripts().Select(sc => new { id = sc.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), sc.Name }),
+                library = ScriptLibrary.Items.Select(l => new { l.Id, name = l.Title }),
+            },
             // The newest Windows update for each build your ISOs have, from Microsoft's monthly security data.
             latestUpdates = store.ListSources().SelectMany(x => x.Editions).Select(e => e.Build).OfType<string>().Distinct()
                 .Select(b => (Build: b, Kb: int.TryParse(b.Split('.')[0], out var n) ? store.LatestWindowsUpdate(n) : null))
@@ -238,6 +251,46 @@ public static partial class ImagingEndpoints
             return Results.NoContent();
         });
 
+        // A driver pack's name, and the PC models it's for (then it's added only to those, as they install).
+        admin.MapPut("/imaging/drivers/{id:guid}", (Guid id, DriverPackRequest r, Store store) =>
+        {
+            if (store.ListDriverPacks().FirstOrDefault(d => d.Id == id) is not { } pack) return Results.NotFound();
+            var name = r.Name?.Trim() is { Length: > 0 } n ? n : pack.Name;
+            var models = (r.Models ?? []).Select(m => m.Trim()).Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (name.Length > 100 || models.Count > 50 || models.Any(m => m.Length is < 2 or > 100))
+                return AgentEndpoints.Error(400, "models", "Give up to 50 models, each 2 to 100 characters.");
+            store.UpdateDriverPack(id, name, models);
+            store.Audit(AdminEndpoints.Actor, "imaging.drivers_updated", name, models.Count > 0 ? $"for {string.Join(", ", models)}" : "for every PC");
+            return Results.Ok(store.ListDriverPacks().First(d => d.Id == id));
+        });
+
+        // Pre-staged PCs: known by serial number or network address before they arrive.
+        admin.MapPost("/imaging/prestaged", (PrestageRequest r, Store store) => SavePrestaged(null, r, store));
+        admin.MapPut("/imaging/prestaged/{id:guid}", (Guid id, PrestageRequest r, Store store) =>
+            store.ListPrestaged().Any(p => p.Id == id) ? SavePrestaged(id, r, store) : Results.NotFound());
+        admin.MapDelete("/imaging/prestaged/{id:guid}", (Guid id, Store store) =>
+        {
+            if (!store.DeletePrestaged(id)) return Results.NotFound();
+            store.Audit(AdminEndpoints.Actor, "imaging.prestaged_deleted", id.ToString());
+            return Results.NoContent();
+        });
+
+        // PCs working through their image's after-install steps.
+        admin.MapGet("/imaging/setup-runs", (Store store) => store.ListSetupRuns());
+        admin.MapPost("/imaging/setup-runs/{deviceId:guid}/{action}", (Guid deviceId, string action, Store store) =>
+        {
+            var ok = action switch
+            {
+                "retry" => store.RetrySetupStep(deviceId),
+                "skip" => store.SkipSetupStep(deviceId),
+                "stop" => store.StopSetupRun(deviceId),
+                _ => false,
+            };
+            if (!ok) return AgentEndpoints.Error(409, "setup", "That PC's setup can't do that now.");
+            store.Audit(AdminEndpoints.Actor, $"imaging.setup_{action}", deviceId.ToString());
+            return Results.Ok(store.GetSetupRun(deviceId));
+        });
+
         admin.MapDelete("/imaging/drivers/{id:guid}", (Guid id, Store store, ImagingFiles files) =>
         {
             if (store.ListDriverPacks().FirstOrDefault(d => d.Id == id) is not { } pack) return Results.NotFound();
@@ -340,6 +393,12 @@ public static partial class ImagingEndpoints
             var installer = UsbMedia.HasInstaller(image);
             var (answer, codeNote) = AnswerFile(image, source, store, dp, certs, addresses);
             var wifi = WifiProfile(image, store, dp);
+            // Driver packs for particular models go on the drive; the installer adds the ones for the PC it's on.
+            var modelPacks = installer && image.Settings.ModelDrivers
+                ? store.ListDriverPacks().Where(d => d.Models is { Count: > 0 } && File.Exists(files.DriverPath(d.Id))).ToList() : [];
+            // Pre-staged PCs' names, by serial number, so the installer names them with no network.
+            var names = installer ? store.ListPrestaged().Where(p => p is { Serial: not null, Name: not null } && (p.ImageId is null || p.ImageId == image.Id))
+                .GroupBy(p => p.Serial!).ToDictionary(g => g.Key, g => g.First().Name!) : null;
             store.Audit(AdminEndpoints.Actor, "imaging.usb_downloaded", image.Name, $"{(installer ? "DeviceHaven installer" : "Windows Setup")}; {codeNote}");
             var safeName = Regex.Replace(image.Name, @"[^A-Za-z0-9._-]+", "-").Trim('-');
             return Results.Stream(async output =>
@@ -348,7 +407,9 @@ public static partial class ImagingEndpoints
                 http.Features.Get<IHttpBodyControlFeature>()!.AllowSynchronousIO = true;
                 using var media = new WindowsMedia(files.SourcePath(source.Id));
                 UsbMedia.Write(output, media, files.BuiltDir(id), image.Files, answer, image.Name, installer ? new UsbPlan(image.Name, answer, wifi,
-                    ComputerNames.IsPattern(image.Settings.Setup.ComputerName) ? image.Settings.Setup.ComputerName : null) : null, wifi);
+                    ComputerNames.IsPattern(image.Settings.Setup.ComputerName) ? image.Settings.Setup.ComputerName : null,
+                    modelPacks.Select(d => new UsbDriverPack(d.Name, $"{d.Id:N}.zip", d.Models!, d.Sha256)).ToList(), names) : null, wifi,
+                    modelPacks.Select(d => (Name: $"{d.Id:N}.zip", Path: files.DriverPath(d.Id))).ToList());
                 await output.FlushAsync();
             }, "application/zip", $"DeviceHaven-USB-{(safeName.Length > 0 ? safeName : "image")}.zip");
         });
@@ -362,7 +423,7 @@ public static partial class ImagingEndpoints
                 image.HasAdminPassword ? "(password)" : null,
                 image.Settings.Setup.Enroll ? new EnrollInfo("https://(server)", "(fingerprint)", "(code made when you download the USB files)") : null,
                 new UnattendExtras((image.Settings.Setup.Accounts ?? []).Select(a => new UnattendAccount(a.Name, a.Admin, "(password)")).ToList(),
-                    Extras(image, store, dp, null).WallpaperPath));
+                    Extras(image, store, dp, null).WallpaperPath, null, image.Settings.Setup.Domain is null ? null : "(password)"));
             return Results.Text(xml, "application/xml");
         });
     }
@@ -414,6 +475,9 @@ public static partial class ImagingEndpoints
         boot.MapGet("/{id:guid}", (Guid id, HttpContext http, NetworkBoot nb) =>
             nb.Plan(id, http.Request.Headers["X-Boot-Token"]) is { } plan ? Results.Ok(plan) : Results.NotFound());
 
+        boot.MapGet("/{id:guid}/drivers/{driverId:guid}", (Guid id, Guid driverId, HttpContext http, NetworkBoot nb) =>
+            nb.DriverPath(id, http.Request.Headers["X-Boot-Token"], driverId) is { } path ? Results.File(path, "application/zip", enableRangeProcessing: true) : Results.NotFound());
+
         boot.MapGet("/{id:guid}/image", (Guid id, HttpContext http, NetworkBoot nb) =>
             nb.ImagePath(id, http.Request.Headers["X-Boot-Token"]) is { } path ? Results.File(path, "application/octet-stream", "install.wim", enableRangeProcessing: true) : Results.NotFound());
 
@@ -430,7 +494,7 @@ public static partial class ImagingEndpoints
             .OfType<UnattendAccount>().ToList();
         var wallpaper = image.Settings.Look?.WallpaperFileId is { } id && store.ListImagingFiles().FirstOrDefault(f => f.Id == id) is { } file
             ? $@"%WINDIR%\{ImageLayout.WallpaperFolder["Windows\\".Length..]}\{file.FileName}" : null;
-        return new UnattendExtras(accounts, wallpaper, computerName);
+        return new UnattendExtras(accounts, wallpaper, computerName, image.Settings.Setup.Domain is not null ? secrets.DomainPassword : null);
     }
 
     /// <summary>The Wi-Fi network new PCs join (a WLAN profile with its password), or null.</summary>
@@ -442,7 +506,7 @@ public static partial class ImagingEndpoints
     }
 
     internal static (string Xml, string Note) AnswerFile(OsImage image, WindowsSource source, Store store, IDataProtectionProvider dp, CertificateProvider certs, ServerAddresses addresses,
-        string? computerName = null)
+        string? computerName = null, long? groupId = null)
     {
         // The disk is always chosen at the PC (or when approving a network install), never "disk 0" in advance.
         var setup = image.Settings.Setup with { EraseDisk = false };
@@ -454,7 +518,8 @@ public static partial class ImagingEndpoints
         var note = "no enrolment";
         if (setup.Enroll)
         {
-            var (code, expires) = store.CreateEnrollmentCode(TimeSpan.FromDays(Math.Clamp(setup.EnrollDays, 1, 365)), $"Image: {image.Name}", 100, setup.GroupId);
+            var (code, expires) = store.CreateEnrollmentCode(TimeSpan.FromDays(Math.Clamp(setup.EnrollDays, 1, 365)), $"Image: {image.Name}", 100,
+                groupId ?? setup.GroupId, image.Id);
             enroll = new EnrollInfo(string.Join(' ', addresses.ForAgents()), certs.Fingerprint, code);
             note = $"enrolment code for up to 100 PCs, valid until {expires:yyyy-MM-dd}";
         }
@@ -502,6 +567,17 @@ public static partial class ImagingEndpoints
             passwords[account.Name] = accountPassword;
         }
         secrets = secrets with { AccountPasswords = passwords.Count > 0 ? passwords : null };
+        // The domain join account: its password is kept while the domain and account stay the same.
+        var oldDomain = existing?.Settings.Setup.Domain;
+        if (s.Setup.Domain is not { } joining) secrets = secrets with { DomainPassword = null };
+        else
+        {
+            if (!string.IsNullOrEmpty(r.DomainPassword)) secrets = secrets with { DomainPassword = r.DomainPassword };
+            else if (oldDomain is null || !oldDomain.Name.Equals(joining.Name, StringComparison.OrdinalIgnoreCase) || !oldDomain.Username.Equals(joining.Username, StringComparison.OrdinalIgnoreCase))
+                secrets = secrets with { DomainPassword = null };
+            if (string.IsNullOrEmpty(secrets.DomainPassword)) return AgentEndpoints.Error(400, "domain", "Give the password of the account that joins PCs to the domain.");
+            if (secrets.DomainPassword.Length > 256) return AgentEndpoints.Error(400, "domain", "That password is too long.");
+        }
         var imageId = id ?? Guid.NewGuid();
         store.SaveImage(imageId, id is null, name, source.Id, edition.Index, edition.Name, s with
         {
@@ -518,6 +594,26 @@ public static partial class ImagingEndpoints
         store.Audit(AdminEndpoints.Actor, id is null ? "imaging.image_created" : "imaging.image_updated", name,
             $"{edition.Name}; removes {s.RemoveApps.Count} app(s), {s.Tweaks.Count + s.CustomRegistry.Count} setting(s), {s.DriverIds.Count} driver pack(s){(password is null ? "" : "; admin password set")}");
         return Results.Ok(store.GetImage(imageId));
+    }
+
+    private static IResult SavePrestaged(Guid? id, PrestageRequest r, Store store)
+    {
+        var serial = Store.CleanSerial(r.Serial);
+        var mac = Store.CleanMac(r.Mac);
+        if (serial is null && mac is null) return AgentEndpoints.Error(400, "serial", "Give the PC's serial number or network (MAC) address.");
+        if (serial is { Length: > 64 }) return AgentEndpoints.Error(400, "serial", "That serial number is too long.");
+        var name = r.Name?.Trim() is { Length: > 0 } n ? n.ToUpperInvariant() : null;
+        if (name is not null && (!ComputerName().IsMatch(name) || name.All(char.IsDigit)))
+            return AgentEndpoints.Error(400, "name", "A PC name is 1 to 15 letters, digits or dashes.");
+        if (r.GroupId is { } g && store.ListGroups().All(x => x.Id != g)) return AgentEndpoints.Error(400, "group", "Choose one of your groups.");
+        if (r.ImageId is { } i && store.GetImage(i) is null) return AgentEndpoints.Error(400, "image", "Choose one of your images.");
+        if (store.ListPrestaged().FirstOrDefault(p => p.Id != id && ((serial is not null && p.Serial == serial) || (mac is not null && p.Mac == mac))) is { } twin)
+            return AgentEndpoints.Error(409, "duplicate", $"That PC is already pre-staged{(twin.Name is null ? "" : $" as {twin.Name}")}.");
+        var existing = id is null ? null : store.ListPrestaged().FirstOrDefault(p => p.Id == id);
+        var pc = new PrestagedPc(id ?? Guid.NewGuid(), serial, mac, name, r.GroupId, r.ImageId, r.Note?.Trim(), existing?.CreatedAt ?? DateTimeOffset.UtcNow, existing?.UsedBy, existing?.UsedAt);
+        store.SavePrestaged(pc);
+        store.Audit(AdminEndpoints.Actor, id is null ? "imaging.prestaged_added" : "imaging.prestaged_updated", name ?? serial ?? mac, $"serial {serial}, MAC {mac}");
+        return Results.Ok(store.ListPrestaged().First(p => p.Id == pc.Id));
     }
 
     internal static ImageSecrets ReadSecrets(Store store, IDataProtectionProvider dp, Guid imageId)
@@ -558,6 +654,33 @@ public static partial class ImagingEndpoints
                 return "Support details are at most 100 characters (the website 300).";
             if (look.SupportUrl is { Length: > 0 } url && !(Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp)))
                 return "The support website must start with https://.";
+        }
+        if (s.AfterSteps is { } steps)
+        {
+            if (steps.Count > 30) return "An image can have at most 30 after-install steps.";
+            foreach (var step in steps)
+            {
+                var ok = step.Kind switch
+                {
+                    DeployKinds.Package => Guid.TryParse(step.Ref, out var pid) && store.GetPackage(pid) is not null,
+                    DeployKinds.App => store.GetCatalogApp(step.Ref ?? "") is not null,
+                    DeployKinds.Script => long.TryParse(step.Ref, out var sid) && store.ListScripts().Any(x => x.Id == sid),
+                    DeployKinds.Library => ScriptLibrary.Find(step.Ref ?? "") is not null,
+                    DeployKinds.Capability => ImageRules.IsCapabilityName(step.Ref),
+                    DeployKinds.Restart => true,
+                    _ => false,
+                };
+                if (!ok) return step.Kind == DeployKinds.Capability
+                    ? $"\"{step.Ref}\" isn't a Windows capability name (like OpenSSH.Server~~~~0.0.1.0 or Rsat.*)."
+                    : "An after-install step uses something that has been deleted.";
+            }
+        }
+        if (s.Setup.Domain is { } domain)
+        {
+            if (!DomainName().IsMatch(domain.Name)) return "The domain is a name like corp.contoso.com.";
+            if (domain.Username.Trim().Length is 0 or > 104 || domain.Username.IndexOfAny(['"', '<', '>']) >= 0) return "Give the account that joins PCs to the domain.";
+            if (domain.OrganizationalUnit is { Length: > 0 } ou && (ou.Length > 500 || !ou.Contains("DC=", StringComparison.OrdinalIgnoreCase)))
+                return "The OU is written like OU=Laptops,DC=corp,DC=contoso,DC=com (leave it empty for the default Computers container).";
         }
         if (s.Setup.Keyboards is { } keyboards && (keyboards.Count > 5 || keyboards.Any(k => ImageLayout.Keyboards.All(l => l.Id != k)))) return "Choose up to 5 keyboards from the list.";
         if (s.Setup.Accounts is { } accounts)
@@ -617,6 +740,9 @@ public static partial class ImagingEndpoints
 
     [GeneratedRegex(@"^[A-Za-z0-9-]{1,15}$")]
     private static partial Regex ComputerName();
+
+    [GeneratedRegex(@"^(?=.{2,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")]
+    private static partial Regex DomainName();
 
     [GeneratedRegex(@"^[a-z]{2,3}-[A-Z]{2}$")]
     private static partial Regex LocaleName();

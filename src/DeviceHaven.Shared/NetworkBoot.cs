@@ -9,7 +9,15 @@ public sealed record BootDisk(int Number, string? Name, long SizeBytes);
 /// On a DeviceHaven USB drive (DeviceHaven\usb.json): the installer on the drive installs this image
 /// itself, choosing the disk at the PC, instead of Windows Setup wiping disk 0.
 /// </summary>
-public sealed record UsbPlan(string ImageName, string AnswerFile, string? WifiProfile = null, string? ComputerNamePattern = null);
+public sealed record UsbPlan(string ImageName, string AnswerFile, string? WifiProfile = null, string? ComputerNamePattern = null,
+    IReadOnlyList<UsbDriverPack>? Drivers = null,                 // added to Windows when the PC's model matches
+    IReadOnlyDictionary<string, string>? Names = null);           // pre-staged PCs: serial number (letters and digits) to name
+
+/// <summary>A driver pack on the USB drive (DeviceHaven\drivers\File), for these PC models.</summary>
+public sealed record UsbDriverPack(string Name, string File, IReadOnlyList<string> Models, string Sha256);
+
+/// <summary>A driver pack the network installer downloads and adds, because it's for this PC's model.</summary>
+public sealed record BootDriverPack(Guid Id, string Name, long SizeBytes, string Sha256);
 
 public static class InstallFiles
 {
@@ -27,7 +35,7 @@ public sealed record BootHelloResponse(Guid SessionId, string Code, string Token
 
 /// <summary>What the PC should do: wait, stop, or install this image onto this disk.</summary>
 public sealed record BootPlan(string Status, string? ImageName, int DiskNumber, long WimSize, string? WimSha256, string? AnswerFile, string? Message,
-    string? WifiProfile = null);
+    string? WifiProfile = null, IReadOnlyList<BootDriverPack>? Drivers = null);
 
 public sealed record BootProgress(string Step, int Percent, bool Failed = false);
 

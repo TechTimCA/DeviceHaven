@@ -14,7 +14,8 @@ public sealed record UnattendAccount(string Name, bool Admin, string Password);
 /// More for the answer file: other local accounts, the wallpaper's path in the image, and the PC's
 /// name when it's already known (a network install whose name comes from a pattern).
 /// </summary>
-public sealed record UnattendExtras(IReadOnlyList<UnattendAccount>? Accounts = null, string? WallpaperPath = null, string? ComputerName = null);
+public sealed record UnattendExtras(IReadOnlyList<UnattendAccount>? Accounts = null, string? WallpaperPath = null, string? ComputerName = null,
+    string? DomainPassword = null);
 
 /// <summary>
 /// Writes autounattend.xml: the answer file Windows Setup reads so it installs with nobody at the PC.
@@ -122,6 +123,21 @@ public static class Unattend
                 ?? (string.IsNullOrWhiteSpace(setup.ComputerName) || DeviceHaven.Shared.ComputerNames.IsPattern(setup.ComputerName) ? "*" : setup.ComputerName));
             El(x, "TimeZone", setup.TimeZone);
             x.WriteEndElement();
+            if (setup.Domain is { } domain && extras?.DomainPassword is { } domainPassword)
+            {
+                // Windows removes this password from its copies of the answer file once setup has used it.
+                Component(x, "Microsoft-Windows-UnattendedJoin", cpu);
+                x.WriteStartElement("Identification", Ns);
+                x.WriteStartElement("Credentials", Ns);
+                El(x, "Domain", domain.Name);
+                El(x, "Password", domainPassword);
+                El(x, "Username", domain.Username);
+                x.WriteEndElement();
+                El(x, "JoinDomain", domain.Name);
+                if (domain.OrganizationalUnit is { Length: > 0 } ou) El(x, "MachineObjectOU", ou);
+                x.WriteEndElement();
+                x.WriteEndElement();
+            }
             if (enroll is not null)
             {
                 Component(x, "Microsoft-Windows-Deployment", cpu);

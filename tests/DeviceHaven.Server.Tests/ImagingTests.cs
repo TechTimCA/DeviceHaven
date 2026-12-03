@@ -590,6 +590,154 @@ public sealed class ImagingTests : IDisposable
     }
 
     [Fact]
+    public async Task A_prestaged_pc_installs_from_the_network_by_itself_with_its_name_group_and_model_drivers()
+    {
+        var (imageId, _, _, _) = await BuiltWithNetworkBootAsync();
+        var group = (await (await _admin.PostAsJsonAsync("/api/admin/groups", new { name = "Laptops" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        // A driver pack for one model, and one for another.
+        var dell = (await (await UploadAsync("/api/admin/imaging/drivers?fileName=latitude.zip", ZipOf("dell.inf"))).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var hp = (await (await UploadAsync("/api/admin/imaging/drivers?fileName=elitebook.zip", ZipOf("hp.inf"))).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/imaging/drivers/{dell}", new { name = "Latitude", models = new[] { "Latitude 5440" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/imaging/drivers/{hp}", new { name = "EliteBook", models = new[] { "EliteBook 840" } })).StatusCode);
+        var image = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging")).GetProperty("images")[0];
+        await _admin.PutAsJsonAsync($"/api/admin/imaging/images/{imageId}", new
+        {
+            name = "Network PCs", sourceId = image.GetProperty("sourceId").GetGuid(), editionIndex = 2,
+            settings = new
+            {
+                removeApps = Array.Empty<string>(), tweaks = Array.Empty<string>(), customRegistry = Array.Empty<object>(), disableFeatures = Array.Empty<string>(),
+                driverIds = Array.Empty<Guid>(), modelDrivers = true,
+                setup = new { adminName = "Tim", computerName = "FAM-{serial}", timeZone = "Mountain Standard Time", locale = "en-US", enroll = true, groupId = 1, enrollDays = 30 },
+            },
+        });
+
+        // Pre-staged by serial: refused twice, and refused without a serial or address.
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/prestaged", new { name = "X" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsJsonAsync("/api/admin/imaging/prestaged", new { serial = "pf-3abc 12", name = "fam-dad", groupId = group, imageId })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await _admin.PostAsJsonAsync("/api/admin/imaging/prestaged", new { serial = "PF3ABC12" })).StatusCode);
+
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = true, bootImageId = imageId });
+        var hello = await (await _admin.PostAsJsonAsync("/api/boot/hello", new BootHello("Dell Inc.", "Latitude 5440 2-in-1", "PF3ABC12", ["A4-BB-6D-12-34-56"],
+            [new BootDisk(0, "NVMe SSD", 512_000_000_000), new BootDisk(1, "USB stick", 0) with { SizeBytes = 8_000_000_000 }])))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.BootHelloResponse);
+        using var ask = new HttpRequestMessage(HttpMethod.Get, $"/api/boot/{hello!.SessionId}");
+        ask.Headers.Add("X-Boot-Token", hello.Token);
+        var plan = await (await _admin.SendAsync(ask)).Content.ReadFromJsonAsync(ProtocolJson.Default.BootPlan);
+        Assert.Equal((BootStatus.Approved, 0), (plan!.Status, plan.DiskNumber));          // approved by itself: one disk big enough for Windows
+        Assert.Contains("<ComputerName>FAM-DAD</ComputerName>", plan.AnswerFile, StringComparison.Ordinal);
+        var pack = Assert.Single(plan.Drivers!);
+        Assert.Equal(dell, pack.Id);
+        using var get = new HttpRequestMessage(HttpMethod.Get, $"/api/boot/{hello.SessionId}/drivers/{dell}");
+        get.Headers.Add("X-Boot-Token", hello.Token);
+        Assert.Equal(pack.Sha256, Convert.ToHexStringLower(SHA256.HashData(await (await _admin.SendAsync(get)).Content.ReadAsByteArrayAsync())));
+        using var other = new HttpRequestMessage(HttpMethod.Get, $"/api/boot/{hello.SessionId}/drivers/{hp}");
+        other.Headers.Add("X-Boot-Token", hello.Token);
+        Assert.Equal(HttpStatusCode.NotFound, (await _admin.SendAsync(other)).StatusCode);
+
+        // It enrols into the pre-staged group, with the image's steps (none here) and marked as installed.
+        var code = System.Text.RegularExpressions.Regex.Match(plan.AnswerFile!, "ENROLLCODE=\"([^\"]+)\"").Groups[1].Value;
+        var pc = await (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, "FAM-DAD", "Windows 11 Pro", "10.0.28000", "0.9.0")))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.EnrollResponse);
+        Assert.Equal(group, (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/devices/{pc!.DeviceId}")).GetProperty("device").GetProperty("groupId").GetInt64());
+
+        // The USB drive carries the model packs and the pre-staged names.
+        using var zip = new ZipArchive(new MemoryStream(await _admin.GetByteArrayAsync($"/api/admin/imaging/images/{imageId}/usb")));
+        UsbPlan usb;
+        using (var json = zip.GetEntry("DeviceHaven/usb.json")!.Open()) usb = (await JsonSerializer.DeserializeAsync(json, ProtocolJson.Default.UsbPlan))!;
+        Assert.Equal("FAM-DAD", usb.Names!["PF3ABC12"]);
+        Assert.Equal(2, usb.Drivers!.Count);
+        Assert.NotNull(zip.GetEntry($"DeviceHaven/drivers/{dell:N}.zip"));
+        Assert.True(ImageRules.ModelMatches("Latitude 5440 2-in-1", usb.Drivers.Single(d => d.Name == "Latitude").Models));
+        Assert.False(ImageRules.ModelMatches("Latitude 5440", usb.Drivers.Single(d => d.Name == "EliteBook").Models));
+    }
+
+    private static byte[] ZipOf(string file)
+    {
+        var buffer = new MemoryStream();
+        using (var z = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            using (var w = new StreamWriter(z.CreateEntry($"drivers/{file}").Open())) w.Write("[Version]");
+        return buffer.ToArray();
+    }
+
+    [Fact]
+    public async Task A_new_pc_works_through_the_images_steps_in_order_and_can_be_retried_or_skipped()
+    {
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        var library = ScriptLibrary.Items[0];
+        object Body(object steps, object? domain = null, string? domainPassword = null) => new
+        {
+            name = "Steps", sourceId, editionIndex = 2, adminPassword = "a long password", domainPassword,
+            settings = new
+            {
+                removeApps = Array.Empty<string>(), tweaks = Array.Empty<string>(), customRegistry = Array.Empty<object>(), disableFeatures = Array.Empty<string>(),
+                driverIds = Array.Empty<Guid>(), afterSteps = steps,
+                setup = new { adminName = "Tim", timeZone = "Mountain Standard Time", locale = "en-US", enroll = true, groupId = 1, enrollDays = 30, domain },
+            },
+        };
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(new[] { new { kind = "package", @ref = Guid.NewGuid().ToString() } }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(new[] { new { kind = "capability", @ref = "bad name!" } }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images",
+            Body(Array.Empty<object>(), new { name = "corp.masonlab.dev", username = "joiner" }))).StatusCode);   // no password
+        var steps = new object[]
+        {
+            new { kind = "library", @ref = library.Id },
+            new { kind = "capability", @ref = "OpenSSH.Server~~~~0.0.1.0", continueOnError = true },
+            new { kind = "restart" },
+        };
+        var created = await _admin.PostAsJsonAsync("/api/admin/imaging/images",
+            Body(steps, new { name = "corp.masonlab.dev", username = "joiner", organizationalUnit = "OU=PCs,DC=corp,DC=masonlab,DC=dev" }, "Join secret 1"));
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var imageId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var store = _factory.Services.GetRequiredService<Store>();
+        var dp = _factory.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+
+        // The answer file joins the domain; its code is tied to the image, so a PC enrolling with it starts the steps.
+        var answer = Endpoints.ImagingEndpoints.AnswerFile(store.GetImage(imageId)!, store.GetSource(sourceId)!, store, dp,
+            _factory.Services.GetRequiredService<Security.CertificateProvider>(), _factory.Services.GetRequiredService<ServerAddresses>()).Xml;
+        Assert.Contains("<JoinDomain>corp.masonlab.dev</JoinDomain>", answer, StringComparison.Ordinal);
+        Assert.Contains("<MachineObjectOU>OU=PCs,DC=corp,DC=masonlab,DC=dev</MachineObjectOU>", answer, StringComparison.Ordinal);
+        Assert.Contains("<Password>Join secret 1</Password>", answer, StringComparison.Ordinal);
+        Assert.DoesNotContain("Join secret 1", await _admin.GetStringAsync($"/api/admin/imaging/images/{imageId}/autounattend.xml"), StringComparison.Ordinal);
+        var code = System.Text.RegularExpressions.Regex.Match(answer, "ENROLLCODE=\"([^\"]+)\"").Groups[1].Value;
+        var pc = await (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, "NEW-PC", "Windows 11 Pro", "10.0.28000", "0.9.0")))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.EnrollResponse);
+        var token = pc!.DeviceToken;
+
+        async Task<IReadOnlyList<AgentCommand>> CheckIn(params CommandResult[] results)
+        {
+            using var m = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+            {
+                Content = JsonContent.Create(new CheckInRequest("0.9.0", DateTimeOffset.UtcNow, null, null) { Results = results }, ProtocolJson.Default.CheckInRequest),
+            };
+            m.Headers.Authorization = new("Bearer", token);
+            return (await (await _admin.SendAsync(m)).Content.ReadFromJsonAsync(ProtocolJson.Default.CheckInResponse))!.Commands;
+        }
+        async Task<JsonElement> Run() => (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/setup-runs")).EnumerateArray().Single();
+
+        // 1. The ready-made script; nothing else until it's done.
+        var first = Assert.Single(await CheckIn(), c => c.Kind == CommandKinds.RunScript);
+        Assert.Contains(library.Title, first.PayloadJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(await CheckIn(), c => c.Kind == CommandKinds.RunScript);
+        // It fails: the run stops there. Trying again sends it again.
+        var none = await CheckIn(new CommandResult(first.Id, false, "Access denied", DateTimeOffset.UtcNow));
+        Assert.Empty(none);
+        Assert.Equal(("failed", 0), ((await Run()).GetProperty("status").GetString(), (await Run()).GetProperty("current").GetInt32()));
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsync($"/api/admin/imaging/setup-runs/{pc.DeviceId}/retry", null)).StatusCode);
+        var again = Assert.Single(await CheckIn(), c => c.Kind == CommandKinds.RunScript);
+        // 2. Done: the capability step, which may fail and carry on.
+        var capability = Assert.Single(await CheckIn(new CommandResult(again.Id, true, "Cleaned", DateTimeOffset.UtcNow)), c => c.Kind == CommandKinds.RunScript);
+        Assert.Contains("Add-WindowsCapability", capability.PayloadJson, StringComparison.Ordinal);
+        // 3. It fails, and the restart follows.
+        Assert.Single(await CheckIn(new CommandResult(capability.Id, false, "No Windows Update", DateTimeOffset.UtcNow)), c => c.Kind == CommandKinds.RequestRestart);
+        var run = await Run();
+        Assert.Equal(["done", "failed", "running"], run.GetProperty("steps").EnumerateArray().Select(s => s.GetProperty("status").GetString()!).ToArray());
+        // Skipping the restart finishes the setup.
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsync($"/api/admin/imaging/setup-runs/{pc.DeviceId}/skip", null)).StatusCode);
+        Assert.Equal("done", (await Run()).GetProperty("status").GetString());
+        Assert.Contains("imaging.setup_done", await _admin.GetStringAsync("/api/admin/audit"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Dism_output_is_read_into_apps()
     {
         var text = "Deployment Image Servicing and Management tool\r\n\r\nDisplayName : Clipchamp.Clipchamp\r\nVersion : 3.1.1\r\nPackageName : Clipchamp.Clipchamp_3.1.1_neutral_~_yxz26nhyzhsrt\r\n\r\nDisplayName : Microsoft.BingNews\r\nPackageName : Microsoft.BingNews_4.1_x64__8wekyb3d8bbwe\r\n\r\nThe operation completed successfully.\r\n";

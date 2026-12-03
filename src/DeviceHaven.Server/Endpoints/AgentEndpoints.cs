@@ -94,6 +94,9 @@ public static class AgentEndpoints
                 if (!string.Equals(request.PolicyHash, groupPolicy.Hash, StringComparison.Ordinal)) policy = groupPolicy;
             }
 
+            // A PC installed from an image: pre-staged group at its first inventory, then its after-install steps.
+            if (request.Inventory is { } inventory) store.ApplyPrestaged(device.Id, inventory, inventory.Networks?.Select(n => n.MacAddress).OfType<string>() ?? []);
+            store.AdvanceSetupRun(device.Id);
             store.QueueAssignedPackages(device.Id);
             var selfService = store.SelfServiceApps();
             var agentUpdate = updates.OfferFor(device.Id, request.AgentVersion);

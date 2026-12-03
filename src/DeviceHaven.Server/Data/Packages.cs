@@ -219,6 +219,14 @@ public sealed partial class Store
         return count;
     }
 
+    /// <summary>Sends the package to one PC and records it, returning the job.</summary>
+    public Guid QueuePackageFor(SoftwarePackage package, Guid deviceId, string actor)
+    {
+        var commandId = CreateCommand(deviceId, CommandKinds.InstallPackage, JsonSerializer.Serialize(ToPayload(package), ProtocolJson.Default.PackagePayload), actor);
+        RecordDeployment(package, deviceId, "install", commandId);
+        return commandId;
+    }
+
     /// <summary>
     /// Packages assigned to this PC's group that it doesn't have yet (or has an older
     /// version of) are queued for it. Called at every check-in, so new PCs in the group

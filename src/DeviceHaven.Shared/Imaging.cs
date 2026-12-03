@@ -10,6 +10,19 @@ public sealed record ImageDriver(Guid Id, string Name, string Sha256, long SizeB
 
 public static partial class ImageRules
 {
+    /// <summary>A Windows capability name (Get-WindowsCapability), such as OpenSSH.Server~~~~0.0.1.0 or Rsat.* for all RSAT tools.</summary>
+    public static bool IsCapabilityName(string? name) =>
+        name is { Length: >= 3 and <= 200 } && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '~' or '_' or '-' or '*');
+
+    /// <summary>Whether a driver pack is for this PC model: a listed model is part of the PC's model name (or the other way round).</summary>
+    public static bool ModelMatches(string? model, IReadOnlyList<string>? models)
+    {
+        if (string.IsNullOrWhiteSpace(model) || models is not { Count: > 0 }) return false;
+        var m = model.Trim();
+        return models.Any(x => x.Trim() is { Length: >= 2 } entry
+            && (m.Contains(entry, StringComparison.OrdinalIgnoreCase) || entry.Contains(m, StringComparison.OrdinalIgnoreCase)));
+    }
+
     /// <summary>
     /// A folder on the PC's Windows drive, written without the drive: ProgramData\Contoso. Nothing that climbs
     /// out, and not straight into Windows' own system folders.

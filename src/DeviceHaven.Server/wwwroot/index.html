@@ -38,6 +38,10 @@
 <symbol id="i-chevron-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6" /></symbol>
 <symbol id="i-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6" /></symbol>
 <symbol id="i-ellipsis" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1" /> <circle cx="19" cy="12" r="1" /> <circle cx="5" cy="12" r="1" /></symbol>
+<symbol id="i-arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7" /> <path d="M12 19V5" /></symbol>
+<symbol id="i-arrow-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14" /> <path d="m19 12-7 7-7-7" /></symbol>
+<symbol id="i-skip-forward" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4v16l10-8z" /> <path d="M19 5v14" /></symbol>
+<symbol id="i-square" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="16" x="4" y="4" rx="2" /></symbol>
 <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></symbol>
 <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5" /></symbol>
 <symbol id="i-circle-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <line x1="12" x2="12" y1="8" y2="12" /> <line x1="12" x2="12.01" y1="16" y2="16" /></symbol>
@@ -885,6 +889,14 @@
           <div id="no-images" class="empty-state" hidden><svg class="i"><use href="#i-disc-3"/></svg><strong>No images yet</strong><span>Upload a Windows ISO, then make an image from it.</span></div>
         </div>
 
+        <div class="card" id="setup-card" hidden>
+          <div class="card-head"><div><h2>PCs setting up</h2><p class="muted small">New PCs working through their image's after-install steps.</p></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>PC</th><th>Image</th><th>Progress</th><th>Updated</th><th></th></tr></thead>
+            <tbody id="setup-runs"></tbody>
+          </table></div>
+        </div>
+
         <div class="card admin-only" id="net-card">
           <div class="card-head"><div><h2>Network installs</h2><p class="muted small">Start a PC from the network (usually F12 at power-on) instead of a USB drive.</p></div>
             <span id="net-state" class="small"></span></div>
@@ -906,6 +918,30 @@
           </table></div>
           <p id="net-none" class="empty">No PC has started from the network yet. It shows here with the code on its screen, and nothing happens to it until you approve.</p>
         </div>
+
+        <div class="card admin-only">
+          <div class="card-head"><div><h2>Pre-staged PCs</h2><p class="muted small">PCs you know are coming, by serial number or network address.</p></div>
+            <button type="button" class="btn small" id="pre-open"><svg class="i"><use href="#i-plus"/></svg>Add PCs</button></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Serial or address</th><th>Name</th><th>Group</th><th>Image</th><th>Installed as</th><th></th></tr></thead>
+            <tbody id="prestaged"></tbody>
+          </table></div>
+          <p class="empty" id="no-prestaged">None yet.</p>
+        </div>
+        <form class="dest-form admin-only" id="pre-form" hidden>
+          <div class="grid2 tight">
+            <label>Serial number <input id="pre-serial" maxlength="64" spellcheck="false"></label>
+            <label>Or network (MAC) address <input id="pre-mac" maxlength="17" spellcheck="false" placeholder="00-11-22-33-44-55"></label>
+            <label>PC name <input id="pre-name" maxlength="15" spellcheck="false" placeholder="Leave empty: the image's naming"></label>
+            <label>Group <select id="pre-group"></select></label>
+            <label>Image <select id="pre-image"></select>
+              <small>With an image, the PC installs from the network as soon as it starts, without waiting for you (when it has one disk).</small></label>
+            <label>Note <input id="pre-note" maxlength="200" placeholder="e.g. Dad's new laptop"></label>
+          </div>
+          <label id="pre-list-wrap">Or paste a list (one PC per line: serial number, name)
+            <textarea id="pre-list" rows="4" spellcheck="false" placeholder="PF3ABC12, FAM-DAD&#10;5CG1234XYZ, FAM-MOM"></textarea></label>
+          <div class="row-actions left"><button type="submit" class="btn primary">Save</button></div>
+        </form>
 
         <div class="grid2">
           <div class="card">
@@ -1019,6 +1055,8 @@
             <h4>Drivers</h4>
             <div class="targets" id="if-drivers"></div>
             <p class="muted small" id="if-no-drivers">No driver packs yet. Upload them on the Imaging page.</p>
+            <label class="check"><input type="checkbox" id="if-model-drivers"> <span>Also add drivers for each PC's model as it installs
+              <small>Driver packs with models set (Set models on the Imaging page) go on the USB drive and to network installs; only the ones for the PC's model are added.</small></span></label>
             <div class="grid2 tight">
               <label>Windows features to turn on (one per line, as DISM names them)
                 <textarea id="if-features-on" rows="3" spellcheck="false" placeholder="NetFx3&#10;Microsoft-Windows-Subsystem-Linux&#10;VirtualMachinePlatform"></textarea>
@@ -1045,6 +1083,11 @@
               <small>Hives: SOFTWARE and SYSTEM (use ControlSet001, not CurrentControlSet) for the PC, DEFAULTUSER for every new user.</small></label>
           </details>
 
+          <h3>After Windows installs</h3>
+          <p class="muted small">Steps each new PC works through in order once it enrols, with its progress on the Imaging page. Packages assigned to the PC's group install as well.</p>
+          <div class="rows" id="if-steps"></div>
+          <button type="button" class="btn small" id="if-step-add"><svg class="i"><use href="#i-plus"/></svg>Add a step</button>
+
           <h3>Setup</h3>
           <p class="muted small">The disk Windows goes on is chosen at each PC: the USB installer shows the PC's disks (with only one, it starts after 10 seconds unless you press Esc), and for network installs you pick it when you approve. Starting a PC from the same USB drive again always asks first.</p>
           <div class="grid3">
@@ -1070,6 +1113,16 @@
             <label>Put new PCs in this group <select id="if-group"></select>
               <small>Packages assigned to the group install on their own after setup.</small></label>
             <label>Enrolment code on the USB drive lasts (days) <input type="number" id="if-days" min="1" max="365" value="30"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="if-domain"> Join an Active Directory domain</label>
+          <div id="if-domain-wrap" hidden>
+            <div class="grid2 tight">
+              <label>Domain <input id="if-domain-name" maxlength="253" spellcheck="false" placeholder="corp.contoso.com"></label>
+              <label>OU for the PCs <input id="if-domain-ou" maxlength="500" spellcheck="false" placeholder="Leave empty for Computers"></label>
+              <label>Account that joins PCs <input id="if-domain-user" maxlength="104" spellcheck="false" placeholder="joiner"></label>
+              <label>Its password <input id="if-domain-pass" type="password" autocomplete="new-password" maxlength="256"></label>
+            </div>
+            <small class="muted">The PC joins during setup, so it needs a network cable and a domain controller it can reach then. Use an account that can only join PCs.</small>
           </div>
           <label class="check"><input type="checkbox" id="if-wifi"> Join a Wi-Fi network, so laptops with no network cable can enrol</label>
           <div class="grid3" id="if-wifi-wrap" hidden>

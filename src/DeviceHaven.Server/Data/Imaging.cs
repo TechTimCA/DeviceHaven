@@ -18,7 +18,7 @@ public sealed record SourceBoot(long BootWimSize, string BootWimSha256, int Boot
 public sealed record UpdatePackage(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy);
 
 /// <summary>Passwords an image needs, kept encrypted apart from its settings.</summary>
-public sealed record ImageSecrets(string? WifiPassword = null, IReadOnlyDictionary<string, string>? AccountPasswords = null);
+public sealed record ImageSecrets(string? WifiPassword = null, IReadOnlyDictionary<string, string>? AccountPasswords = null, string? DomainPassword = null);
 
 /// <summary>A file to put into images: a wallpaper, or anything copied into a folder (ZIPs are unpacked there).</summary>
 public sealed record ImagingFile(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy);
@@ -43,7 +43,8 @@ public sealed record ImageLook(
     string? SupportHours = null);
 
 /// <summary>A ZIP of driver folders (.inf files) to add to images.</summary>
-public sealed record DriverPack(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy);
+public sealed record DriverPack(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy,
+    IReadOnlyList<string>? Models = null);   // PC models it's for: added at install time to matching PCs only
 
 /// <summary>How a PC installed from the image sets itself up, with nobody pressing anything.</summary>
 public sealed record ImageSetup(
@@ -60,7 +61,11 @@ public sealed record ImageSetup(
     string WifiSecurity = "wpa2",
     bool WifiHidden = false,
     IReadOnlyList<string>? Keyboards = null,     // extra keyboard layouts, as LCID:KLID
-    IReadOnlyList<ImageAccount>? Accounts = null);
+    IReadOnlyList<ImageAccount>? Accounts = null,
+    DomainJoin? Domain = null);
+
+/// <summary>Join an Active Directory domain during setup. The account's password is kept with the image's other passwords.</summary>
+public sealed record DomainJoin(string Name, string Username, string? OrganizationalUnit = null);
 
 /// <summary>Everything that goes into an image.</summary>
 public sealed record ImageSettings(
@@ -74,7 +79,9 @@ public sealed record ImageSettings(
     bool LatestUpdate = false,
     IReadOnlyList<string>? EnableFeatures = null,
     ImageLook? Look = null,
-    IReadOnlyList<ImageFileCopy>? Files = null)
+    IReadOnlyList<ImageFileCopy>? Files = null,
+    bool ModelDrivers = false,                   // add driver packs for the PC's model as it installs
+    IReadOnlyList<DeployStep>? AfterSteps = null)
 {
     public static ImageSettings Default => new(
         ImageCatalog.Apps.Where(a => a.SuggestRemoving).Select(a => a.Name).ToList(),
@@ -120,6 +127,7 @@ public static class ImageFeatures
 [JsonSerializable(typeof(List<ImageOutputFile>))]
 [JsonSerializable(typeof(ImageInspection))]
 [JsonSerializable(typeof(ImageSecrets))]
+[JsonSerializable(typeof(List<string>))]
 internal sealed partial class ImagingJson : JsonSerializerContext;
 
 public sealed partial class Store
@@ -164,13 +172,18 @@ public sealed partial class Store
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, name, file_name, size, sha256, added_at, added_by FROM imaging_drivers ORDER BY name COLLATE NOCASE";
+        cmd.CommandText = "SELECT id, name, file_name, size, sha256, added_at, added_by, models FROM imaging_drivers ORDER BY name COLLATE NOCASE";
         using var r = cmd.ExecuteReader();
         var list = new List<DriverPack>();
         while (r.Read())
-            list.Add(new DriverPack(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4), ParseDate(r, 5)!.Value, r.GetString(6)));
+            list.Add(new DriverPack(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4), ParseDate(r, 5)!.Value, r.GetString(6),
+                r.IsDBNull(7) ? null : JsonSerializer.Deserialize(r.GetString(7), ImagingJson.Default.ListString)));
         return list;
     }
+
+    public bool UpdateDriverPack(Guid id, string name, IReadOnlyList<string>? models) =>
+        Execute("UPDATE imaging_drivers SET name = $n, models = $m WHERE id = $id", ("$id", id.ToString()), ("$n", Clip(name, 100)),
+            ("$m", models is { Count: > 0 } ? JsonSerializer.Serialize(models.ToList(), ImagingJson.Default.ListString) : DBNull.Value)) == 1;
 
     public bool DeleteDriverPack(Guid id) => Execute("DELETE FROM imaging_drivers WHERE id = $id", ("$id", id.ToString())) == 1;
 

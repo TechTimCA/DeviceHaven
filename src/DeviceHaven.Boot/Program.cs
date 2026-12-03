@@ -103,6 +103,32 @@ internal static class Program
         await RunAsync("dism.exe", ["/English", "/Apply-Image", $"/ImageFile:{wim}", "/Index:1", @"/ApplyDir:W:\"]).ConfigureAwait(false);
         File.Delete(wim);
         Directory.Delete(Path.GetDirectoryName(wim)!, recursive: true);
+
+        // Drivers for this PC's model, chosen by the server from what the PC said.
+        if (plan.Drivers is { Count: > 0 } packs)
+        {
+            var zips = new List<(string Name, string Zip)>();
+            foreach (var d in packs)
+            {
+                var zip = Path.Combine(DriverWork, $"{d.Id:N}.zip");
+                Directory.CreateDirectory(DriverWork);
+                await StepAsync($"Downloading drivers: {d.Name}", 86).ConfigureAwait(false);
+                try
+                {
+                    using (var response = await _http.GetAsync($"api/boot/{_session.SessionId}/drivers/{d.Id}", HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                    {
+                        response.EnsureSuccessStatusCode();
+                        await using var body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                        await using var target = File.Create(zip);
+                        await body.CopyToAsync(target).ConfigureAwait(false);
+                    }
+                    if (await Sha256Async(zip) == d.Sha256.ToLowerInvariant()) zips.Add((d.Name, zip));
+                    else Line($"   {d.Name} didn't match its fingerprint, so it wasn't used.");
+                }
+                catch (HttpRequestException ex) { Line($"   Couldn't download {d.Name}: {ex.Message}"); }
+            }
+            await AddDriversAsync(zips).ConfigureAwait(false);
+        }
         await FinishAsync(plan.AnswerFile, plan.WifiProfile, null).ConfigureAwait(false);
         Line("Done. Restarting in 5 seconds…");
         await Task.Delay(5000).ConfigureAwait(false);
@@ -188,10 +214,28 @@ internal static class Program
             ? ["/English", "/Apply-Image", $"/ImageFile:{split}", $"/SWMFile:{Path.Combine(sources, "install*.swm")}", "/Index:1", @"/ApplyDir:W:\"]
             : ["/English", "/Apply-Image", $"/ImageFile:{Path.Combine(sources, "install.wim")}", "/Index:1", @"/ApplyDir:W:\"];
         await RunAsync("dism.exe", apply).ConfigureAwait(false);
-        var answerFile = plan.AnswerFile;
-        if (plan.ComputerNamePattern is { } pattern)
+
+        // Driver packs on the drive that are for this PC's model.
+        var packs = (plan.Drivers ?? []).Where(d => ImageRules.ModelMatches(hello.Model, d.Models)).ToList();
+        if (packs.Count > 0)
         {
-            var name = ComputerNames.Resolve(pattern, hello.Serial, hello.Macs);
+            var zips = new List<(string Name, string Zip)>();
+            foreach (var d in packs)
+            {
+                var zip = Path.Combine(root, "DeviceHaven", "drivers", Path.GetFileName(d.File));
+                if (File.Exists(zip) && await Sha256Async(zip) == d.Sha256.ToLowerInvariant()) zips.Add((d.Name, zip));
+                else Line($"   {d.Name} is missing from the drive or damaged, so it wasn't used.");
+            }
+            await AddDriversAsync(zips).ConfigureAwait(false);
+        }
+
+        // A pre-staged PC's name (by serial number), otherwise the image's name pattern.
+        var answerFile = plan.AnswerFile;
+        var serial = new string((hello.Serial ?? "").Where(char.IsAsciiLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+        var name = plan.Names is { } names && serial.Length > 0 && names.TryGetValue(serial, out var staged) ? staged
+            : plan.ComputerNamePattern is { } pattern ? ComputerNames.Resolve(pattern, hello.Serial, hello.Macs) : null;
+        if (name is not null)
+        {
             answerFile = ComputerNames.Apply(answerFile, name);
             Line($"This PC will be called {name}.");
         }
@@ -355,6 +399,35 @@ internal static class Program
         }
         Line("");
         if (total != size) throw new IOException("The download stopped before the end.");
+    }
+
+    private const string DriverWork = @"W:\DeviceHaven-drivers";
+
+    /// <summary>Unpacks each driver pack and adds its drivers to the installed Windows. A pack that fails is noted, not fatal.</summary>
+    private static async Task AddDriversAsync(IReadOnlyList<(string Name, string Zip)> packs)
+    {
+        foreach (var (name, zip) in packs)
+        {
+            await StepAsync($"Adding drivers: {name}", 88).ConfigureAwait(false);
+            var folder = Path.Combine(DriverWork, Path.GetFileNameWithoutExtension(zip));
+            try
+            {
+                System.IO.Compression.ZipFile.ExtractToDirectory(zip, folder, overwriteFiles: true);
+                await RunAsync("dism.exe", ["/English", @"/Image:W:\", "/Add-Driver", $"/Driver:{folder}", "/Recurse"]).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                Line($"   {name}: {ex.Message} Windows will install without them.");
+            }
+        }
+        try { if (Directory.Exists(DriverWork)) Directory.Delete(DriverWork, recursive: true); }
+        catch (IOException) { }
+    }
+
+    private static async Task<string> Sha256Async(string file)
+    {
+        await using var s = File.OpenRead(file);
+        return Convert.ToHexStringLower(await SHA256.HashDataAsync(s).ConfigureAwait(false));
     }
 
     private static async Task StepAsync(string step, int percent)
