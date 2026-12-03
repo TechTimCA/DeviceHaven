@@ -924,6 +924,15 @@
               <tbody id="driver-packs"></tbody>
             </table></div>
           </div>
+          <div class="card">
+            <div class="card-head"><div><h2>Windows updates</h2><p class="muted small">Update files (.msu or .cab) from the Microsoft Update Catalog, to add to images.</p></div>
+              <button type="button" class="btn small admin-only" id="upd-open"><svg class="i"><use href="#i-upload"/></svg>Upload update</button></div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Update</th><th>Size</th><th></th></tr></thead>
+              <tbody id="update-packs"></tbody>
+            </table></div>
+            <p class="empty" id="no-update-packs">None yet. Images can also fetch the newest update from Microsoft by themselves.</p>
+          </div>
         </div>
 
         <div class="dest-form admin-only" id="iso-form" hidden>
@@ -936,6 +945,13 @@
           <label>Driver ZIP <input type="file" id="drv-file" accept=".zip"></label>
           <progress id="drv-progress" max="1" value="0" hidden></progress>
           <div class="row-actions left"><button type="button" class="btn primary" id="drv-upload">Upload drivers</button></div>
+        </div>
+        <div class="dest-form admin-only" id="upd-form" hidden>
+          <p class="muted small">Search catalog.update.microsoft.com for the KB number, download the file for your Windows version (x64 or arm64), then upload it here.
+            A cumulative update that comes as two files needs both.</p>
+          <label>Update file <input type="file" id="upd-file" accept=".msu,.cab"></label>
+          <progress id="upd-progress" max="1" value="0" hidden></progress>
+          <div class="row-actions left"><button type="button" class="btn primary" id="upd-upload">Upload update</button></div>
         </div>
 
         <form class="dest-form admin-only" id="image-form" hidden>
@@ -953,6 +969,12 @@
           <h3>Settings</h3>
           <div id="if-tweaks"></div>
 
+          <h3>Windows updates</h3>
+          <label class="check"><input type="checkbox" id="if-latest"> <span>Add the newest Windows update <span id="if-latest-kb"></span></span></label>
+          <small class="muted" id="if-latest-note">The PC building the image downloads it from Microsoft's Update Catalog, so new PCs start up to date instead of spending their first hour updating. If it can't, the image is built without it and the build log says why.</small>
+          <div class="targets" id="if-updates"></div>
+          <p class="muted small" id="if-no-updates">To add a particular update yourself, upload it under Windows updates on the Imaging page.</p>
+
           <details class="advanced">
             <summary>More: drivers, Windows features, your own registry values</summary>
             <h4>Drivers</h4>
@@ -966,8 +988,7 @@
           </details>
 
           <h3>Setup</h3>
-          <label class="check warn-check"><input type="checkbox" id="if-erase" checked> Erase the PC's first drive and install with no questions</label>
-          <small class="muted" id="if-erase-note">Everything on that drive is deleted as soon as the PC starts from the USB drive. Untick to choose the drive by hand in setup.</small>
+          <p class="muted small">The disk Windows goes on is chosen at each PC: the USB installer shows the PC's disks (with only one, it starts after 10 seconds unless you press Esc), and for network installs you pick it when you approve. Starting a PC from the same USB drive again always asks first.</p>
           <div class="grid3">
             <label>Local admin account <input id="if-admin" required maxlength="20" value="Admin"></label>
             <label>Its password <input id="if-password" type="password" autocomplete="new-password" minlength="8" maxlength="127"></label>
@@ -984,6 +1005,14 @@
             <label>Put new PCs in this group <select id="if-group"></select>
               <small>Packages assigned to the group install on their own after setup.</small></label>
             <label>Enrolment code on the USB drive lasts (days) <input type="number" id="if-days" min="1" max="365" value="30"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="if-wifi"> Join a Wi-Fi network, so laptops with no network cable can enrol</label>
+          <div class="grid3" id="if-wifi-wrap" hidden>
+            <label>Network name (SSID) <input id="if-ssid" maxlength="32" spellcheck="false"></label>
+            <label>Security <select id="if-wifi-sec"><option value="wpa2">WPA2-Personal</option><option value="wpa3">WPA3-Personal</option><option value="open">Open (no password)</option></select></label>
+            <label>Password <input id="if-wifi-pass" type="password" autocomplete="new-password" maxlength="63">
+              <small>Kept encrypted on the server. The agent adds the network as Windows starts, then deletes its copy.</small></label>
+            <label class="check"><input type="checkbox" id="if-wifi-hidden"> It's a hidden network</label>
           </div>
 
           <div class="row-actions left sticky-actions">

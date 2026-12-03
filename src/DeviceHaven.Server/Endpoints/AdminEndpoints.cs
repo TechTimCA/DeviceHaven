@@ -372,17 +372,20 @@ public static class AdminEndpoints
             store.GetPackage(id) is { } package ? Results.Ok(new { package, devices = store.ListDeployments(id) }) : Results.NotFound());
 
         // The file is the request body; its name and the settings come in the query string.
-        admin.MapPost("/packages", async (HttpContext http, Store store, PackageFiles files) =>
+        admin.MapPost("/packages", async (HttpContext http, Store store, PackageFiles files, Uploads uploads) =>
         {
             var q = http.Request.Query;
-            var fileName = Path.GetFileName(q["fileName"].ToString());
+            var (upload, uploadError) = UploadEndpoints.Named(http, uploads);
+            if (uploadError is not null) return uploadError;
+            using var uploaded = upload is null ? null : new UploadedBody(upload);
+            var fileName = Path.GetFileName(upload?.FileName ?? q["fileName"].ToString());
             if (PackageKinds.FromFileName(fileName) is not { } kind)
                 return AgentEndpoints.Error(400, "file_type", "Upload an .msi or .exe file.");
             var settings = PackageSettingsFrom(q, Path.GetFileNameWithoutExtension(fileName));
             if (CheckPackageSettings(settings, kind) is { } problem) return problem;
 
             AllowBigBody(http, files);
-            var (saved, error) = await files.ReceiveAsync(http.Request.Body, kind, http.RequestAborted);
+            var (saved, error) = await files.ReceiveAsync(uploaded?.Stream ?? http.Request.Body, kind, http.RequestAborted);
             if (saved is null) return AgentEndpoints.Error(400, "bad_file", error!);
             var id = Guid.NewGuid();
             files.Keep(saved, id);
@@ -392,10 +395,13 @@ public static class AdminEndpoints
         });
 
         // A newer version: replaces the file. PCs in assigned groups get it at their next check-in.
-        admin.MapPost("/packages/{id:guid}/file", async (Guid id, HttpContext http, Store store, PackageFiles files) =>
+        admin.MapPost("/packages/{id:guid}/file", async (Guid id, HttpContext http, Store store, PackageFiles files, Uploads uploads) =>
         {
             if (store.GetPackage(id) is not { } package) return Results.NotFound();
-            var fileName = Path.GetFileName(http.Request.Query["fileName"].ToString());
+            var (upload, uploadError) = UploadEndpoints.Named(http, uploads);
+            if (uploadError is not null) return uploadError;
+            using var uploaded = upload is null ? null : new UploadedBody(upload);
+            var fileName = Path.GetFileName(upload?.FileName ?? http.Request.Query["fileName"].ToString());
             if (PackageKinds.FromFileName(fileName) is not { } kind)
                 return AgentEndpoints.Error(400, "file_type", "Upload an .msi or .exe file.");
             var version = Clip(http.Request.Query["version"].ToString().Trim(), 50);
@@ -405,7 +411,7 @@ public static class AdminEndpoints
                 return AgentEndpoints.Error(400, "install_args", "Set the silent install switches for this package first.");
 
             AllowBigBody(http, files);
-            var (saved, error) = await files.ReceiveAsync(http.Request.Body, kind, http.RequestAborted);
+            var (saved, error) = await files.ReceiveAsync(uploaded?.Stream ?? http.Request.Body, kind, http.RequestAborted);
             if (saved is null) return AgentEndpoints.Error(400, "bad_file", error!);
             files.Keep(saved, id);
             store.ReplacePackageFile(id, fileName, kind, saved.Sha256, saved.SizeBytes, version);
@@ -455,6 +461,7 @@ public static class AdminEndpoints
         LostEndpoints.MapLostAdmin(admin);
         ConfigurationEndpoints.MapConfigurationAdmin(admin);
         ViewEndpoints.MapViewAdmin(admin);
+        UploadEndpoints.MapUploadAdmin(admin);
         BaselineEndpoints.MapBaselineAdmin(admin);
         VulnerabilityEndpoints.MapVulnerabilityAdmin(admin);
         RequestEndpoints.MapRequestAdmin(admin);

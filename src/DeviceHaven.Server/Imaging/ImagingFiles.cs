@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -12,6 +13,7 @@ public sealed class ImagingFiles(string root)
     public string Root => root;
     public string SourcePath(Guid id) => Path.Combine(root, "sources", $"{id:N}.iso");
     public string DriverPath(Guid id) => Path.Combine(root, "drivers", $"{id:N}.zip");
+    public string UpdatePath(Guid id, string fileName) => Path.Combine(root, "updates", $"{id:N}{Path.GetExtension(fileName).ToLowerInvariant()}");
     public string IncomingDir(Guid imageId) => Path.Combine(root, "images", $"{imageId:N}", "incoming");
     public string BuiltDir(Guid imageId) => Path.Combine(root, "images", $"{imageId:N}", "built");
 
@@ -55,6 +57,19 @@ public sealed class ImagingFiles(string root)
         }
     }
 
+    /// <summary>Moves a finished upload (already fingerprinted) to <paramref name="path"/>.</summary>
+    public static (string? Sha256, long Size, string? Problem) Adopt(Uploads.Finished upload, string path, long maxBytes)
+    {
+        if (upload.Size > maxBytes)
+        {
+            Uploads.Discard(upload);
+            return (null, 0, $"The file is bigger than the {maxBytes / (1024 * 1024 * 1024)} GB limit.");
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.Move(upload.Path, path, overwrite: true);
+        return (upload.Sha256, upload.Size, null);
+    }
+
     public static async Task<string> HashAsync(Stream stream, CancellationToken ct) =>
         Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false));
 
@@ -91,10 +106,20 @@ public sealed class ImagingFiles(string root)
 /// </summary>
 public static class UsbMedia
 {
-    public static void Write(Stream output, WindowsMedia media, string builtDir, IReadOnlyList<ImageOutputFile> files, string autounattend, string imageName)
+    /// <summary>Whether the build carries DeviceHaven's own installer for USB drives.</summary>
+    public static bool HasInstaller(OsImage image) =>
+        image.BuiltFeatures >= ImageFeatures.UsbInstaller && image.Files.Any(f => f.Name == "boot.wim");
+
+    /// <summary>
+    /// The drive's files. With a plan, the drive starts DeviceHaven's installer (the built boot.wim), which reads
+    /// DeviceHaven\usb.json and asks which disk to use. Without one, Windows Setup runs from the answer file.
+    /// </summary>
+    public static void Write(Stream output, WindowsMedia media, string builtDir, IReadOnlyList<ImageOutputFile> files, string autounattend, string imageName,
+        UsbPlan? plan = null, string? wifiProfile = null)
     {
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
-        var replaced = new[] { @"sources\install.wim", @"sources\install.esd", @"sources\install.swm", "autounattend.xml" };
+        var replaced = new List<string> { @"sources\install.wim", @"sources\install.esd", @"sources\install.swm", "autounattend.xml" };
+        if (plan is not null) replaced.Add(WindowsMedia.BootWim);
         var buffer = new byte[1 << 20];
         foreach (var (name, path) in media.AllFiles())
         {
@@ -110,17 +135,44 @@ public static class UsbMedia
             using var source = File.OpenRead(Path.Combine(builtDir, f.Name));
             Copy(zip, $"sources/{f.Name}", source, buffer);
         }
-        using (var answer = new MemoryStream(Encoding.UTF8.GetBytes(autounattend))) Copy(zip, "autounattend.xml", answer, buffer);
-        var readme = $"""
-            DeviceHaven: {imageName}
+        string readme;
+        if (plan is not null)
+        {
+            using (var boot = File.OpenRead(Path.Combine(builtDir, "boot.wim"))) Copy(zip, "sources/boot.wim", boot, buffer);
+            using (var json = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(plan, ProtocolJson.Default.UsbPlan))) Copy(zip, "DeviceHaven/usb.json", json, buffer);
+            readme = $"""
+                DeviceHaven: {imageName}
 
-            1. Use a USB drive of 16 GB or more. Format it as FAT32 (everything on it is erased).
-            2. Copy everything in this ZIP onto the drive, keeping the folders.
-            3. Boot the PC from the USB drive (usually F12, F11, Esc or F8 at power-on) in UEFI mode.
+                1. Use a USB drive of 16 GB or more. Format it as FAT32 (everything on it is erased).
+                2. Copy everything in this ZIP onto the drive, keeping the folders.
+                3. Boot the PC from the USB drive (usually F12, F11, Esc or F8 at power-on) in UEFI mode.
+                4. Check the disk it shows. With one disk it starts after 10 seconds (press Esc to stop);
+                   with more than one, type the number of the disk to erase.
+                5. When it says so, take the USB drive out. Windows finishes setting up, then enrols in DeviceHaven.
 
-            Windows installs with nobody at the PC, then enrols itself in DeviceHaven.
-            The answer file on this drive contains the local admin password and an enrolment code: keep the drive safe.
-            """;
+                Starting a PC from the drive again asks before erasing anything.
+                DeviceHaven\usb.json contains the local admin password, the enrolment code and any Wi-Fi password: keep the drive safe.
+                """;
+        }
+        else
+        {
+            using (var answer = new MemoryStream(Encoding.UTF8.GetBytes(autounattend))) Copy(zip, "autounattend.xml", answer, buffer);
+            // Windows Setup copies sources\$OEM$\$$ into C:\Windows, where the agent finds the Wi-Fi network.
+            if (wifiProfile is not null)
+                using (var wifi = new MemoryStream(Encoding.UTF8.GetBytes(wifiProfile))) Copy(zip, "sources/$OEM$/$$/Setup/DeviceHaven/wifi.xml", wifi, buffer);
+            readme = $"""
+                DeviceHaven: {imageName}
+
+                1. Use a USB drive of 16 GB or more. Format it as FAT32 (everything on it is erased).
+                2. Copy everything in this ZIP onto the drive, keeping the folders.
+                3. Boot the PC from the USB drive (usually F12, F11, Esc or F8 at power-on) in UEFI mode.
+                4. Windows Setup asks which disk to install on. Everything after that happens by itself,
+                   then the PC enrols in DeviceHaven.
+
+                Build the image again in DeviceHaven for the newer installer that needs no Windows Setup screens.
+                The answer file on this drive contains the local admin password and an enrolment code: keep the drive safe.
+                """;
+        }
         using (var text = new MemoryStream(Encoding.UTF8.GetBytes(readme.Replace("\n", "\r\n", StringComparison.Ordinal)))) Copy(zip, "DeviceHaven-README.txt", text, buffer);
     }
 

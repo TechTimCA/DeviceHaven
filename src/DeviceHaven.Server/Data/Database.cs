@@ -518,6 +518,25 @@ public sealed class Database
             history.ExecuteNonQuery();
         }
 
+        // Version 0.13: image passwords beyond the admin's, what a build contains, and update packages for images.
+        AddColumnIfMissing(connection, "os_images", "secrets", "BLOB");
+        AddColumnIfMissing(connection, "os_images", "built_features", "INTEGER");
+        using (var updates = connection.CreateCommand())
+        {
+            updates.CommandText = """
+                CREATE TABLE IF NOT EXISTS imaging_updates (
+                    id         TEXT PRIMARY KEY,
+                    name       TEXT NOT NULL,
+                    file_name  TEXT NOT NULL,
+                    size       INTEGER NOT NULL,
+                    sha256     TEXT NOT NULL,
+                    added_at   TEXT NOT NULL,
+                    added_by   TEXT NOT NULL
+                );
+                """;
+            updates.ExecuteNonQuery();
+        }
+
         // Version 0.13: settings a PC found changed and put back.
         using (var drift = connection.CreateCommand())
         {

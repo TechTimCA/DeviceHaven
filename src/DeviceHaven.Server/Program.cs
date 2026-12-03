@@ -70,6 +70,7 @@ builder.Services.AddHostedService<BackupScheduler>();
 builder.Services.AddSingleton<Scheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Scheduler>());
 builder.Services.AddSingleton(new PackageFiles(Path.Combine(dataDirectory, "packages"), Math.Clamp(options.PackageMaxMB, 1, 8192) * 1024L * 1024L));
+builder.Services.AddSingleton(sp => new Uploads(Path.Combine(dataDirectory, "uploads"), sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton<ServerAddresses>();
 builder.Services.AddSingleton<AgentPackage>();
 builder.Services.AddSingleton<AgentUpdateRules>();

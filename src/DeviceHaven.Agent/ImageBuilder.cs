@@ -43,7 +43,8 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
         {
             CleanFolder(work);
             Directory.CreateDirectory(mount);
-            var need = payload.SourceSize * 3 + (10L << 30);
+            var need = payload.SourceSize * 3 + (10L << 30)
+                + (payload.Updates ?? []).Sum(u => u.SizeBytes * 3) + (payload.LatestUpdate is null ? 0 : 12L << 30);
             var free = new DriveInfo(Path.GetPathRoot(work)!).AvailableFreeSpace;
             if (free < need) throw new BuildException($"This PC needs {need >> 30} GB free on {Path.GetPathRoot(work)} to build the image, and has {free >> 30} GB.");
 
@@ -75,7 +76,10 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
                 return new CommandResult(command.Id, true, $"Looked inside the image: {inspection.Apps.Count} apps, {inspection.Features.Count} features", DateTimeOffset.UtcNow);
             }
 
-            // 3. Apps nobody asked for.
+            // 3. Windows updates: packages from the server's library, and the newest update straight from Microsoft.
+            var updatesAdded = await AddUpdatesAsync(work, mount, ct).ConfigureAwait(false);
+
+            // 3b. Apps nobody asked for.
             await ProgressAsync("Removing apps", 35, null, ct).ConfigureAwait(false);
             var wanted = payload.RemoveApps.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var removed = new List<string>();
@@ -170,7 +174,8 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
                 before += received.SizeBytes;
             }
             var size = new FileInfo(final).Length;
-            var message = $"Built {size / (1024.0 * 1024 * 1024):N1} GB image; removed {removed.Count} app(s), {payload.Registry.Count} setting(s), {payload.Drivers.Count} driver pack(s).";
+            var message = $"Built {size / (1024.0 * 1024 * 1024):N1} GB image; removed {removed.Count} app(s), {payload.Registry.Count} setting(s), {payload.Drivers.Count} driver pack(s)"
+                + (updatesAdded.Count > 0 ? $"; added {string.Join(", ", updatesAdded)}." : ".");
             await DoneAsync(new ImageBuildDone(true, message, sent, inspection.Apps.Count > 0 ? inspection : null), ct).ConfigureAwait(false);
             return new CommandResult(command.Id, true, message, DateTimeOffset.UtcNow);
         }
@@ -188,6 +193,104 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
             CleanFolder(work);
             store.Update(s => s.ImageBuilding = false);
         }
+    }
+
+    /// <summary>Adds the image's update packages, oldest KB first (a checkpoint update before the one that needs it). Returns what went in.</summary>
+    private async Task<IReadOnlyList<string>> AddUpdatesAsync(string work, string mount, CancellationToken ct)
+    {
+        if (_p.Updates is not { Count: > 0 } && _p.LatestUpdate is null) return [];
+        var folder = Path.Combine(work, "updates");
+        Directory.CreateDirectory(folder);
+        foreach (var u in _p.Updates ?? [])
+        {
+            await ProgressAsync($"Downloading update {u.Name}", 31, null, ct).ConfigureAwait(false);
+            var name = string.Concat(Path.GetFileName(u.FileName).Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+            await DownloadAsync($"api/agent/imaging/{_p.ImageId}/updates/{u.Id}", Path.Combine(folder, $"{u.Id.ToString("N")[..8]}-{name}"), u.SizeBytes, u.Sha256, ct).ConfigureAwait(false);
+        }
+        if (_p.LatestUpdate is { } latest)
+        {
+            await ProgressAsync($"Fetching {latest.Kb} from Microsoft", 31, null, ct).ConfigureAwait(false);
+            if (await FetchLatestAsync(latest, folder, ct).ConfigureAwait(false) is { } problem)
+                await ProgressAsync($"Fetching {latest.Kb} from Microsoft", 32, $"Built without the newest update: {problem}", ct).ConfigureAwait(false);
+        }
+
+        var added = new List<string>();
+        foreach (var package in UpdateCatalog.InstallOrder(Directory.GetFiles(folder)))
+        {
+            var shown = KbOf(package) ?? Path.GetFileName(package);
+            await ProgressAsync("Adding Windows updates", 33, $"Adding {shown} (this can take 20 minutes or more)", ct).ConfigureAwait(false);
+            try
+            {
+                await DismAsync(ct, $"/Image:{mount}", "/Add-Package", $"/PackagePath:{package}").ConfigureAwait(false);
+                if (!added.Contains(shown)) added.Add(shown);
+            }
+            catch (BuildException ex) when (ex.Message.Contains("-2146498530", StringComparison.Ordinal) || ex.Message.Contains("0x800f081e", StringComparison.OrdinalIgnoreCase))
+            {
+                await ProgressAsync("Adding Windows updates", 33, $"{shown} isn't needed by this edition; skipped.", ct).ConfigureAwait(false);
+            }
+        }
+        CleanFolder(folder);
+        if (added.Count > 0)
+        {
+            // Throw away the replaced files the update left behind, or the image grows by gigabytes.
+            await ProgressAsync("Tidying after updates", 34, null, ct).ConfigureAwait(false);
+            try { await DismAsync(ct, $"/Image:{mount}", "/Cleanup-Image", "/StartComponentCleanup", "/ResetBase").ConfigureAwait(false); }
+            catch (BuildException ex) { await ProgressAsync("Tidying after updates", 34, $"Skipped the tidy-up: {ex.Message}", ct).ConfigureAwait(false); }
+        }
+        return added;
+    }
+
+    private static string? KbOf(string file) =>
+        System.Text.RegularExpressions.Regex.Match(Path.GetFileName(file), @"kb\d{6,8}", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } m
+            ? m.Value.ToUpperInvariant() : null;
+
+    /// <summary>Downloads the update's files from Microsoft into the folder. Returns why it couldn't, or null.</summary>
+    private async Task<string?> FetchLatestAsync(ImageLatestUpdate latest, string folder, CancellationToken ct)
+    {
+        using var http = new HttpClient(new SocketsHttpHandler { AutomaticDecompression = System.Net.DecompressionMethods.All }) { Timeout = Timeout.InfiniteTimeSpan };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"DeviceHaven-Agent/{AgentInfo.Version}");
+        using (var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            lookup.CancelAfter(TimeSpan.FromMinutes(2));
+            UpdateCatalog.Found? found;
+            try
+            {
+                (found, var problem) = await UpdateCatalog.FindAsync(http, latest, lookup.Token).ConfigureAwait(false);
+                if (found is null) return problem;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return "Microsoft's Update Catalog didn't answer within 2 minutes.";
+            }
+            await ProgressAsync($"Fetching {latest.Kb} from Microsoft", 31, $"Found {found.Title}: {found.Files.Count} file(s)", ct).ConfigureAwait(false);
+            foreach (var url in found.Files)
+            {
+                var name = Path.GetFileName(url.AbsolutePath);
+                var target = Path.Combine(folder, name);
+                try
+                {
+                    using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+                    if (response.Content.Headers.ContentLength > 8L << 30) return $"{name} is bigger than expected.";
+                    await using (var body = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+                    await using (var file = File.Create(target))
+                        await body.CopyToAsync(file, 1 << 20, ct).ConfigureAwait(false);
+                    bool ok;
+                    await using (var check = File.OpenRead(target)) ok = UpdateCatalog.MatchesName(name, check);
+                    if (!ok)
+                    {
+                        File.Delete(target);
+                        return $"{name} didn't match its fingerprint, so it wasn't used.";
+                    }
+                }
+                catch (HttpRequestException ex)
+                {
+                    if (File.Exists(target)) File.Delete(target);
+                    return $"Couldn't download {name} ({ex.Message}).";
+                }
+            }
+        }
+        return null;
     }
 
     /// <summary>Returns the files to upload: boot.wim (bootable) and bcd.</summary>

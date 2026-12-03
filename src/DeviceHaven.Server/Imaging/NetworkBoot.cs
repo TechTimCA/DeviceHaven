@@ -51,6 +51,7 @@ public sealed class NetworkBoot(
         public string? ImageName { get; set; }
         public int DiskNumber { get; set; }
         public string? AnswerFile { get; set; }
+        public string? WifiProfile { get; set; }
         public string? Message { get; set; }
         public string? Step { get; set; }
         public int Percent { get; set; }
@@ -192,7 +193,7 @@ public sealed class NetworkBoot(
         if (s.Status != BootStatus.Approved || s.ImageId is not { } imageId || store.GetImage(imageId) is not { } image)
             return new BootPlan(s.Status, null, 0, 0, null, null, s.Message);
         var wim = image.Files.FirstOrDefault(f => f.Name == "install.wim");
-        return new BootPlan(s.Status, image.Name, s.DiskNumber, wim?.SizeBytes ?? 0, wim?.Sha256, s.AnswerFile, null);
+        return new BootPlan(s.Status, image.Name, s.DiskNumber, wim?.SizeBytes ?? 0, wim?.Sha256, s.AnswerFile, null, s.WifiProfile);
     }
 
     /// <summary>The approved image's file, for that PC only.</summary>
@@ -234,6 +235,7 @@ public sealed class NetworkBoot(
         s.ImageName = image.Name;
         s.DiskNumber = disk;
         s.AnswerFile = answer;
+        s.WifiProfile = Endpoints.ImagingEndpoints.WifiProfile(image, store, dp);
         s.Status = BootStatus.Approved;
         store.Audit(actor, "imaging.network_approved", $"{s.Hello.Model} {s.Hello.Serial} (code {s.Code})".Trim(), $"{image.Name} onto disk {disk}; {note}");
         return null;

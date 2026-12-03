@@ -10,7 +10,8 @@ using Microsoft.Extensions.Options;
 
 namespace DeviceHaven.Server.Endpoints;
 
-public sealed record ImageRequest(string? Name, Guid SourceId, int EditionIndex, ImageSettings? Settings, string? AdminPassword);
+public sealed record ImageRequest(string? Name, Guid SourceId, int EditionIndex, ImageSettings? Settings, string? AdminPassword,
+    string? WifiPassword = null);
 public sealed record ImageBuildRequest(Guid DeviceId, bool Inspect = false);
 
 /// <summary>Imaging: Windows ISOs, driver packs, images, builds on a PC, and USB media.</summary>
@@ -22,6 +23,8 @@ public static partial class ImagingEndpoints
     public const string BootRateLimit = "boot";
     private const string PasswordPurpose = "DeviceHaven.ImageAdminPassword";
     private const long MaxDriverBytes = 4L * 1024 * 1024 * 1024;
+    private const long MaxUpdateBytes = 6L * 1024 * 1024 * 1024;
+    private const string SecretsPurpose = "DeviceHaven.ImageSecrets";
 
     /// <summary>Windows time zone names offered for new PCs (the ones people in North America and Europe use most).</summary>
     public static readonly IReadOnlyList<string> TimeZones =
@@ -40,6 +43,11 @@ public static partial class ImagingEndpoints
         {
             sources = store.ListSources(),
             drivers = store.ListDriverPacks(),
+            updates = store.ListUpdatePackages(),
+            // The newest Windows update for each build your ISOs have, from Microsoft's monthly security data.
+            latestUpdates = store.ListSources().SelectMany(x => x.Editions).Select(e => e.Build).OfType<string>().Distinct()
+                .Select(b => (Build: b, Kb: int.TryParse(b.Split('.')[0], out var n) ? store.LatestWindowsUpdate(n) : null))
+                .Where(x => x.Kb is not null).ToDictionary(x => x.Build, x => x.Kb),
             images = store.ListImages(),
             tweaks = ImageCatalog.Tweaks,
             apps = ImageCatalog.Apps,
@@ -52,16 +60,24 @@ public static partial class ImagingEndpoints
         });
 
         // A Windows ISO: the body is the file.
-        admin.MapPost("/imaging/sources", async (HttpContext http, Store store, ImagingFiles files) =>
+        admin.MapPost("/imaging/sources", async (HttpContext http, Store store, ImagingFiles files, Uploads uploads) =>
         {
-            var fileName = Path.GetFileName(http.Request.Query["fileName"].ToString());
-            if (!fileName.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)) return AgentEndpoints.Error(400, "file_type", "Upload a Windows .iso file.");
-            if (http.Request.ContentLength is { } length && length + (1L << 30) > files.FreeBytes())
+            var (upload, uploadError) = UploadEndpoints.Named(http, uploads);
+            if (uploadError is not null) return uploadError;
+            var fileName = Path.GetFileName(upload?.FileName ?? http.Request.Query["fileName"].ToString());
+            if (!fileName.EndsWith(".iso", StringComparison.OrdinalIgnoreCase))
+            {
+                if (upload is not null) Uploads.Discard(upload);
+                return AgentEndpoints.Error(400, "file_type", "Upload a Windows .iso file.");
+            }
+            if (upload is null && http.Request.ContentLength is { } length && length + (1L << 30) > files.FreeBytes())
                 return AgentEndpoints.Error(507, "disk_full", "The server doesn't have enough free space for that ISO.");
             AllowBigBody(http, ImageRules.MaxSourceBytes);
             var id = Guid.NewGuid();
             var path = files.SourcePath(id);
-            var (sha, size, problem) = await ImagingFiles.ReceiveAsync(http.Request.Body, path, ImageRules.MaxSourceBytes, http.RequestAborted);
+            var (sha, size, problem) = upload is not null
+                ? ImagingFiles.Adopt(upload, path, ImageRules.MaxSourceBytes)
+                : await ImagingFiles.ReceiveAsync(http.Request.Body, path, ImageRules.MaxSourceBytes, http.RequestAborted);
             if (problem is not null) return AgentEndpoints.Error(400, "bad_file", problem);
 
             try
@@ -107,14 +123,22 @@ public static partial class ImagingEndpoints
         });
 
         // A driver pack: a ZIP of folders with .inf files (as PC makers publish them).
-        admin.MapPost("/imaging/drivers", async (HttpContext http, Store store, ImagingFiles files) =>
+        admin.MapPost("/imaging/drivers", async (HttpContext http, Store store, ImagingFiles files, Uploads uploads) =>
         {
-            var fileName = Path.GetFileName(http.Request.Query["fileName"].ToString());
-            if (!fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return AgentEndpoints.Error(400, "file_type", "Upload the drivers as a .zip of their folders.");
+            var (upload, uploadError) = UploadEndpoints.Named(http, uploads);
+            if (uploadError is not null) return uploadError;
+            var fileName = Path.GetFileName(upload?.FileName ?? http.Request.Query["fileName"].ToString());
+            if (!fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                if (upload is not null) Uploads.Discard(upload);
+                return AgentEndpoints.Error(400, "file_type", "Upload the drivers as a .zip of their folders.");
+            }
             AllowBigBody(http, MaxDriverBytes);
             var id = Guid.NewGuid();
             var path = files.DriverPath(id);
-            var (sha, size, problem) = await ImagingFiles.ReceiveAsync(http.Request.Body, path, MaxDriverBytes, http.RequestAborted);
+            var (sha, size, problem) = upload is not null
+                ? ImagingFiles.Adopt(upload, path, MaxDriverBytes)
+                : await ImagingFiles.ReceiveAsync(http.Request.Body, path, MaxDriverBytes, http.RequestAborted);
             if (problem is not null) return AgentEndpoints.Error(400, "bad_file", problem);
             try
             {
@@ -131,6 +155,43 @@ public static partial class ImagingEndpoints
             store.AddDriverPack(new DriverPack(id, name, fileName, size, sha!, DateTimeOffset.UtcNow, AdminEndpoints.Actor));
             store.Audit(AdminEndpoints.Actor, "imaging.drivers_added", name, $"{fileName}, SHA-256 {sha}");
             return Results.Ok(store.ListDriverPacks().First(d => d.Id == id));
+        });
+
+        // A Windows update package (.msu or .cab, from Microsoft's Update Catalog) to add to images.
+        admin.MapPost("/imaging/updates", async (HttpContext http, Store store, ImagingFiles files, Uploads uploads) =>
+        {
+            var (upload, uploadError) = UploadEndpoints.Named(http, uploads);
+            if (uploadError is not null) return uploadError;
+            var fileName = Path.GetFileName(upload?.FileName ?? http.Request.Query["fileName"].ToString());
+            if (!fileName.EndsWith(".msu", StringComparison.OrdinalIgnoreCase) && !fileName.EndsWith(".cab", StringComparison.OrdinalIgnoreCase))
+            {
+                if (upload is not null) Uploads.Discard(upload);
+                return AgentEndpoints.Error(400, "file_type", "Upload a Windows update: an .msu or .cab file from the Microsoft Update Catalog.");
+            }
+            AllowBigBody(http, MaxUpdateBytes);
+            var id = Guid.NewGuid();
+            var path = files.UpdatePath(id, fileName);
+            var (sha, size, problem) = upload is not null
+                ? ImagingFiles.Adopt(upload, path, MaxUpdateBytes)
+                : await ImagingFiles.ReceiveAsync(http.Request.Body, path, MaxUpdateBytes, http.RequestAborted);
+            if (problem is not null) return AgentEndpoints.Error(400, "bad_file", problem);
+            // Microsoft's names carry the KB number: windows11.0-kb5048667-x64_….msu
+            var kb = Regex.Match(fileName, @"kb\d{6,8}", RegexOptions.IgnoreCase).Value.ToUpperInvariant();
+            var name = Clip(http.Request.Query["name"].ToString().Trim(), 100) is { Length: > 0 } n ? n : kb.Length > 0 ? kb : Path.GetFileNameWithoutExtension(fileName);
+            store.AddUpdatePackage(new UpdatePackage(id, name, fileName, size, sha!, DateTimeOffset.UtcNow, AdminEndpoints.Actor));
+            store.Audit(AdminEndpoints.Actor, "imaging.update_added", name, $"{fileName}, SHA-256 {sha}");
+            return Results.Ok(store.ListUpdatePackages().First(u => u.Id == id));
+        });
+
+        admin.MapDelete("/imaging/updates/{id:guid}", (Guid id, Store store, ImagingFiles files) =>
+        {
+            if (store.ListUpdatePackages().FirstOrDefault(u => u.Id == id) is not { } update) return Results.NotFound();
+            if (store.ListImages().Where(i => i.Settings.UpdateIds?.Contains(id) == true).Select(i => i.Name).ToList() is { Count: > 0 } users)
+                return AgentEndpoints.Error(409, "in_use", $"Images still use it: {string.Join(", ", users)}.");
+            store.DeleteUpdatePackage(id);
+            ImagingFiles.Delete(files.UpdatePath(id, update.FileName));
+            store.Audit(AdminEndpoints.Actor, "imaging.update_deleted", update.Name);
+            return Results.NoContent();
         });
 
         admin.MapDelete("/imaging/drivers/{id:guid}", (Guid id, Store store, ImagingFiles files) =>
@@ -177,6 +238,12 @@ public static partial class ImagingEndpoints
                 return AgentEndpoints.Error(507, "disk_full", "The server needs more free space to receive the built image.");
 
             var drivers = store.ListDriverPacks().Where(d => image.Settings.DriverIds.Contains(d.Id)).Select(d => new ImageDriver(d.Id, d.Name, d.Sha256, d.SizeBytes)).ToList();
+            var wantedUpdates = image.Settings.UpdateIds ?? [];
+            var updates = store.ListUpdatePackages().Where(u => wantedUpdates.Contains(u.Id))
+                .Select(u => new ImageUpdate(u.Id, u.Name, u.FileName, u.Sha256, u.SizeBytes)).ToList();
+            var edition = source.Editions.FirstOrDefault(e => e.Index == image.EditionIndex);
+            var latest = !request.Inspect && image.Settings.LatestUpdate && int.TryParse(edition?.Build?.Split('.')[0], out var buildNumber)
+                && store.LatestWindowsUpdate(buildNumber) is { } kb ? new ImageLatestUpdate(kb, buildNumber, edition!.Arch ?? "x64") : null;
             var registry = ImageCatalog.ValuesFor(image.Settings.Tweaks).Concat(image.Settings.CustomRegistry).ToList();
             var commandId = Guid.NewGuid();
             files.ClearIncoming(id);
@@ -189,7 +256,8 @@ public static partial class ImagingEndpoints
                 Boot: !request.Inspect && source.Boot is { } b && helper.Current is { } h
                     ? new ImageBootPayload(b.BootWimSha256, b.BootWimSize, b.BootIndex, b.BcdSha256, b.BcdSize, h.Sha256, h.Size,
                         JsonSerializer.Serialize(new BootConfig(addresses.ForAgents(), certs.Fingerprint), ProtocolJson.Default.BootConfig))
-                    : null);
+                    : null,
+                Updates: request.Inspect ? null : updates, LatestUpdate: latest);
             store.CreateCommandWithId(commandId, builder.Id, CommandKinds.BuildImage, JsonSerializer.Serialize(payload, ProtocolJson.Default.ImageBuildPayload), AdminEndpoints.Actor);
             store.Audit(AdminEndpoints.Actor, request.Inspect ? "imaging.inspect_sent" : "imaging.build_sent", image.Name, $"on {builder.Hostname}");
             return Results.Ok(store.GetImage(id));
@@ -202,15 +270,19 @@ public static partial class ImagingEndpoints
             if (store.GetImage(id) is not { BuiltVersion: > 0 } image) return AgentEndpoints.Error(409, "not_built", "Build the image first.");
             if (store.GetSource(image.SourceId) is not { } source || !File.Exists(files.SourcePath(source.Id)))
                 return AgentEndpoints.Error(409, "no_source", "Its Windows ISO has been deleted.");
+            // Images built by this version start DeviceHaven's installer from the drive, which asks which disk at the PC.
+            // Older builds use Windows Setup, which now asks which disk too instead of erasing disk 0.
+            var installer = UsbMedia.HasInstaller(image);
             var (answer, codeNote) = AnswerFile(image, source, store, dp, certs, addresses);
-            store.Audit(AdminEndpoints.Actor, "imaging.usb_downloaded", image.Name, codeNote);
+            var wifi = WifiProfile(image, store, dp);
+            store.Audit(AdminEndpoints.Actor, "imaging.usb_downloaded", image.Name, $"{(installer ? "DeviceHaven installer" : "Windows Setup")}; {codeNote}");
             var safeName = Regex.Replace(image.Name, @"[^A-Za-z0-9._-]+", "-").Trim('-');
             return Results.Stream(async output =>
             {
                 // ZIP writing is synchronous: give it a buffered pipe to the response.
                 http.Features.Get<IHttpBodyControlFeature>()!.AllowSynchronousIO = true;
                 using var media = new WindowsMedia(files.SourcePath(source.Id));
-                UsbMedia.Write(output, media, files.BuiltDir(id), image.Files, answer, image.Name);
+                UsbMedia.Write(output, media, files.BuiltDir(id), image.Files, answer, image.Name, installer ? new UsbPlan(image.Name, answer, wifi) : null, wifi);
                 await output.FlushAsync();
             }, "application/zip", $"DeviceHaven-USB-{(safeName.Length > 0 ? safeName : "image")}.zip");
         });
@@ -220,7 +292,7 @@ public static partial class ImagingEndpoints
         {
             if (store.GetImage(id) is not { } image || store.GetSource(image.SourceId) is not { } source) return Results.NotFound();
             var edition = source.Editions.FirstOrDefault(e => e.Index == image.EditionIndex);
-            var xml = Unattend.Write(image.Settings.Setup, edition?.EditionId, edition?.Arch ?? "x64",
+            var xml = Unattend.Write(image.Settings.Setup with { EraseDisk = false }, edition?.EditionId, edition?.Arch ?? "x64",
                 image.HasAdminPassword ? "(password)" : null,
                 image.Settings.Setup.Enroll ? new EnrollInfo("https://(server)", "(fingerprint)", "(code made when you download the USB files)") : null);
             return Results.Text(xml, "application/xml");
@@ -282,9 +354,18 @@ public static partial class ImagingEndpoints
     }
 
     /// <summary>The answer file for USB media, with a fresh enrolment code that puts PCs in the image's group.</summary>
+    /// <summary>The Wi-Fi network new PCs join (a WLAN profile with its password), or null.</summary>
+    internal static string? WifiProfile(OsImage image, Store store, IDataProtectionProvider dp)
+    {
+        if (image.Settings.Setup is not { WifiSsid: { } ssid } setup) return null;
+        var secrets = ReadSecrets(store, dp, image.Id);
+        return DeployRules.WifiProfileXml(new WifiSetting(ssid, setup.WifiSecurity, secrets.WifiPassword, setup.WifiHidden));
+    }
+
     internal static (string Xml, string Note) AnswerFile(OsImage image, WindowsSource source, Store store, IDataProtectionProvider dp, CertificateProvider certs, ServerAddresses addresses)
     {
-        var setup = image.Settings.Setup;
+        // The disk is always chosen at the PC (or when approving a network install), never "disk 0" in advance.
+        var setup = image.Settings.Setup with { EraseDisk = false };
         var edition = source.Editions.FirstOrDefault(e => e.Index == image.EditionIndex);
         string? password = null;
         if (store.GetImagePassword(image.Id) is { } protectedPassword)
@@ -320,6 +401,16 @@ public static partial class ImagingEndpoints
         {
             return AgentEndpoints.Error(400, "password", "Give the local admin account a password.");
         }
+        // Passwords other than the admin's: a blank one keeps what's saved, unless the thing it belongs to was turned off.
+        var secrets = existing is null ? new ImageSecrets() : ReadSecrets(store, dp, existing.Id);
+        if (s.Setup.WifiSsid is null || s.Setup.WifiSecurity == "open" || s.Setup.WifiSsid != existing?.Settings.Setup.WifiSsid)
+            secrets = secrets with { WifiPassword = null };   // another network needs its own password
+        if (s.Setup.WifiSsid is not null && s.Setup.WifiSecurity != "open" && !string.IsNullOrEmpty(r.WifiPassword))
+            secrets = secrets with { WifiPassword = r.WifiPassword };
+        if (s.Setup.WifiSsid is not null && s.Setup.WifiSecurity != "open" && string.IsNullOrEmpty(secrets.WifiPassword))
+            return AgentEndpoints.Error(400, "wifi", "Give the Wi-Fi password.");
+        if (secrets.WifiPassword is { } wifiPassword && s.Setup.WifiSecurity != "open" && wifiPassword.Length is < 8 or > 63)
+            return AgentEndpoints.Error(400, "wifi", "A Wi-Fi password is 8 to 63 characters.");
         var imageId = id ?? Guid.NewGuid();
         store.SaveImage(imageId, id is null, name, source.Id, edition.Index, edition.Name, s with
         {
@@ -327,14 +418,34 @@ public static partial class ImagingEndpoints
             Tweaks = s.Tweaks.Distinct().ToList(),
             DisableFeatures = s.DisableFeatures.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
             DriverIds = s.DriverIds.Distinct().ToList(),
+            UpdateIds = s.UpdateIds?.Distinct().ToList(),
         }, password, AdminEndpoints.Actor);
+        store.SetImageSecrets(imageId, dp.CreateProtector(SecretsPurpose).Protect(
+            System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(secrets, ImagingJson.Default.ImageSecrets))));
         store.Audit(AdminEndpoints.Actor, id is null ? "imaging.image_created" : "imaging.image_updated", name,
             $"{edition.Name}; removes {s.RemoveApps.Count} app(s), {s.Tweaks.Count + s.CustomRegistry.Count} setting(s), {s.DriverIds.Count} driver pack(s){(password is null ? "" : "; admin password set")}");
         return Results.Ok(store.GetImage(imageId));
     }
 
+    internal static ImageSecrets ReadSecrets(Store store, IDataProtectionProvider dp, Guid imageId)
+    {
+        if (store.GetImageSecrets(imageId) is not { } sealedSecrets) return new ImageSecrets();
+        try
+        {
+            return JsonSerializer.Deserialize(dp.CreateProtector(SecretsPurpose).Unprotect(sealedSecrets), ImagingJson.Default.ImageSecrets) ?? new ImageSecrets();
+        }
+        catch (System.Security.Cryptography.CryptographicException) { return new ImageSecrets(); }
+    }
+
     private static string? CheckSettings(ImageSettings s, Store store)
     {
+        var updates = store.ListUpdatePackages().Select(u => u.Id).ToHashSet();
+        if ((s.UpdateIds ?? []).Any(u => !updates.Contains(u))) return "An update package has been deleted.";
+        if (s.Setup.WifiSsid is { } ssid)
+        {
+            if (ssid.Trim().Length is 0 or > 32 || ssid != ssid.Trim()) return "A Wi-Fi network name is 1 to 32 characters.";
+            if (s.Setup.WifiSecurity is not ("wpa2" or "wpa3" or "open")) return "Choose the Wi-Fi security: WPA2, WPA3 or open.";
+        }
         if (s.RemoveApps.Count > 200 || s.RemoveApps.Any(a => !AppName().IsMatch(a))) return "An app name isn't valid.";
         if (s.RemoveApps.FirstOrDefault(ImageRules.IsProtected) is { } kept) return $"{kept} can't be removed: Windows or DeviceHaven needs it.";
         var known = ImageCatalog.Tweaks.Select(t => t.Id).ToHashSet();
@@ -396,6 +507,12 @@ public static partial class ImagingEndpoints
         agent.MapGet("/imaging/{id:guid}/drivers/{driverId:guid}", (Guid id, Guid driverId, HttpContext http, Store store, ImagingFiles files) =>
             Builder(id, http, store) is { } image && image.Settings.DriverIds.Contains(driverId) && File.Exists(files.DriverPath(driverId))
                 ? Results.File(files.DriverPath(driverId), "application/zip", enableRangeProcessing: true)
+                : Results.NotFound());
+
+        agent.MapGet("/imaging/{id:guid}/updates/{updateId:guid}", (Guid id, Guid updateId, HttpContext http, Store store, ImagingFiles files) =>
+            Builder(id, http, store) is { } image && image.Settings.UpdateIds?.Contains(updateId) == true
+                && store.ListUpdatePackages().FirstOrDefault(u => u.Id == updateId) is { } update && File.Exists(files.UpdatePath(updateId, update.FileName))
+                ? Results.File(files.UpdatePath(updateId, update.FileName), "application/octet-stream", enableRangeProcessing: true)
                 : Results.NotFound());
 
         agent.MapGet("/imaging/{id:guid}/boot/{part}", (Guid id, string part, HttpContext http, Store store, ImagingFiles files, BootHelper helper) =>

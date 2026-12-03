@@ -8,6 +8,9 @@ public sealed record RegistryValue(string Hive, string Path, string Name, string
 
 public sealed record ImageDriver(Guid Id, string Name, string Sha256, long SizeBytes);
 
+/// <summary>A Windows update package (.msu or .cab) to add to the image.</summary>
+public sealed record ImageUpdate(Guid Id, string Name, string FileName, string Sha256, long SizeBytes);
+
 /// <summary>The agent installer to put inside the image, so new PCs enrol themselves.</summary>
 public sealed record ImageAgentMsi(string Version, string Sha256, long SizeBytes);
 
@@ -37,7 +40,12 @@ public sealed record ImageBuildPayload(
     IReadOnlyList<ImageDriver> Drivers,
     ImageAgentMsi? Agent,
     bool Split,
-    ImageBootPayload? Boot = null);
+    ImageBootPayload? Boot = null,
+    IReadOnlyList<ImageUpdate>? Updates = null,
+    ImageLatestUpdate? LatestUpdate = null);
+
+/// <summary>The newest Windows update for the image's build: the PC building the image fetches it from Microsoft's Update Catalog.</summary>
+public sealed record ImageLatestUpdate(string Kb, int Build, string Arch);
 
 public sealed record ImageProgress(string Step, int Percent, string? Log = null);
 

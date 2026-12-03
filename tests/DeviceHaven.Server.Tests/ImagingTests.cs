@@ -1,3 +1,5 @@
+using DeviceHaven.Server.Vulnerabilities;
+using Microsoft.Extensions.DependencyInjection;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
@@ -92,14 +94,18 @@ public sealed class ImagingTests : IDisposable
         return await r.Content.ReadFromJsonAsync<JsonElement>();
     }
 
-    private static object Settings(long groupId = 1, IReadOnlyList<string>? remove = null, string? computerName = null) => new
+    private static object Settings(long groupId = 1, IReadOnlyList<string>? remove = null, string? computerName = null,
+        string? wifiSsid = null, string wifiSecurity = "wpa2", IReadOnlyList<Guid>? updateIds = null, bool latestUpdate = false) => new
     {
         removeApps = remove ?? new[] { "Clipchamp.Clipchamp", "Microsoft.BingNews" },
         tweaks = new[] { "no-suggested-apps", "taskbar-left" },
         customRegistry = new[] { new { hive = "SOFTWARE", path = @"Mason\Lab", name = "Owner", type = "SZ", value = "Tim" } },
         disableFeatures = Array.Empty<string>(),
         driverIds = Array.Empty<Guid>(),
-        setup = new { eraseDisk = true, adminName = "Tim", computerName, timeZone = "Mountain Standard Time", locale = "en-US", enroll = true, groupId, enrollDays = 30 },
+        updateIds = updateIds ?? Array.Empty<Guid>(),
+        latestUpdate,
+        setup = new { eraseDisk = true, adminName = "Tim", computerName, timeZone = "Mountain Standard Time", locale = "en-US", enroll = true, groupId, enrollDays = 30,
+            wifiSsid, wifiSecurity, wifiHidden = false },
     };
 
     private sealed record Pc(Guid DeviceId, string Token);
@@ -293,6 +299,170 @@ public sealed class ImagingTests : IDisposable
         Assert.Contains("processorArchitecture=\"arm64\"", wipe, StringComparison.Ordinal);
         Assert.Contains("SERVERURL=\"https://a:8443 https://b:8444\"", wipe, StringComparison.Ordinal);
         XDocument.Parse(wipe);
+    }
+
+    [Fact]
+    public async Task Wifi_needs_its_password_kept_out_of_sight_and_a_new_network_needs_a_new_one()
+    {
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        object Image(string? ssid, string? password, string security = "wpa2") =>
+            new { name = "Laptops", sourceId, editionIndex = 2, settings = Settings(wifiSsid: ssid, wifiSecurity: security), adminPassword = "a long password", wifiPassword = password };
+
+        var none = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image("MasonLab", null));
+        Assert.Equal(HttpStatusCode.BadRequest, none.StatusCode);
+        Assert.Contains("Wi-Fi password", await none.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image("MasonLab", "short"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image(" MasonLab", "Wifi secret 1"))).StatusCode);
+
+        var created = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image("MasonLab", "Wifi secret 1"));
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.DoesNotContain("Wifi secret 1", await _admin.GetStringAsync("/api/admin/imaging"), StringComparison.Ordinal);
+
+        // Same network: an empty password keeps the saved one. Another network needs its own.
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/imaging/images/{id}", Image("MasonLab", null))).StatusCode);
+        var store = _factory.Services.GetRequiredService<Store>();
+        var image = store.GetImage(id)!;
+        var dp = _factory.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+        Assert.Contains("Wifi secret 1", Endpoints.ImagingEndpoints.WifiProfile(image, store, dp), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PutAsJsonAsync($"/api/admin/imaging/images/{id}", Image("Neighbours", null))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/imaging/images/{id}", Image("Cafe", null, "open"))).StatusCode);
+        var open = Endpoints.ImagingEndpoints.WifiProfile(store.GetImage(id)!, store, dp)!;
+        Assert.Contains("<name>Cafe</name>", open, StringComparison.Ordinal);
+        Assert.DoesNotContain("Wifi secret 1", open, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/imaging/images/{id}", Image(null, null))).StatusCode);
+        Assert.Null(Endpoints.ImagingEndpoints.WifiProfile(store.GetImage(id)!, store, dp));
+    }
+
+    [Fact]
+    public async Task A_new_build_makes_a_usb_drive_that_starts_the_devicehaven_installer()
+    {
+        var (imageId, _, bootWim, _) = await BuiltWithNetworkBootAsync();
+        var image = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging");
+        Assert.Equal(ImageFeatures.Current, image.GetProperty("images")[0].GetProperty("builtFeatures").GetInt32());
+        var sourceId = image.GetProperty("images")[0].GetProperty("sourceId").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/imaging/images/{imageId}",
+            new { name = "Network PCs", sourceId, editionIndex = 2, settings = Settings(wifiSsid: "MasonLab"), wifiPassword = "Wifi secret 1" })).StatusCode);
+
+        using var zip = new ZipArchive(new MemoryStream(await _admin.GetByteArrayAsync($"/api/admin/imaging/images/{imageId}/usb")));
+        var names = zip.Entries.Select(e => e.FullName).ToList();
+        Assert.DoesNotContain("autounattend.xml", names, StringComparer.OrdinalIgnoreCase);   // Windows Setup never runs, so it can't erase disk 0
+        Assert.Contains("efi/boot/bootx64.efi", names, StringComparer.OrdinalIgnoreCase);
+        Assert.Single(names, n => n.Equals("sources/boot.wim", StringComparison.OrdinalIgnoreCase));
+        using (var pe = new MemoryStream())
+        {
+            await zip.GetEntry("sources/boot.wim")!.Open().CopyToAsync(pe);
+            Assert.Equal(bootWim, pe.ToArray());                                 // the built Windows PE, with the installer in it
+        }
+        UsbPlan plan;
+        using (var json = zip.GetEntry("DeviceHaven/usb.json")!.Open()) plan = (await JsonSerializer.DeserializeAsync(json, ProtocolJson.Default.UsbPlan))!;
+        Assert.Equal("Network PCs", plan.ImageName);
+        Assert.Contains("ENROLLCODE=", plan.AnswerFile, StringComparison.Ordinal);
+        Assert.DoesNotContain("WillWipeDisk", plan.AnswerFile, StringComparison.Ordinal);
+        Assert.Contains("<name>MasonLab</name>", plan.WifiProfile, StringComparison.Ordinal);
+        Assert.Contains("Wifi secret 1", plan.WifiProfile, StringComparison.Ordinal);
+        Assert.Contains("DeviceHaven installer", await _admin.GetStringAsync("/api/admin/audit"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Older_builds_use_windows_setup_which_asks_for_the_disk_and_still_gets_the_wifi()
+    {
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        var imageId = (await (await _admin.PostAsJsonAsync("/api/admin/imaging/images",
+            new { name = "Old", sourceId, editionIndex = 2, settings = Settings(wifiSsid: "MasonLab"), adminPassword = "a long password", wifiPassword = "Wifi secret 1" }))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var pc = await EnrollAsync();
+        await _admin.PostAsJsonAsync($"/api/admin/imaging/images/{imageId}/build", new { deviceId = pc.DeviceId });
+        var (_, payload) = await TakeBuildAsync(pc);
+        var file = await (await _admin.SendAsync(AsBuilder(HttpMethod.Put, $"/api/agent/imaging/{imageId}/output/install.wim", pc, payload.Token,
+            new ByteArrayContent(RandomNumberGenerator.GetBytes(1000))))).Content.ReadFromJsonAsync(ProtocolJson.Default.ImageOutputFile);
+        await _admin.SendAsync(AsBuilder(HttpMethod.Post, $"/api/agent/imaging/{imageId}/done", pc, payload.Token,
+            JsonContent.Create(new ImageBuildDone(true, "Built", [file!]), ProtocolJson.Default.ImageBuildDone)));
+
+        using var zip = new ZipArchive(new MemoryStream(await _admin.GetByteArrayAsync($"/api/admin/imaging/images/{imageId}/usb")));
+        Assert.Null(zip.GetEntry("DeviceHaven/usb.json"));
+        string answer;
+        using (var reader = new StreamReader(zip.GetEntry("autounattend.xml")!.Open())) answer = await reader.ReadToEndAsync();
+        Assert.DoesNotContain("WillWipeDisk", answer, StringComparison.Ordinal);    // setup asks which disk
+        Assert.DoesNotContain("InstallTo", answer, StringComparison.Ordinal);
+        using var wifi = new StreamReader(zip.GetEntry("sources/$OEM$/$$/Setup/DeviceHaven/wifi.xml")!.Open());
+        Assert.Contains("<name>MasonLab</name>", await wifi.ReadToEndAsync(), StringComparison.Ordinal);
+        Assert.DoesNotContain("WillWipeDisk", await _admin.GetStringAsync($"/api/admin/imaging/images/{imageId}/autounattend.xml"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Update_files_go_into_the_build_and_the_newest_update_is_named_for_the_builder()
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, (await UploadAsync("/api/admin/imaging/updates?fileName=setup.exe", [1, 2, 3])).StatusCode);
+        var msu = RandomNumberGenerator.GetBytes(4000);
+        var uploaded = await UploadAsync("/api/admin/imaging/updates?fileName=windows11.0-kb5043080-x64_6a2f9e1c.msu", msu);
+        Assert.Equal(HttpStatusCode.OK, uploaded.StatusCode);
+        var update = await uploaded.Content.ReadFromJsonAsync<JsonElement>();
+        var updateId = update.GetProperty("id").GetGuid();
+        Assert.Equal("KB5043080", update.GetProperty("name").GetString());
+
+        // Microsoft's monthly security data says which update is newest for the ISO's build (28000).
+        var store = _factory.Services.GetRequiredService<Store>();
+        store.ReplaceWindowsFixes("2026-Nov", DateTimeOffset.UtcNow, [new CveRecord("CVE-2026-1", "x", 8, "High", false, null), new CveRecord("CVE-2026-2", "y", 8, "High", false, null)],
+            [new WindowsFix("CVE-2026-1", 28000, 1200, "KB5070001", "Windows 11"), new WindowsFix("CVE-2026-2", 28000, 1350, "KB5070002", "Windows 11")]);
+
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        var overview = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging");
+        Assert.Equal("KB5070002", overview.GetProperty("latestUpdates").GetProperty("28000.1").GetString());
+        var imageId = (await (await _admin.PostAsJsonAsync("/api/admin/imaging/images",
+            new { name = "Up to date", sourceId, editionIndex = 2, settings = Settings(updateIds: [updateId], latestUpdate: true), adminPassword = "a long password" }))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images",
+            new { name = "Gone", sourceId, editionIndex = 2, settings = Settings(updateIds: [Guid.NewGuid()]), adminPassword = "a long password" })).StatusCode);
+
+        var pc = await EnrollAsync();
+        await _admin.PostAsJsonAsync($"/api/admin/imaging/images/{imageId}/build", new { deviceId = pc.DeviceId });
+        var (_, payload) = await TakeBuildAsync(pc);
+        var sent = Assert.Single(payload.Updates!);
+        Assert.Equal((updateId, "windows11.0-kb5043080-x64_6a2f9e1c.msu"), (sent.Id, sent.FileName));
+        Assert.Equal(new ImageLatestUpdate("KB5070002", 28000, "x64"), payload.LatestUpdate);
+        var got = await (await _admin.SendAsync(AsBuilder(HttpMethod.Get, $"/api/agent/imaging/{imageId}/updates/{updateId}", pc, payload.Token))).Content.ReadAsByteArrayAsync();
+        Assert.Equal(msu, got);
+        Assert.Equal(HttpStatusCode.NotFound, (await _admin.SendAsync(AsBuilder(HttpMethod.Get, $"/api/agent/imaging/{imageId}/updates/{updateId}", pc, "wrong"))).StatusCode);
+
+        var inUse = await _admin.DeleteAsync($"/api/admin/imaging/updates/{updateId}");
+        Assert.Equal(HttpStatusCode.Conflict, inUse.StatusCode);
+        Assert.Contains("Up to date", await inUse.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_builder_picks_the_right_catalog_update_and_checks_its_files()
+    {
+        var wanted = new ImageLatestUpdate("KB5070002", 26100, "x64");
+        string[] titles =
+        [
+            "2026-11 Cumulative Update for Windows 11 Version 24H2 for arm64-based Systems (KB5070002)",
+            "2026-11 Cumulative Update for Microsoft server operating system version 24H2 for x64-based Systems (KB5070002)",
+            "2026-11 Dynamic Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5070002)",
+            "2026-11 Cumulative Update for Windows 11 Version 25H2 for x64-based Systems (KB5070002)",
+            "2026-11 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5070002)",
+        ];
+        Assert.Equal(titles[4], DeviceHaven.Agent.UpdateCatalog.Pick(titles, wanted));
+        Assert.Equal(titles[0], DeviceHaven.Agent.UpdateCatalog.Pick(titles, wanted with { Arch = "ARM64" }));
+        Assert.Null(DeviceHaven.Agent.UpdateCatalog.Pick(titles[1..3], wanted));
+
+        var dialog = """
+            downloadInformation[0].files[0].url = 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/a/public/windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu';
+            downloadInformation[0].files[1].url = 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/b/public/windows11.0-kb5070002-x64_0123456789abcdef0123456789abcdef01234567.msu';
+            downloadInformation[0].files[2].url = 'http://evil.example/kb1.msu';
+            downloadInformation[0].files[3].url = 'https://evil.example/windows11.0-kb5070002-x64.msu';
+            """;
+        var urls = DeviceHaven.Agent.UpdateCatalog.FileUrls(dialog);
+        Assert.Equal(2, urls.Count);
+        Assert.Equal(["a-kb5043080.msu", "b-kb5070002.msu"], DeviceHaven.Agent.UpdateCatalog.InstallOrder(["b-kb5070002.msu", "a-kb5043080.msu"]));
+
+        var content = "update"u8.ToArray();
+#pragma warning disable CA5350
+        var sha1 = Convert.ToHexStringLower(SHA1.HashData(content));
+#pragma warning restore CA5350
+        Assert.True(DeviceHaven.Agent.UpdateCatalog.MatchesName($"windows11.0-kb1-x64_{sha1}.msu", new MemoryStream(content)));
+        Assert.False(DeviceHaven.Agent.UpdateCatalog.MatchesName($"windows11.0-kb1-x64_{new string('0', 40)}.msu", new MemoryStream(content)));
+        Assert.True(DeviceHaven.Agent.UpdateCatalog.MatchesName("my-update.msu", new MemoryStream(content)));
     }
 
     [Fact]

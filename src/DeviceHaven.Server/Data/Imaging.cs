@@ -14,6 +14,12 @@ public sealed record WindowsSource(Guid Id, string Name, string FileName, long S
 /// <summary>The ISO's network boot pieces: Windows PE (boot.wim) and its UEFI boot configuration.</summary>
 public sealed record SourceBoot(long BootWimSize, string BootWimSha256, int BootIndex, long BcdSize, string BcdSha256);
 
+/// <summary>A Windows update package (.msu or .cab) to add to images.</summary>
+public sealed record UpdatePackage(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy);
+
+/// <summary>Passwords an image needs, kept encrypted apart from its settings.</summary>
+public sealed record ImageSecrets(string? WifiPassword = null);
+
 /// <summary>A ZIP of driver folders (.inf files) to add to images.</summary>
 public sealed record DriverPack(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy);
 
@@ -27,7 +33,10 @@ public sealed record ImageSetup(
     string? ProductKey = null,            // null: the edition's generic install key (activates from the PC's own licence)
     bool Enroll = true,
     long GroupId = 1,
-    int EnrollDays = 30);
+    int EnrollDays = 30,
+    string? WifiSsid = null,              // a Wi-Fi network new PCs join, so laptops with no cable can enrol
+    string WifiSecurity = "wpa2",
+    bool WifiHidden = false);
 
 /// <summary>Everything that goes into an image.</summary>
 public sealed record ImageSettings(
@@ -36,7 +45,9 @@ public sealed record ImageSettings(
     IReadOnlyList<RegistryValue> CustomRegistry,
     IReadOnlyList<string> DisableFeatures,
     IReadOnlyList<Guid> DriverIds,
-    ImageSetup Setup)
+    ImageSetup Setup,
+    IReadOnlyList<Guid>? UpdateIds = null,
+    bool LatestUpdate = false)
 {
     public static ImageSettings Default => new(
         ImageCatalog.Apps.Where(a => a.SuggestRemoving).Select(a => a.Name).ToList(),
@@ -64,7 +75,16 @@ public sealed record OsImage(
     bool SettingsChangedSinceBuild,
     DateTimeOffset CreatedAt,
     string CreatedBy,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    int BuiltFeatures = 0);
+
+/// <summary>What builds of this server's version put into an image, so older builds can be told apart.</summary>
+public static class ImageFeatures
+{
+    /// <summary>The USB drive starts DeviceHaven's installer (disk chosen at the PC) instead of Windows Setup.</summary>
+    public const int UsbInstaller = 1;
+    public const int Current = UsbInstaller;
+}
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(ImageSettings))]
@@ -72,6 +92,7 @@ public sealed record OsImage(
 [JsonSerializable(typeof(List<WindowsEdition>))]
 [JsonSerializable(typeof(List<ImageOutputFile>))]
 [JsonSerializable(typeof(ImageInspection))]
+[JsonSerializable(typeof(ImageSecrets))]
 internal sealed partial class ImagingJson : JsonSerializerContext;
 
 public sealed partial class Store
@@ -130,7 +151,7 @@ public sealed partial class Store
 
     private const string ImageColumns = """
         id, name, source_id, edition_index, edition_name, settings, admin_password IS NOT NULL, status, step, percent, message, builder_id,
-        built_version, built_at, files, inspection, settings_hash, built_settings_hash, created_at, created_by, updated_at
+        built_version, built_at, files, inspection, settings_hash, built_settings_hash, created_at, created_by, updated_at, built_features
         """;
 
     public IReadOnlyList<OsImage> ListImages()
@@ -149,7 +170,7 @@ public sealed partial class Store
                 r.IsDBNull(14) ? [] : JsonSerializer.Deserialize(r.GetString(14), ImagingJson.Default.ListImageOutputFile)!,
                 r.IsDBNull(15) ? null : JsonSerializer.Deserialize(r.GetString(15), ImagingJson.Default.ImageInspection),
                 r.GetInt32(12) > 0 && (r.IsDBNull(17) || r.GetString(16) != r.GetString(17)),
-                ParseDate(r, 18)!.Value, r.GetString(19), ParseDate(r, 20)!.Value));
+                ParseDate(r, 18)!.Value, r.GetString(19), ParseDate(r, 20)!.Value, r.IsDBNull(21) ? 0 : r.GetInt32(21)));
         }
         return list;
     }
@@ -173,6 +194,49 @@ public sealed partial class Store
               """,
             ("$id", id.ToString()), ("$name", Clip(name, 100)), ("$source", sourceId.ToString()), ("$index", editionIndex), ("$edition", Clip(editionName, 200)),
             ("$settings", json), ("$hash", hash), ("$pw", (object?)protectedPassword ?? DBNull.Value), ("$now", Now), ("$by", Clip(actor, 128)));
+    }
+
+    public byte[]? GetImageSecrets(Guid id)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT secrets FROM os_images WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id.ToString());
+        return cmd.ExecuteScalar() as byte[];
+    }
+
+    public void SetImageSecrets(Guid id, byte[]? protectedSecrets) =>
+        Execute("UPDATE os_images SET secrets = $s WHERE id = $id", ("$id", id.ToString()), ("$s", (object?)protectedSecrets ?? DBNull.Value));
+
+    // ---------- Update packages ----------
+
+    public void AddUpdatePackage(UpdatePackage u) => Execute("""
+        INSERT INTO imaging_updates (id, name, file_name, size, sha256, added_at, added_by) VALUES ($id, $n, $f, $s, $h, $at, $by)
+        """, ("$id", u.Id.ToString()), ("$n", Clip(u.Name, 100)), ("$f", Clip(u.FileName, 200)), ("$s", u.SizeBytes), ("$h", u.Sha256),
+        ("$at", u.AddedAt.ToString("O", CultureInfo.InvariantCulture)), ("$by", Clip(u.AddedBy, 128)));
+
+    public IReadOnlyList<UpdatePackage> ListUpdatePackages()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id, name, file_name, size, sha256, added_at, added_by FROM imaging_updates ORDER BY added_at DESC";
+        using var r = cmd.ExecuteReader();
+        var list = new List<UpdatePackage>();
+        while (r.Read())
+            list.Add(new UpdatePackage(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4), ParseDate(r, 5)!.Value, r.GetString(6)));
+        return list;
+    }
+
+    public bool DeleteUpdatePackage(Guid id) => Execute("DELETE FROM imaging_updates WHERE id = $id", ("$id", id.ToString())) == 1;
+
+    /// <summary>The newest Windows update Microsoft has published for a build (from the vulnerability feed), if known.</summary>
+    public string? LatestWindowsUpdate(int build)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT kb FROM vuln_windows WHERE build = $b AND kb IS NOT NULL AND kb <> '' ORDER BY fixed_revision DESC LIMIT 1";
+        cmd.Parameters.AddWithValue("$b", build);
+        return cmd.ExecuteScalar() is string kb ? (kb.StartsWith("KB", StringComparison.OrdinalIgnoreCase) ? kb.ToUpperInvariant() : "KB" + kb) : null;
     }
 
     public byte[]? GetImagePassword(Guid id)
@@ -248,11 +312,12 @@ public sealed partial class Store
         }
         Execute("""
             UPDATE os_images SET status = 'ready', step = NULL, percent = 100, message = $m, built_version = built_version + 1, built_at = $now,
-                files = $f, built_settings_hash = settings_hash, token_hash = NULL, updated_at = $now
+                files = $f, built_settings_hash = settings_hash, token_hash = NULL, updated_at = $now, built_features = $features
                 , inspection = COALESCE($i, inspection)
             WHERE id = $id
             """, ("$id", id.ToString()), ("$m", Clip(message, 2000)),
             ("$f", JsonSerializer.Serialize((files ?? []).ToList(), ImagingJson.Default.ListImageOutputFile)),
-            ("$i", inspection is null ? DBNull.Value : JsonSerializer.Serialize(inspection, ImagingJson.Default.ImageInspection)), ("$now", Now));
+            ("$i", inspection is null ? DBNull.Value : JsonSerializer.Serialize(inspection, ImagingJson.Default.ImageInspection)), ("$now", Now),
+            ("$features", ImageFeatures.Current));
     }
 }

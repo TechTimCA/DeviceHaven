@@ -1967,6 +1967,15 @@
         await api(`imaging/drivers/${d.id}`, { method: 'DELETE' });
         loadImaging();
       } }], `Actions for ${d.name}`) : null))));
+    $('update-packs').replaceChildren(...imaging.updates.map((u) => el('tr', {},
+      el('td', { class: 'name', title: `SHA-256 ${u.sha256}` }, u.name, el('div', { class: 'muted small' }, u.fileName)),
+      el('td', {}, bytes(u.sizeBytes)),
+      el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: 'Delete update', icon: 'trash-2', danger: true, onclick: async () => {
+        if (!await ask(`Delete ${u.name}?`, 'Images already built keep it.', { ok: 'Delete', danger: true })) return;
+        await api(`imaging/updates/${u.id}`, { method: 'DELETE' });
+        loadImaging();
+      } }], `Actions for ${u.name}`) : null))));
+    $('no-update-packs').hidden = imaging.updates.length > 0;
 
     const builders = imaging.builders.filter((b) => b.scriptsAllowed !== false);
     const pickBuilder = (anchor, i, inspect) => {
@@ -1982,7 +1991,8 @@
       return clickableRow(el('tr', {},
         el('td', { class: 'name' }, i.name),
         el('td', {}, i.editionName, el('span', { class: 'sub-line' }, source?.name ?? 'ISO deleted')),
-        el('td', {}, imageStatus(i)),
+        el('td', {}, imageStatus(i), i.builtVersion && !i.builtFeatures && !busy
+          ? el('span', { class: 'sub-line', title: 'Its USB drive uses Windows Setup, which asks which disk. Building again gives the DeviceHaven installer, which needs no setup screens.' }, 'Build again for the newer USB installer') : null),
         el('td', {}, i.builtAt ? ago(i.builtAt) : '–', i.builtAt ? el('span', { class: 'sub-line' }, gb(i.files.filter((f) => f.name === 'install.wim').reduce((a, f) => a + f.sizeBytes, 0))) : null),
         el('td', { class: 'actions-cell' }, build,
           i.builtVersion ? el('a', { class: 'btn small', href: `/api/admin/imaging/images/${i.id}/usb`, title: 'A ZIP of the files to copy onto a FAT32 USB drive' }, icon('download'), 'USB files') : null,
@@ -2091,6 +2101,8 @@
   $('drv-upload').addEventListener('click', () => imagingUpload('drv-file', 'drv-progress', 'imaging/drivers', 'driver ZIP'));
   $('iso-open').addEventListener('click', () => openDrawer($('iso-form'), 'Upload a Windows ISO'));
   $('drv-open').addEventListener('click', () => openDrawer($('drv-form'), 'Upload a driver pack'));
+  $('upd-upload').addEventListener('click', () => imagingUpload('upd-file', 'upd-progress', 'imaging/updates', 'update file'));
+  $('upd-open').addEventListener('click', () => openDrawer($('upd-form'), 'Upload a Windows update'));
 
   // The image form
   function fillEditions(selected) {
@@ -2102,7 +2114,16 @@
       if (pro) $('if-edition').value = String(pro.index);
     }
   }
-  $('if-source').addEventListener('change', () => fillEditions());
+  $('if-source').addEventListener('change', () => { fillEditions(); showLatestKb(); });
+  $('if-edition').addEventListener('change', () => showLatestKb());
+
+  // The newest update Microsoft has published for the chosen edition's build, when the security data knows it.
+  function showLatestKb() {
+    const source = imaging.sources.find((s) => s.id === $('if-source').value);
+    const edition = source?.editions.find((e) => String(e.index) === $('if-edition').value);
+    const kb = edition?.build ? imaging.latestUpdates?.[edition.build] : null;
+    $('if-latest-kb').textContent = kb ? `(${kb} right now)` : '';
+  }
 
   // Ticked apps stay in the image; unticked ones are removed. (Images store the ones to remove.)
   function fillApps(removed, inspection) {
@@ -2139,8 +2160,9 @@
     const s = i?.settings ?? {
       removeApps: imaging.apps.filter((a) => a.suggestRemoving).map((a) => a.name),
       tweaks: ['no-suggested-apps', 'min-telemetry', 'no-ad-id', 'no-tailored', 'no-web-search', 'no-finish-setup', 'file-extensions'],
-      customRegistry: [], disableFeatures: [], driverIds: [],
-      setup: { eraseDisk: true, adminName: 'Admin', computerName: null, timeZone: 'Mountain Standard Time', locale: 'en-US', productKey: null, enroll: true, groupId: 1, enrollDays: 30 },
+      customRegistry: [], disableFeatures: [], driverIds: [], updateIds: [], latestUpdate: true,
+      setup: { adminName: 'Admin', computerName: null, timeZone: 'Mountain Standard Time', locale: 'en-US', productKey: null, enroll: true, groupId: 1, enrollDays: 30,
+        wifiSsid: null, wifiSecurity: 'wpa2', wifiHidden: false },
     };
     $('if-title').textContent = i ? `Edit "${i.name}"` : 'New image';
     $('if-name').value = i?.name ?? '';
@@ -2155,9 +2177,16 @@
       return el('label', {}, box, d.name);
     }));
     $('if-no-drivers').hidden = imaging.drivers.length > 0;
+    $('if-latest').checked = !!s.latestUpdate;
+    showLatestKb();
+    $('if-updates').replaceChildren(...imaging.updates.map((u) => {
+      const box = el('input', { type: 'checkbox', value: u.id });
+      box.checked = (s.updateIds ?? []).includes(u.id);
+      return el('label', { title: u.fileName }, box, u.name);
+    }));
+    $('if-no-updates').hidden = imaging.updates.length > 0;
     $('if-features').value = s.disableFeatures.join('\n');
     $('if-registry').value = s.customRegistry.map((v) => `${v.hive}\\${v.path} | ${v.name} | ${v.type} | ${v.value}`).join('\n');
-    $('if-erase').checked = s.setup.eraseDisk;
     $('if-admin').value = s.setup.adminName;
     $('if-password').value = '';
     $('if-password').placeholder = i?.hasAdminPassword ? 'Unchanged' : 'At least 8 characters';
@@ -2172,6 +2201,12 @@
     $('if-group').value = String(s.setup.groupId);
     $('if-days').value = s.setup.enrollDays;
     $('if-enroll-wrap').hidden = !s.setup.enroll;
+    $('if-wifi').checked = !!s.setup.wifiSsid;
+    $('if-ssid').value = s.setup.wifiSsid ?? '';
+    $('if-wifi-sec').value = s.setup.wifiSecurity ?? 'wpa2';
+    $('if-wifi-hidden').checked = !!s.setup.wifiHidden;
+    $('if-wifi-pass').value = '';
+    showWifi(!!(i && s.setup.wifiSsid && s.setup.wifiSecurity !== 'open'));
     $('if-delete').hidden = !i;
     $('if-preview').hidden = !i;
     if (i) $('if-preview').href = `/api/admin/imaging/images/${i.id}/autounattend.xml`;
@@ -2181,6 +2216,22 @@
   $('img-new').addEventListener('click', () => editImage(null));
   $('if-close').addEventListener('click', () => closeDrawer());
   $('if-enroll').addEventListener('change', () => { $('if-enroll-wrap').hidden = !$('if-enroll').checked; });
+
+  // A saved Wi-Fi password is never sent back: leaving the box empty keeps it.
+  function showWifi(hasSaved) {
+    const on = $('if-wifi').checked;
+    const open = $('if-wifi-sec').value === 'open';
+    $('if-wifi-wrap').hidden = !on;
+    $('if-ssid').required = on;
+    $('if-wifi-pass').disabled = open;
+    if (hasSaved !== undefined) $('if-wifi-pass').dataset.saved = hasSaved ? '1' : '';
+    const saved = $('if-wifi-pass').dataset.saved === '1';
+    $('if-wifi-pass').required = on && !open && !saved;
+    $('if-wifi-pass').minLength = open ? 0 : 8;
+    $('if-wifi-pass').placeholder = open ? 'Not needed' : saved ? 'Unchanged' : '8 to 63 characters';
+  }
+  $('if-wifi').addEventListener('change', () => showWifi());
+  $('if-wifi-sec').addEventListener('change', () => showWifi());
 
   function parseRegistry(text) {
     const out = [];
@@ -2202,14 +2253,16 @@
       sourceId: $('if-source').value,
       editionIndex: Number($('if-edition').value),
       adminPassword: $('if-password').value || null,
+      wifiPassword: $('if-wifi').checked && $('if-wifi-sec').value !== 'open' ? ($('if-wifi-pass').value || null) : null,
       settings: {
         removeApps: [...$('if-apps').querySelectorAll('input:not(:checked):not(:disabled)')].map((b) => b.value),
         tweaks: [...$('if-tweaks').querySelectorAll('input:checked')].map((b) => b.value),
         customRegistry,
         disableFeatures: $('if-features').value.split('\n').map((l) => l.trim()).filter(Boolean),
         driverIds: [...$('if-drivers').querySelectorAll('input:checked')].map((b) => b.value),
+        updateIds: [...$('if-updates').querySelectorAll('input:checked')].map((b) => b.value),
+        latestUpdate: $('if-latest').checked,
         setup: {
-          eraseDisk: $('if-erase').checked,
           adminName: $('if-admin').value.trim(),
           computerName: $('if-pcname').value.trim() || null,
           timeZone: $('if-tz').value,
@@ -2218,6 +2271,9 @@
           enroll: $('if-enroll').checked,
           groupId: Number($('if-group').value),
           enrollDays: Number($('if-days').value),
+          wifiSsid: $('if-wifi').checked ? $('if-ssid').value.trim() || null : null,
+          wifiSecurity: $('if-wifi-sec').value,
+          wifiHidden: $('if-wifi').checked && $('if-wifi-hidden').checked,
         },
       },
     };
@@ -3335,7 +3391,62 @@
   let openPackage = null;
 
   /** Uploads a file as the request body, reporting progress (fetch can't). */
-  function upload(path, file, onProgress) {
+  // Files over 16 MB go in pieces (see Uploads.cs on the server): proxies in front of the console limit one
+  // request's size (Cloudflare 100 MB), and a dropped connection only costs the piece in flight.
+  const pieceBytes = 16 * 1024 * 1024;
+  async function upload(path, file, onProgress) {
+    if (file.size <= pieceBytes) return uploadWhole(path, file, onProgress);
+    const started = await api('uploads', { method: 'POST', body: JSON.stringify({ fileName: file.name, size: file.size }) });
+    let offset = 0, failures = 0;
+    try {
+      while (offset < file.size) {
+        const piece = file.slice(offset, Math.min(file.size, offset + started.chunkBytes));
+        const r = await sendPiece(`uploads/${started.id}?offset=${offset}`, piece, (f) => onProgress((offset + f * piece.size) / file.size));
+        if (r.ok) { offset = r.status.received; failures = 0; continue; }
+        if (r.status) { offset = r.status.received; continue; }   // the server is somewhere else: carry on from there
+        if (r.fatal) throw new Error(r.message);
+        if (++failures > 8) throw new Error('The upload kept failing. Check the connection and try again.');
+        await new Promise((ok) => setTimeout(ok, Math.min(30000, 1000 * 2 ** failures)));
+        try { offset = (await fetch(`/api/admin/uploads/${started.id}`, { headers: { 'X-DeviceHaven': '1' } }).then((x) => x.json())).received; } catch { /* try again */ }
+      }
+    } catch (e) {
+      fetch(`/api/admin/uploads/${started.id}`, { method: 'DELETE', headers: { 'X-DeviceHaven': '1' } }).catch(() => {});
+      toast(e.message || 'The upload stopped.', 'error');
+      throw e;
+    }
+    onProgress(1);
+    const done = await fetch(`/api/admin/${path}${path.includes('?') ? '&' : '?'}upload=${started.id}`, { method: 'POST', headers: { 'X-DeviceHaven': '1' } });
+    const body = await done.json().catch(() => null);
+    if (done.ok) return body;
+    if (done.status === 401) startAuth();
+    const message = body?.message || `Upload failed (${done.status})`;
+    toast(message, 'error');
+    throw new Error(message);
+  }
+
+  /// One piece: ok, or the server's position (409), or a failure worth retrying, or one that isn't.
+  function sendPiece(path, blob, onProgress) {
+    return new Promise((resolve) => {
+      const x = new XMLHttpRequest();
+      x.open('PUT', `/api/admin/${path}`);
+      x.setRequestHeader('X-DeviceHaven', '1');
+      x.setRequestHeader('Content-Type', 'application/octet-stream');
+      x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+      x.onload = () => {
+        let body = null;
+        try { body = JSON.parse(x.responseText); } catch { /* not JSON */ }
+        if (x.status === 200) resolve({ ok: true, status: body });
+        else if (x.status === 409 && body) resolve({ ok: false, status: body });
+        else if (x.status === 401) { startAuth(); resolve({ fatal: true, message: 'Sign in again, then upload the file again.' }); }
+        else if (x.status === 400 || x.status === 404) resolve({ fatal: true, message: body?.message || `Upload failed (${x.status})` });
+        else resolve({ ok: false });
+      };
+      x.onerror = () => resolve({ ok: false });
+      x.send(blob);
+    });
+  }
+
+  function uploadWhole(path, file, onProgress) {
     return new Promise((resolve, reject) => {
       const x = new XMLHttpRequest();
       x.open('POST', `/api/admin/${path}`);

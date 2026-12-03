@@ -5,13 +5,29 @@ public sealed record BootConfig(IReadOnlyList<string> ServerUrls, string Fingerp
 
 public sealed record BootDisk(int Number, string? Name, long SizeBytes);
 
+/// <summary>
+/// On a DeviceHaven USB drive (DeviceHaven\usb.json): the installer on the drive installs this image
+/// itself, choosing the disk at the PC, instead of Windows Setup wiping disk 0.
+/// </summary>
+public sealed record UsbPlan(string ImageName, string AnswerFile, string? WifiProfile = null);
+
+public static class InstallFiles
+{
+    /// <summary>Where the image's Wi-Fi network waits for the agent, which adds it on first start.</summary>
+    public const string WifiProfile = @"Windows\Setup\DeviceHaven\wifi.xml";
+
+    /// <summary>Left by an install from a USB drive, so starting from the drive again asks before erasing.</summary>
+    public const string UsbMarker = @"Windows\Setup\DeviceHaven-installed.txt";
+}
+
 /// <summary>A PC that started from the network says hello: what it is, so you can recognise it in the console.</summary>
 public sealed record BootHello(string? Manufacturer, string? Model, string? Serial, IReadOnlyList<string> Macs, IReadOnlyList<BootDisk> Disks);
 
 public sealed record BootHelloResponse(Guid SessionId, string Code, string Token);
 
 /// <summary>What the PC should do: wait, stop, or install this image onto this disk.</summary>
-public sealed record BootPlan(string Status, string? ImageName, int DiskNumber, long WimSize, string? WimSha256, string? AnswerFile, string? Message);
+public sealed record BootPlan(string Status, string? ImageName, int DiskNumber, long WimSize, string? WimSha256, string? AnswerFile, string? Message,
+    string? WifiProfile = null);
 
 public sealed record BootProgress(string Step, int Percent, bool Failed = false);
 

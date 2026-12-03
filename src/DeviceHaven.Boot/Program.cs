@@ -11,8 +11,9 @@ using DeviceHaven.Shared;
 namespace DeviceHaven.Boot;
 
 /// <summary>
-/// Runs in Windows PE after a PC starts from the network. Nothing happens to the PC until
-/// someone approves its code in the DeviceHaven console and chooses an image.
+/// Runs in Windows PE. After a PC starts from the network, nothing happens to it until someone
+/// approves its code in the DeviceHaven console and chooses an image. Started from a DeviceHaven USB
+/// drive, it installs the image on the drive, choosing the disk at the PC (never the USB drive itself).
 /// </summary>
 internal static class Program
 {
@@ -39,6 +40,7 @@ internal static class Program
         // Started straight from Windows PE's registry, so start its networking here.
         try { await RunAsync("wpeinit.exe", []).ConfigureAwait(false); }
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception) { }
+        if (FindUsbPlan() is { } usb) return await InstallFromUsbAsync(usb.Plan, usb.Root).ConfigureAwait(false);
         var configPath = Path.Combine(AppContext.BaseDirectory, "boot.json");
         var config = System.Text.Json.JsonSerializer.Deserialize(File.ReadAllText(configPath), ProtocolJson.Default.BootConfig)
             ?? throw new InvalidDataException("boot.json is missing.");
@@ -83,6 +85,139 @@ internal static class Program
         Console.ForegroundColor = ConsoleColor.Red;
         Line($"Approved: installing {plan.ImageName}. Everything on disk {plan.DiskNumber} will be erased.");
         Console.ResetColor();
+        if (!await CountdownAsync().ConfigureAwait(false)) return 0;
+
+        await PartitionAsync(plan.DiskNumber).ConfigureAwait(false);
+
+        // 2. The image, checked against its fingerprint.
+        var wim = @"W:\DeviceHaven\install.wim";
+        Directory.CreateDirectory(Path.GetDirectoryName(wim)!);
+        await StepAsync("Downloading the image", 5).ConfigureAwait(false);
+        await DownloadAsync($"api/boot/{_session.SessionId}/image", wim, plan.WimSize).ConfigureAwait(false);
+        await StepAsync("Checking the download", 60).ConfigureAwait(false);
+        string hash;
+        await using (var s = File.OpenRead(wim)) hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(s).ConfigureAwait(false));
+        if (!string.Equals(hash, plan.WimSha256, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The image didn't match its fingerprint, so it wasn't used.");
+
+        await StepAsync("Installing Windows", 65).ConfigureAwait(false);
+        await RunAsync("dism.exe", ["/English", "/Apply-Image", $"/ImageFile:{wim}", "/Index:1", @"/ApplyDir:W:\"]).ConfigureAwait(false);
+        File.Delete(wim);
+        Directory.Delete(Path.GetDirectoryName(wim)!, recursive: true);
+        await FinishAsync(plan.AnswerFile, plan.WifiProfile, null).ConfigureAwait(false);
+        Line("Done. Restarting in 5 seconds…");
+        await Task.Delay(5000).ConfigureAwait(false);
+        Reboot();
+        return 0;
+    }
+
+    // ---------- Installing from a DeviceHaven USB drive ----------
+
+    private static (UsbPlan Plan, string Root)? FindUsbPlan()
+    {
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (!drive.IsReady) continue;
+                var file = Path.Combine(drive.RootDirectory.FullName, "DeviceHaven", "usb.json");
+                if (!File.Exists(file)) continue;
+                var plan = System.Text.Json.JsonSerializer.Deserialize(File.ReadAllText(file), ProtocolJson.Default.UsbPlan);
+                if (plan is not null) return (plan, drive.RootDirectory.FullName);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return null;
+    }
+
+    private static async Task<int> InstallFromUsbAsync(UsbPlan plan, string root)
+    {
+        Line($"Installing {plan.ImageName} from this USB drive.");
+        var hello = Describe();
+        Line($"This PC:  {hello.Manufacturer} {hello.Model}   serial {hello.Serial ?? "unknown"}");
+        // Internal disks only (Describe leaves out USB drives), and nothing too small to hold Windows.
+        var disks = hello.Disks.Where(d => d.SizeBytes is 0 or >= 20_000_000_000).ToList();
+        if (disks.Count == 0) throw new IOException("No internal disk was found to install Windows on.");
+        Line("");
+
+        BootDisk target;
+        if (disks.Count == 1)
+        {
+            target = disks[0];
+            var earlier = EarlierUsbInstall();
+            Console.ForegroundColor = ConsoleColor.Red;
+            Line($"Everything on disk {target.Number} ({DiskText(target)}) will be erased.");
+            Console.ResetColor();
+            if (earlier is not null)
+            {
+                // Probably the PC started from the drive again by itself: don't erase it a second time unasked.
+                Line($"This PC was already installed from a DeviceHaven USB drive ({earlier}).");
+                Line("Press Enter to install it again, or any other key to restart (take the USB drive out first).");
+                if (Console.ReadKey(true).Key != ConsoleKey.Enter) { Reboot(); return 0; }
+            }
+            else if (!await CountdownAsync().ConfigureAwait(false)) return 0;
+        }
+        else
+        {
+            Line("This PC has more than one disk. Which one should Windows go on? Everything on it will be erased.");
+            foreach (var d in disks) Line($"   {d.Number}   {DiskText(d)}");
+            while (true)
+            {
+                Console.Write("Type the disk number and press Enter (or just Enter to stop): ");
+                var answer = Console.ReadLine()?.Trim();
+                if (string.IsNullOrEmpty(answer)) { Line("Stopped. Nothing was changed."); Reboot(); return 0; }
+                if (int.TryParse(answer, out var n) && disks.FirstOrDefault(d => d.Number == n) is { } chosen)
+                {
+                    target = chosen;
+                    break;
+                }
+                Line("That isn't one of the disks above.");
+            }
+            Console.ForegroundColor = ConsoleColor.Red;
+            Line($"Erasing disk {target.Number} ({DiskText(target)}).");
+            Console.ResetColor();
+            if (!await CountdownAsync().ConfigureAwait(false)) return 0;
+        }
+        Line("");
+
+        await PartitionAsync(target.Number).ConfigureAwait(false);
+        await StepAsync("Installing Windows", 10).ConfigureAwait(false);
+        var sources = Path.Combine(root, "sources");
+        var split = Path.Combine(sources, "install.swm");
+        string[] apply = File.Exists(split)
+            ? ["/English", "/Apply-Image", $"/ImageFile:{split}", $"/SWMFile:{Path.Combine(sources, "install*.swm")}", "/Index:1", @"/ApplyDir:W:\"]
+            : ["/English", "/Apply-Image", $"/ImageFile:{Path.Combine(sources, "install.wim")}", "/Index:1", @"/ApplyDir:W:\"];
+        await RunAsync("dism.exe", apply).ConfigureAwait(false);
+        await FinishAsync(plan.AnswerFile, plan.WifiProfile, plan.ImageName).ConfigureAwait(false);
+        Console.ForegroundColor = ConsoleColor.Green;
+        Line("Done. Take out the USB drive now. Restarting in 20 seconds…");
+        Console.ResetColor();
+        await Task.Delay(20000).ConfigureAwait(false);
+        Reboot();
+        return 0;
+    }
+
+    private static string DiskText(BootDisk d) => $"{d.Name ?? "disk"}, {d.SizeBytes / 1_000_000_000:N0} GB";
+
+    /// <summary>When a fixed drive already holds a Windows this installer put there, what it says.</summary>
+    private static string? EarlierUsbInstall()
+    {
+        foreach (var drive in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed))
+        {
+            try
+            {
+                var marker = Path.Combine(drive.RootDirectory.FullName, InstallFiles.UsbMarker);
+                if (drive.IsReady && File.Exists(marker)) return File.ReadAllText(marker).Trim();
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return null;
+    }
+
+    /// <summary>15 seconds to change your mind. False if Esc was pressed (and the PC is restarting).</summary>
+    private static async Task<bool> CountdownAsync()
+    {
         for (var i = 15; i > 0; i--)
         {
             Console.Write($"\r   Starting in {i,2} seconds. Press Esc to stop.   ");
@@ -94,18 +229,24 @@ internal static class Program
                     Line("\nStopped. Nothing was changed. Press any key to restart.");
                     Console.ReadKey(true);
                     Reboot();
-                    return 0;
+                    return false;
                 }
                 await Task.Delay(100).ConfigureAwait(false);
             }
         }
         Line("");
+        return true;
+    }
 
-        // 1. Partition: EFI, MSR, Windows (the same layout Windows Setup makes).
+    // ---------- The install itself (network and USB) ----------
+
+    /// <summary>EFI, MSR, Windows: the same layout Windows Setup makes. Mounted at S: and W:.</summary>
+    private static async Task PartitionAsync(int disk)
+    {
         await StepAsync("Preparing the disk", 2).ConfigureAwait(false);
         var script = Path.Combine(Path.GetTempPath(), "dh-disk.txt");
         File.WriteAllText(script, $"""
-            select disk {plan.DiskNumber}
+            select disk {disk}
             clean
             convert gpt
             create partition efi size=300
@@ -118,34 +259,32 @@ internal static class Program
             exit
             """);
         await RunAsync("diskpart.exe", ["/s", script]).ConfigureAwait(false);
+    }
 
-        // 2. The image, checked against its fingerprint.
-        var wim = @"W:\DeviceHaven\install.wim";
-        Directory.CreateDirectory(Path.GetDirectoryName(wim)!);
-        await StepAsync("Downloading the image", 5).ConfigureAwait(false);
-        await DownloadAsync($"api/boot/{_session.SessionId}/image", wim, plan.WimSize).ConfigureAwait(false);
-        await StepAsync("Checking the download", 60).ConfigureAwait(false);
-        string hash;
-        await using (var s = File.OpenRead(wim)) hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(s).ConfigureAwait(false));
-        if (!string.Equals(hash, plan.WimSha256, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The image didn't match its fingerprint, so it wasn't used.");
-
-        // 3. Apply it, make the disk bootable, leave the answer file for Windows' first start.
-        await StepAsync("Installing Windows", 65).ConfigureAwait(false);
-        await RunAsync("dism.exe", ["/English", "/Apply-Image", $"/ImageFile:{wim}", "/Index:1", @"/ApplyDir:W:\"]).ConfigureAwait(false);
-        File.Delete(wim);
-        Directory.Delete(Path.GetDirectoryName(wim)!, recursive: true);
+    /// <summary>Makes the disk start Windows and leaves what its first start needs.</summary>
+    private static async Task FinishAsync(string? answerFile, string? wifiProfile, string? usbImageName)
+    {
         await StepAsync("Making the disk start Windows", 90).ConfigureAwait(false);
         await RunAsync("bcdboot.exe", [@"W:\Windows", "/s", "S:", "/f", "UEFI"]).ConfigureAwait(false);
-        if (plan.AnswerFile is { Length: > 0 } answer)
+        if (answerFile is { Length: > 0 })
         {
             Directory.CreateDirectory(@"W:\Windows\Panther");
-            await File.WriteAllTextAsync(@"W:\Windows\Panther\unattend.xml", answer, new UTF8Encoding(false)).ConfigureAwait(false);
+            await File.WriteAllTextAsync(@"W:\Windows\Panther\unattend.xml", answerFile, new UTF8Encoding(false)).ConfigureAwait(false);
+        }
+        if (wifiProfile is { Length: > 0 })
+        {
+            // The agent adds this Wi-Fi network on its first start (so a laptop with no cable can enrol), then deletes it.
+            var wifi = Path.Combine(@"W:\", InstallFiles.WifiProfile);
+            Directory.CreateDirectory(Path.GetDirectoryName(wifi)!);
+            await File.WriteAllTextAsync(wifi, wifiProfile, new UTF8Encoding(false)).ConfigureAwait(false);
+        }
+        if (usbImageName is not null)
+        {
+            var marker = Path.Combine(@"W:\", InstallFiles.UsbMarker);
+            Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+            await File.WriteAllTextAsync(marker, $"{usbImageName}, {DateTime.Now:yyyy-MM-dd HH:mm}").ConfigureAwait(false);
         }
         await StepAsync("Restarting into Windows", 100).ConfigureAwait(false);
-        Line("Done. Restarting in 5 seconds…");
-        await Task.Delay(5000).ConfigureAwait(false);
-        Reboot();
-        return 0;
     }
 
     // ---------- Talking to the server ----------

@@ -412,6 +412,7 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(BootHello))]
 [JsonSerializable(typeof(BootHelloResponse))]
 [JsonSerializable(typeof(BootPlan))]
+[JsonSerializable(typeof(UsbPlan))]
 [JsonSerializable(typeof(BootProgress))]
 [JsonSerializable(typeof(RemotePayload))]
 [JsonSerializable(typeof(ShellPayload))]
