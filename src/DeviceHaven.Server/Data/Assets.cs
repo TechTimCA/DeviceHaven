@@ -82,7 +82,7 @@ public sealed partial class Store
         using var r = cmd.ExecuteReader();
         var list = new List<DeviceAssetEntry>();
         while (r.Read()) list.Add(ReadAsset(r));
-        return list;
+        return list.Where(x => InScope(x.DeviceId)).ToList();
     }
 
     /// <summary>Saves a PC's details (already normalized). Saving nothing at all removes them.</summary>

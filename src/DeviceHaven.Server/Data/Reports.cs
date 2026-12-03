@@ -41,7 +41,7 @@ public sealed partial class Store
                 r.IsDBNull(4) ? null : JsonSerializer.Deserialize(r.GetString(4), ProtocolJson.Default.InventorySnapshot),
                 ParseDate(r, 5), r.GetInt64(6) != 0, r.IsDBNull(7) ? null : r.GetString(7)));
         }
-        return list;
+        return list.Where(x => InScope(x.Id)).ToList();
     }
 
     public Report? BuildReport(string name) => name switch

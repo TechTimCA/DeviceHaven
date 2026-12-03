@@ -159,7 +159,7 @@ public sealed partial class Store
             list.Add(new DeviceDefender(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), ParseDate(r, 3),
                 r.IsDBNull(4) ? null : JsonSerializer.Deserialize(r.GetString(4), ProtocolJson.Default.DefenderReport), ParseDate(r, 5)));
         }
-        return list;
+        return list.Where(x => InScope(x.Id)).ToList();
     }
 
     /// <summary>Problems from performance and Defender, for the alert check.</summary>

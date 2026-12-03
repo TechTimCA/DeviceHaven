@@ -391,6 +391,9 @@ public sealed class Database
         AddColumnIfMissing(connection, "devices", "defender_json", "TEXT");
         AddColumnIfMissing(connection, "devices", "defender_hash", "TEXT");
         AddColumnIfMissing(connection, "devices", "defender_at", "TEXT");
+        // Version 0.13: technicians limited to some groups, and accounts that sign in with Microsoft Entra ID.
+        AddColumnIfMissing(connection, "users", "scope", "TEXT");
+        AddColumnIfMissing(connection, "users", "entra_oid", "TEXT");
         using (var perf = connection.CreateCommand())
         {
             perf.CommandText = """
@@ -513,6 +516,26 @@ public sealed class Database
                 CREATE INDEX IF NOT EXISTS update_history_key ON update_history (kind, key, device_id, at);
                 """;
             history.ExecuteNonQuery();
+        }
+
+        // Version 0.13: risky actions waiting for a second admin.
+        using (var requests = connection.CreateCommand())
+        {
+            requests.CommandText = """
+                CREATE TABLE IF NOT EXISTS change_requests (
+                    id            INTEGER PRIMARY KEY,
+                    kind          TEXT NOT NULL,
+                    summary       TEXT NOT NULL,
+                    payload       TEXT NOT NULL,
+                    requested_by  TEXT NOT NULL,
+                    requested_at  TEXT NOT NULL,
+                    status        TEXT NOT NULL,
+                    decided_by    TEXT,
+                    decided_at    TEXT,
+                    note          TEXT
+                );
+                """;
+            requests.ExecuteNonQuery();
         }
 
         // Version 0.11: updates you've declined everywhere.

@@ -62,10 +62,22 @@ public static class LostEndpoints
             if (device.ScriptsAllowed == false)
                 return AgentEndpoints.Error(409, "scripts_off", "This PC was installed with remote scripts turned off, so it won't reset itself remotely.");
             if (device.WipeRequestedAt is not null) return AgentEndpoints.Error(409, "already", "A reset has already been sent to this PC.");
-            store.CreateCommand(id, CommandKinds.Wipe, null, AdminEndpoints.Actor!, expiresAt: store.Time.GetUtcNow() + Wait);
-            store.SetWipeRequested(id);
-            store.Audit(AdminEndpoints.Actor, "device.wipe_requested", device.Hostname, "reset to factory settings");
+            if (store.GetApprovalSettings().Wipe)
+            {
+                var pending = store.CreateChangeRequest(ChangeKinds.Wipe, $"Erase {device.Hostname} (reset to factory settings)",
+                    System.Text.Json.JsonSerializer.Serialize(new WipeChange(id, device.Hostname)), AdminEndpoints.Actor!);
+                return Results.Accepted(value: new { request = pending, message = "Sent for approval. Another admin has to approve before the PC is erased." });
+            }
+            Wipe(store, id, device.Hostname, AdminEndpoints.Actor!);
             return Results.NoContent();
         });
+    }
+
+    /// <summary>Sends the erase: right away, or once a second admin approved it.</summary>
+    internal static void Wipe(Store store, Guid id, string hostname, string actor)
+    {
+        store.CreateCommand(id, CommandKinds.Wipe, null, actor, expiresAt: store.Time.GetUtcNow() + Wait);
+        store.SetWipeRequested(id);
+        store.Audit(actor, "device.wipe_requested", hostname, "reset to factory settings");
     }
 }

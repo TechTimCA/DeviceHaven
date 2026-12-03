@@ -7,24 +7,39 @@ namespace DeviceHaven.Server.Security;
 
 public static class Roles
 {
+    /// <summary>Everything, on every PC.</summary>
     public const string Admin = "admin";
+
+    /// <summary>Works on PCs (remote, scripts, updates, installs) but can't change groups, configurations or settings.</summary>
+    public const string Technician = "technician";
+
+    /// <summary>Looks but doesn't change anything.</summary>
     public const string Viewer = "viewer";
-    public static bool IsValid(string? role) => role is Admin or Viewer;
+
+    public static bool IsValid(string? role) => role is Admin or Technician or Viewer;
 }
 
 /// <summary>Who is making a request: a signed-in person or an API key.</summary>
-public sealed record Principal(long? UserId, string Name, string Role, bool IsApiKey)
+public sealed record Principal(long? UserId, string Name, string Role, bool IsApiKey, IReadOnlyList<long>? Scope = null)
 {
+    /// <summary>A full admin: settings, groups, configurations, technicians, every PC.</summary>
     public bool IsAdmin => Role == Roles.Admin;
+
+    /// <summary>Can act on PCs: admins and technicians.</summary>
+    public bool CanAct => Role is Roles.Admin or Roles.Technician;
+
+    /// <summary>The groups this person is limited to, or null for every group. Admins are never limited.</summary>
+    public IReadOnlyList<long>? Groups => IsAdmin ? null : Scope;
 }
 
-public sealed record UserInfo(long Id, string Username, string Role, bool MfaEnrolled, DateTimeOffset CreatedAt, DateTimeOffset? LastLoginAt, bool Locked);
+public sealed record UserInfo(long Id, string Username, string Role, bool MfaEnrolled, DateTimeOffset CreatedAt, DateTimeOffset? LastLoginAt, bool Locked,
+    IReadOnlyList<long>? Scope = null, bool Microsoft = false);
 
 public sealed record ApiKeyInfo(long Id, string Name, string Role, DateTimeOffset CreatedAt, string CreatedBy, DateTimeOffset? LastUsedAt);
 
 public enum SessionStage { NeedsMfa = 1, NeedsMfaEnrollment = 2, Complete = 3 }
 
-public sealed record SessionInfo(long UserId, string Username, string Role, SessionStage Stage, bool MfaEnrolled);
+public sealed record SessionInfo(long UserId, string Username, string Role, SessionStage Stage, bool MfaEnrolled, IReadOnlyList<long>? Scope = null);
 
 /// <summary>
 /// Accounts, sign-in sessions and API keys. Passwords are PBKDF2 hashes,
@@ -82,11 +97,12 @@ public sealed class AuthService(Database db, TimeProvider time, IDataProtectionP
     {
         using var c = db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, username, role, totp_secret IS NOT NULL, created_at, last_login_at, locked_until FROM users ORDER BY username COLLATE NOCASE";
+        cmd.CommandText = "SELECT id, username, role, totp_secret IS NOT NULL, created_at, last_login_at, locked_until, scope, entra_oid IS NOT NULL FROM users ORDER BY username COLLATE NOCASE";
         using var r = cmd.ExecuteReader();
         var list = new List<UserInfo>();
         while (r.Read())
-            list.Add(new UserInfo(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetBoolean(3), Date(r, 4)!.Value, Date(r, 5), Date(r, 6) > Now));
+            list.Add(new UserInfo(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetBoolean(3), Date(r, 4)!.Value, Date(r, 5), Date(r, 6) > Now,
+                ReadScope(r, 7), r.GetBoolean(8)));
         return list;
     }
 
@@ -101,6 +117,18 @@ public sealed class AuthService(Database db, TimeProvider time, IDataProtectionP
     public bool DeleteUser(long id) => Exec("DELETE FROM users WHERE id = $id; DELETE FROM sessions WHERE user_id = $id", ("$id", id)) > 0;
 
     public bool SetRole(long id, string role) => Exec("UPDATE users SET role = $r WHERE id = $id", ("$id", id), ("$r", role)) > 0;
+
+    /// <summary>Limits someone to some groups (null: every group). Signs them out so the change takes effect at once.</summary>
+    public bool SetScope(long id, IReadOnlyList<long>? groups) =>
+        Exec("UPDATE users SET scope = $s WHERE id = $id; DELETE FROM sessions WHERE user_id = $id",
+            ("$id", id), ("$s", groups is null ? DBNull.Value : System.Text.Json.JsonSerializer.Serialize(groups))) > 0;
+
+    private static IReadOnlyList<long>? ReadScope(SqliteDataReader r, int i)
+    {
+        if (r.IsDBNull(i)) return null;
+        try { return System.Text.Json.JsonSerializer.Deserialize<List<long>>(r.GetString(i)); }
+        catch (System.Text.Json.JsonException) { return []; }   // unreadable: no groups, never every group
+    }
 
     /// <summary>Clears two-step sign-in so the person sets it up again at next sign-in, and signs them out.</summary>
     public bool ResetMfa(long id) =>
@@ -177,7 +205,7 @@ public sealed class AuthService(Database db, TimeProvider time, IDataProtectionP
         using var c = db.Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
-            SELECT s.user_id, u.username, u.role, s.stage, u.totp_secret IS NOT NULL, s.created_at, s.expires_at
+            SELECT s.user_id, u.username, u.role, s.stage, u.totp_secret IS NOT NULL, s.created_at, s.expires_at, u.scope
             FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $h
             """;
         cmd.Parameters.AddWithValue("$h", Secrets.Hash(token));
@@ -185,7 +213,7 @@ public sealed class AuthService(Database db, TimeProvider time, IDataProtectionP
         if (!r.Read()) return null;
         var created = Date(r, 5)!.Value;
         var expires = Date(r, 6)!.Value;
-        var info = new SessionInfo(r.GetInt64(0), r.GetString(1), r.GetString(2), (SessionStage)r.GetInt32(3), r.GetBoolean(4));
+        var info = new SessionInfo(r.GetInt64(0), r.GetString(1), r.GetString(2), (SessionStage)r.GetInt32(3), r.GetBoolean(4), ReadScope(r, 7));
         r.Close();
         if (expires <= Now || Now - created > SessionMax)
         {

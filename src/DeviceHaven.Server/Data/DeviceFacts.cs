@@ -98,7 +98,7 @@ public sealed partial class Store
         }
 
         var empty = new InventoryFacts(null, null, null, null, null, null, null, null, null, null, null, null, null, []);
-        return rows.Select(row =>
+        return rows.Where(row => InScope(row.Id)).Select(row =>
         {
             var f = row.Hash is not null && _factsCache.TryGetValue(row.Id, out var cached) ? cached.Facts : empty;
             var n = counts.GetValueOrDefault(row.Id);

@@ -73,6 +73,7 @@ public sealed partial class Store
 
     public Guid CreateCommand(Guid deviceId, string kind, string? payload, string createdBy, SqliteConnection? c = null, SqliteTransaction? tx = null, DateTimeOffset? expiresAt = null, Guid? id = null)
     {
+        if (!InScope(deviceId)) throw new UnauthorizedAccessException("That PC isn't in your groups.");
         if (!CommandKinds.All.Contains(kind)) throw new ArgumentException($"Unknown command kind {kind}", nameof(kind));
         var own = c is null;
         c ??= Db.Open();
@@ -402,7 +403,10 @@ public sealed partial class Store
             entry.Devices.Add(new UpdateGroupDevice(Guid.Parse(r.GetString(6)), r.GetString(7), r.IsDBNull(8) ? null : r.GetString(8),
                 r.IsDBNull(9) ? null : r.GetString(9), r.IsDBNull(10) ? null : r.GetString(10)));
         }
-        return order.Select(k => groups[k].Group).ToList();
+        return order.Select(k => groups[k].Group)
+            .Select(g => Scope is null ? g : g with { Devices = g.Devices.Where(d => InScope(d.Id)).ToList() })
+            .Where(g => g.Devices.Count > 0)
+            .ToList();
     }
 
     /// <summary>
@@ -438,6 +442,8 @@ public sealed partial class Store
 
     public int Approve(IReadOnlyList<ApprovalItem> items, string actor)
     {
+        // Limited to some groups: "every PC" means every PC in those groups.
+        if (Scope is { } scope) items = items.Select(i => i with { DeviceIds = (i.DeviceIds ?? scope.Devices.ToList()).Where(InScope).ToList() }).ToList();
         using var c = Db.Open();
         using var tx = c.BeginTransaction();
         var perDevice = new Dictionary<(Guid Device, string Kind), List<string>>();
@@ -459,6 +465,7 @@ public sealed partial class Store
             {
                 var device = Guid.Parse(r.GetString(0));
                 if (item.DeviceIds is { Count: > 0 } wanted && !wanted.Contains(device)) continue;
+                if (!InScope(device)) continue;
                 if (!perDevice.TryGetValue((device, item.Kind), out var keys)) perDevice[(device, item.Kind)] = keys = [];
                 keys.Add(item.Key);
             }

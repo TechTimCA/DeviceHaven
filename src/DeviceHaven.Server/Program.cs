@@ -81,6 +81,8 @@ builder.Services.AddHttpClient(DeviceHaven.Server.Vulnerabilities.VulnFeeds.Http
     c.DefaultRequestHeaders.UserAgent.ParseAdd("DeviceHaven/" + (typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "0"));
 });
 builder.Services.AddSingleton<DeviceHaven.Server.Vulnerabilities.VulnFeeds>();
+builder.Services.AddHttpClient(DeviceHaven.Server.Security.EntraSignIn.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddSingleton<DeviceHaven.Server.Security.EntraSignIn>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Vulnerabilities.VulnFeeds>());
 builder.Services.AddSingleton(sp => new CertificateProvider(
     dataDirectory, sp.GetRequiredService<IDataProtectionProvider>(), sp.GetRequiredService<ILogger<CertificateProvider>>()));

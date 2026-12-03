@@ -29,7 +29,10 @@ public static class ConfigurationEndpoints
         admin.MapGet("/configurations", (Store store) =>
         {
             var statuses = Statuses(store);
-            return store.ListConfigurations().Select(c =>
+            // Limited to some groups: only configurations that reach those groups or their PCs.
+            return store.ListConfigurations().Where(c => Store.Scope is null || c.Targets.Any(t => !t.Exclude
+                && (t.Kind == TargetKinds.Group ? long.TryParse(t.Id, out var g) && Store.GroupInScope(g) : Guid.TryParse(t.Id, out var d) && Store.InScope(d))))
+                .Select(c =>
             {
                 var mine = statuses.GetValueOrDefault(c.Id) ?? [];
                 return new
@@ -44,7 +47,7 @@ public static class ConfigurationEndpoints
                         Failed = mine.Count(s => s.Status is States.Failed or States.OldAgent),
                     },
                 };
-            });
+            }).ToList();   // inside the request, while its group limits apply
         });
 
         admin.MapGet("/configurations/{id:long}", (long id, Store store) =>

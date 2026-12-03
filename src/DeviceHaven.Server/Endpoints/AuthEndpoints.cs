@@ -8,7 +8,7 @@ public sealed record SetupRequest(string? Username, string? Password, string? Se
 public sealed record LoginRequest(string? Username, string? Password);
 public sealed record CodeRequest(string? Code);
 public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
-public sealed record AuthStatus(bool SetupRequired, bool SetupAllowedHere, string? Username, string? Role, string? Stage);
+public sealed record AuthStatus(bool SetupRequired, bool SetupAllowedHere, string? Username, string? Role, string? Stage, bool Microsoft = false);
 public sealed record MfaSetup(string Secret, string Uri, string QrPng);
 
 /// <summary>
@@ -38,13 +38,31 @@ public static class AuthEndpoints
             return await next(ctx);
         });
 
-        auth.MapGet("/status", (HttpContext http, AuthService users, SetupCode setupCode) =>
+        auth.MapGet("/status", (HttpContext http, AuthService users, SetupCode setupCode, EntraSignIn entra) =>
         {
             var session = users.GetSession(http.Request.Cookies[SessionCookie]);
             var setup = !users.AnyUsers();
             if (setup) setupCode.Get();   // make sure there's a code to read on the server
-            return new AuthStatus(setup, setup && IsLocal(http), session?.Username, session?.Role, session is null ? null : StageName(session.Stage));
+            return new AuthStatus(setup, setup && IsLocal(http), session?.Username, session?.Role, session is null ? null : StageName(session.Stage), !setup && entra.Ready);
         });
+
+        // Sign in with Microsoft Entra ID: off to Microsoft, then back here with a code.
+        auth.MapGet("/microsoft/start", (HttpContext http, EntraSignIn entra) =>
+            entra.Ready ? Results.Redirect(entra.Start(http)) : Results.Redirect("/?signin_error=" + Uri.EscapeDataString("Microsoft sign-in isn't turned on.")));
+
+        auth.MapGet("/microsoft/callback", async (string? code, string? state, string? error, HttpContext http, EntraSignIn entra, AuthService users, Store store) =>
+        {
+            var result = await entra.CompleteAsync(http, code, state, error, http.RequestAborted);
+            if (result.Error is not null || result.UserId is not { } id)
+            {
+                store.Audit("unknown", "signin.failed", null, $"Microsoft: {result.Error} ({Ip(http)})");
+                return Results.Redirect("/?signin_error=" + Uri.EscapeDataString(result.Error ?? "Sign-in failed."));
+            }
+            StartSession(http, users, id, SessionStage.Complete);
+            users.RecordLogin(id);
+            store.Audit(result.Username, "signin.ok", null, $"Microsoft Entra ID ({Ip(http)})");
+            return Results.Redirect("/");
+        }).RequireRateLimiting(LoginRateLimit);
 
         auth.MapPost("/setup", (SetupRequest request, HttpContext http, AuthService users, Store store, SetupCode setupCode) =>
         {
@@ -157,7 +175,7 @@ public static class AuthEndpoints
             return users.AuthenticateApiKey(header[7..].Trim());
 
         var session = users.GetSession(http.Request.Cookies[SessionCookie]);
-        return session is { Stage: SessionStage.Complete } ? new Principal(session.UserId, session.Username, session.Role, false) : null;
+        return session is { Stage: SessionStage.Complete } ? new Principal(session.UserId, session.Username, session.Role, false, session.Scope) : null;
     }
 
     private static void StartSession(HttpContext http, AuthService users, long userId, SessionStage stage)

@@ -29,10 +29,11 @@ public sealed record InternetAddressRequest(string? Url);
 public sealed record AgentUpdateModeRequest(string? Mode);
 public sealed record RemoteRequest(bool ViewOnly = false);
 
-public sealed record NewUserRequest(string? Username, string? Password, string? Role);
+public sealed record NewUserRequest(string? Username, string? Password, string? Role, IReadOnlyList<long>? Groups = null);
+public sealed record ScopeRequest(IReadOnlyList<long>? Groups);
 public sealed record RoleRequest(string? Role);
 public sealed record NewApiKeyRequest(string? Name, string? Role);
-public sealed record Me(string Name, string Role);
+public sealed record Me(string Name, string Role, IReadOnlyList<long>? Groups = null);
 public sealed record GroupRequest(string? Name, UpdatePolicy? Policy);
 public sealed record CertificateInspectRequest(string? Store, string? File);
 public sealed record DeviceGroupRequest(long GroupId);
@@ -70,21 +71,34 @@ public static class AdminEndpoints
             {
                 if (!principal.IsApiKey && !SameOrigin(http))
                     return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "origin", "Not allowed from another site.");
+                if (!principal.CanAct) return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "read_only", "Your account can view but not change anything.");
                 CurrentPrincipal.Value = principal;
+                if (principal.Groups is { } wsGroups)
+                {
+                    http.RequestServices.GetRequiredService<Store>().LimitTo(wsGroups);
+                    if (Access.DeviceInPath(http.Request.Path.Value) is { } wsDevice && !Store.InScope(wsDevice)) return Results.NotFound();
+                }
                 return await next(context);
             }
 
             var reading = HttpMethods.IsGet(http.Request.Method);
             if (!reading && !principal.IsApiKey && !http.Request.Headers.ContainsKey(AuthEndpoints.CsrfHeader))
                 return AgentEndpoints.Error(StatusCodes.Status400BadRequest, "csrf", "Missing request header.");
-            if (!reading && !principal.IsAdmin && !http.Request.Path.StartsWithSegments(ViewEndpoints.ViewsPath))
-                return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "read_only", "Your account can view but not change anything.");
+            if (Access.Problem(principal, http.Request.Method, http.Request.Path.Value ?? "") is { } denied) return denied;
 
             CurrentPrincipal.Value = principal;
+            if (principal.Groups is { } groups)
+            {
+                var store = http.RequestServices.GetRequiredService<Store>();
+                store.LimitTo(groups);
+                // Anything about one PC: only PCs in this person's groups (others look like they don't exist).
+                if (Access.DeviceInPath(http.Request.Path.Value) is { } deviceId && !Store.InScope(deviceId))
+                    return Results.NotFound();
+            }
             return await next(context);
         });
 
-        admin.MapGet("/me", () => new Me(CurrentPrincipal.Value!.Name, CurrentPrincipal.Value.Role));
+        admin.MapGet("/me", () => new Me(CurrentPrincipal.Value!.Name, CurrentPrincipal.Value.Role, CurrentPrincipal.Value.Groups));
 
         // ---------- People and API keys (admins only) ----------
 
@@ -95,25 +109,39 @@ public static class AdminEndpoints
         {
             if (RequireAdmin() is { } denied) return denied;
             var role = request.Role ?? Roles.Viewer;
-            if (!Roles.IsValid(role)) return AgentEndpoints.Error(400, "invalid_role", "Role must be admin or viewer.");
+            if (!Roles.IsValid(role)) return AgentEndpoints.Error(400, "invalid_role", "Role must be admin, technician or viewer.");
             if (AuthService.UsernameProblem(request.Username) is { } u) return AgentEndpoints.Error(400, "invalid_username", u);
             if (Passwords.Problem(request.Password, request.Username) is { } p) return AgentEndpoints.Error(400, "weak_password", p);
+            if (ScopeProblem(store, request.Groups) is { } scopeProblem) return AgentEndpoints.Error(400, "invalid_groups", scopeProblem);
             if (users.CreateUser(request.Username!, request.Password!, role) is not { } id)
                 return AgentEndpoints.Error(409, "exists", "That username is already taken.");
-            store.Audit(Actor, "user.created", request.Username!.Trim(), $"Role {role}");
+            if (request.Groups is not null && role != Roles.Admin) users.SetScope(id, request.Groups.Distinct().ToList());
+            store.Audit(Actor, "user.created", request.Username!.Trim(), $"Role {role}{(request.Groups is { } g && role != Roles.Admin ? $", groups {string.Join(", ", g)}" : "")}");
             return Results.Ok(new { id });
         });
 
         admin.MapPut("/users/{id:long}/role", (long id, RoleRequest request, AuthService users, Store store) =>
         {
             if (RequireAdmin() is { } denied) return denied;
-            if (!Roles.IsValid(request.Role)) return AgentEndpoints.Error(400, "invalid_role", "Role must be admin or viewer.");
+            if (!Roles.IsValid(request.Role)) return AgentEndpoints.Error(400, "invalid_role", "Role must be admin, technician or viewer.");
             var target = users.ListUsers().FirstOrDefault(x => x.Id == id);
             if (target is null) return Results.NotFound();
             if (target.Role == Roles.Admin && request.Role != Roles.Admin && users.CountAdmins() == 1)
                 return AgentEndpoints.Error(409, "last_admin", "There must always be at least one admin.");
             users.SetRole(id, request.Role!);
             store.Audit(Actor, "user.role_changed", target.Username, request.Role);
+            return Results.NoContent();
+        });
+
+        admin.MapPut("/users/{id:long}/scope", (long id, ScopeRequest request, AuthService users, Store store) =>
+        {
+            if (RequireAdmin() is { } denied) return denied;
+            var target = users.ListUsers().FirstOrDefault(x => x.Id == id);
+            if (target is null) return Results.NotFound();
+            if (ScopeProblem(store, request.Groups) is { } problem) return AgentEndpoints.Error(400, "invalid_groups", problem);
+            users.SetScope(id, request.Groups?.Distinct().ToList());
+            var names = store.ListGroups().Where(g => request.Groups?.Contains(g.Id) == true).Select(g => g.Name);
+            store.Audit(Actor, "user.scope_changed", target.Username, request.Groups is null ? "Every group" : string.Join(", ", names));
             return Results.NoContent();
         });
 
@@ -155,7 +183,7 @@ public static class AdminEndpoints
         {
             if (RequireAdmin() is { } denied) return denied;
             var role = request.Role ?? Roles.Viewer;
-            if (!Roles.IsValid(role)) return AgentEndpoints.Error(400, "invalid_role", "Role must be admin or viewer.");
+            if (!Roles.IsValid(role)) return AgentEndpoints.Error(400, "invalid_role", "Role must be admin, technician or viewer.");
             if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 64) return AgentEndpoints.Error(400, "invalid_name", "Give the key a name of up to 64 characters.");
             var (id, key) = users.CreateApiKey(request.Name, role, Actor);
             store.Audit(Actor, "api_key.created", request.Name.Trim(), $"Role {role}");
@@ -199,7 +227,7 @@ public static class AdminEndpoints
         admin.Map("/remote/{sessionId:guid}", async (Guid sessionId, HttpContext http, RemoteRelay relay) =>
         {
             if (!http.WebSockets.IsWebSocketRequest) return Results.BadRequest();
-            if (CurrentPrincipal.Value is not { Role: Roles.Admin } me) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (CurrentPrincipal.Value is not { CanAct: true } me) return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (relay.Find(sessionId) is not { } session || session.Admin != me.Name) return Results.NotFound();
             using var socket = await http.WebSockets.AcceptWebSocketAsync();
             await relay.RunViewerAsync(session, socket, http.RequestAborted);
@@ -285,7 +313,7 @@ public static class AdminEndpoints
 
         // One job with its full output: poll this after sending a tool or script.
         admin.MapGet("/commands/{id:guid}", (Guid id, Store store) =>
-            store.GetCommand(id) is { } command ? Results.Ok(command) : Results.NotFound());
+            store.GetCommand(id) is { } command && (command.DeviceId is not { } owner || Store.InScope(owner)) ? Results.Ok(command) : Results.NotFound());
 
         // ---------- App catalog ----------
 
@@ -428,6 +456,8 @@ public static class AdminEndpoints
         ConfigurationEndpoints.MapConfigurationAdmin(admin);
         ViewEndpoints.MapViewAdmin(admin);
         VulnerabilityEndpoints.MapVulnerabilityAdmin(admin);
+        RequestEndpoints.MapRequestAdmin(admin);
+        SignInEndpoints.MapSignInAdmin(admin);
         BackupEndpoints.MapBackupAdmin(admin);
         ImagingEndpoints.MapNetworkBootAdmin(admin);
 
@@ -503,10 +533,13 @@ public static class AdminEndpoints
             timeout = Math.Clamp(timeout <= 0 ? 300 : timeout, 10, 3600);
 
             var devices = Targets(store, request.DeviceIds);
-            var payload = System.Text.Json.JsonSerializer.Serialize(new ScriptPayload(Clip(name, 100)!, body, timeout), ProtocolJson.Default.ScriptPayload);
-            var jobs = devices.Select(d => new { deviceId = d, commandId = store.CreateCommand(d, CommandKinds.RunScript, payload, Actor!), blocked = store.ScriptsAllowed(d) == false }).ToList();
-            store.Audit(Actor, "script.run", $"{jobs.Count} PC(s)", $"{name} (sha256 {Store.ScriptHash(body)}, {body.Length} chars)");
-            return Results.Ok(new { jobs });
+            if (store.GetApprovalSettings().ScriptPcs is { } limit && devices.Count > limit)
+            {
+                var change = store.CreateChangeRequest(ChangeKinds.Script, $"Run {Clip(name, 100)} on {devices.Count} PCs",
+                    System.Text.Json.JsonSerializer.Serialize(new ScriptChange(Clip(name, 100)!, body, timeout, devices)), Actor!);
+                return Results.Accepted(value: new { request = change, message = $"Sent for approval: scripts on more than {limit} PCs need a second admin." });
+            }
+            return Results.Ok(new { jobs = RunScript(store, Clip(name, 100)!, body, timeout, devices, Actor!) });
         });
 
         // ---------- Remote tools (processes, services, event log) ----------
@@ -623,7 +656,8 @@ public static class AdminEndpoints
 
         // ---------- Groups and update policies ----------
 
-        admin.MapGet("/groups", (Store store) => store.ListGroups().Select(g => g with { Policy = Security.WifiSecrets.ForConsole(g.Policy) }));
+        admin.MapGet("/groups", (Store store) => store.ListGroups().Where(g => Store.GroupInScope(g.Id))
+            .Select(g => g with { Policy = Security.WifiSecrets.ForConsole(g.Policy) }).ToList());
 
         // Reads a certificate file the console is about to add to a group, so what's shown is what the file says.
         admin.MapPost("/certificates/inspect", (CertificateInspectRequest request) =>
@@ -692,6 +726,8 @@ public static class AdminEndpoints
         admin.MapPut("/devices/{id:guid}/group", (Guid id, DeviceGroupRequest request, Store store, AutomationEngine automation) =>
         {
             var group = store.ListGroups().FirstOrDefault(g => g.Id == request.GroupId);
+            if (group is not null && !Store.GroupInScope(group.Id))
+                return AgentEndpoints.Error(403, "not_your_group", "You can only move PCs into your own groups.");
             var before = store.GetDevice(id)?.Device.GroupId;
             if (group is null || !store.SetDeviceGroup(id, request.GroupId)) return Results.NotFound();
             store.Audit(Actor, "device.group_changed", id.ToString(), group.Name);
@@ -767,6 +803,15 @@ public static class AdminEndpoints
     }
 
     /// <summary>The PCs a job goes to: the ones chosen, or every active PC.</summary>
+    /// <summary>Sends a script to PCs: right away, or once a second admin approved it.</summary>
+    internal static IReadOnlyList<object> RunScript(Store store, string name, string body, int timeout, IReadOnlyList<Guid> devices, string actor)
+    {
+        var payload = System.Text.Json.JsonSerializer.Serialize(new ScriptPayload(name, body, timeout), ProtocolJson.Default.ScriptPayload);
+        var jobs = devices.Select(d => (object)new { deviceId = d, commandId = store.CreateCommand(d, CommandKinds.RunScript, payload, actor), blocked = store.ScriptsAllowed(d) == false }).ToList();
+        store.Audit(actor, "script.run", $"{jobs.Count} PC(s)", $"{name} (sha256 {Store.ScriptHash(body)}, {body.Length} chars)");
+        return jobs;
+    }
+
     private static List<Guid> Targets(Store store, IReadOnlyList<Guid>? chosen)
     {
         var active = store.ListDevices().Where(d => !d.Revoked).Select(d => d.Id).ToList();
@@ -895,6 +940,14 @@ public static class AdminEndpoints
     internal static readonly AsyncLocal<Principal?> CurrentPrincipal = new();
 
     internal static string Actor => CurrentPrincipal.Value?.Name ?? "unknown";
+
+    private static string? ScopeProblem(Store store, IReadOnlyList<long>? groups)
+    {
+        if (groups is null) return null;
+        if (groups.Count == 0) return "Pick at least one group, or let them see every group.";
+        var known = store.ListGroups().Select(g => g.Id).ToHashSet();
+        return groups.All(known.Contains) ? null : "One of those groups doesn't exist any more.";
+    }
 
     private static IResult? RequireAdmin() =>
         CurrentPrincipal.Value is { IsAdmin: true } ? null

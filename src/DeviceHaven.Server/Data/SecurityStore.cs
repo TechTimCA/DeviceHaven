@@ -99,7 +99,7 @@ public sealed partial class Store
         using var r = cmd.ExecuteReader();
         var list = new List<RecoveryKeyMatch>();
         while (r.Read()) list.Add(new RecoveryKeyMatch(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetString(3), ParseDate(r, 4)));
-        return list;
+        return list.Where(x => InScope(x.DeviceId)).ToList();
     }
 
     // ---------- Managed admin passwords ----------
@@ -295,7 +295,7 @@ public sealed partial class Store
             var wanted = Imaging.PolicyCatalog.Resolve(effective).Hash;
             list.Add(new DeviceSecurity(id, r.GetString(1), group?.Name ?? "Everyone", ParseDate(r, 3), score, policy, wanted));
         }
-        return list;
+        return list.Where(x => InScope(x.Id)).ToList();
     }
 
     /// <summary>For each PC, how many days its oldest waiting security update has been waiting.</summary>

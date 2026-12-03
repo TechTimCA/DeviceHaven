@@ -182,7 +182,11 @@ public sealed partial class Store
         cmd.CommandText = $"SELECT {SummaryColumns} FROM devices ORDER BY hostname COLLATE NOCASE";
         using var r = cmd.ExecuteReader();
         var list = new List<DeviceSummary>();
-        while (r.Read()) list.Add(ReadSummary(r));
+        while (r.Read())
+        {
+            var d = ReadSummary(r);
+            if (InScope(d.Id)) list.Add(d);
+        }
         return list;
     }
 

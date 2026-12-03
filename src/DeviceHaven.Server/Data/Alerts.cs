@@ -238,7 +238,7 @@ public sealed partial class Store
             list.Add(new ActiveProblem(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetString(3),
                 r.GetString(4), r.GetString(5), ParseDate(r, 6)!.Value, ParseDate(r, 7)));
         }
-        return list;
+        return list.Where(x => InScope(x.DeviceId)).ToList();
     }
 
     public void AddActiveProblem(FoundProblem p) =>
