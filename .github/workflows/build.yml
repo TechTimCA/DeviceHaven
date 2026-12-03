@@ -59,6 +59,13 @@ jobs:
           dotnet publish src/DeviceHaven.Tray/DeviceHaven.Tray.csproj --configuration Release --runtime win-x64 -p:Version=${{ env.VERSION }} --output out/tray
           Copy-Item out/tray/DeviceHaven.Tray.exe out/agent/
           "Tray app: {0:N1} MB" -f ((Get-Item out/agent/DeviceHaven.Tray.exe).Length / 1MB)
+          # Remote screen: capture, JPEG (GDI+) and exact pixels work in the native build.
+          $result = Join-Path $env:RUNNER_TEMP 'screen-selftest.json'
+          $p = Start-Process out/tray/DeviceHaven.Tray.exe -ArgumentList '--selftest-screen', $result -Wait -PassThru
+          if (-not (Test-Path $result)) { throw "Remote screen self-test wrote nothing (exit $($p.ExitCode))" }
+          $t = Get-Content $result -Raw | ConvertFrom-Json
+          "Remote screen self-test: $($t.width)x$($t.height), captured $($t.captured), JPEG $($t.jpegBytes) bytes, exact $($t.exactBytes) of $($t.rawBytes) bytes, pointer '$($t.pointer)'"
+          if ($p.ExitCode -ne 0 -or -not $t.jpegOk) { throw 'Remote screen JPEG encoding failed' }
 
       - name: Publish network install program (win-x64, native)
         shell: pwsh

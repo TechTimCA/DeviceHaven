@@ -230,6 +230,10 @@ internal static unsafe partial class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetCursorInfo(CURSORINFO* info);
 
+    /// <summary>A standard system cursor (IDC_ARROW and so on): the same handle every program's pointer uses.</summary>
+    [LibraryImport("user32.dll", EntryPoint = "LoadCursorW")]
+    public static partial nint LoadCursor(nint instance, nint name);
+
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetIconInfo(nint icon, ICONINFO* info);

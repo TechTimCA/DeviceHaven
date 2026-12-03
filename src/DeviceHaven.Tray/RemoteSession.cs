@@ -224,31 +224,57 @@ internal sealed unsafe class RemoteSession
         var previous = new byte[stride * height];
         var first = true;
         var tile = new byte[RemoteProtocol.TileSize * RemoteProtocol.TileSize * 4];
+
+        // Version 2 bookkeeping, per tile: changed this time, sent as JPEG and not yet sharpened, and when it last changed.
+        const int size = RemoteProtocol.TileSize;
+        var tilesX = (width + size - 1) / size;
+        var tilesY = (height + size - 1) / size;
+        var changed = new bool[tilesX * tilesY];
+        var blurry = new bool[tilesX * tilesY];
+        var changedAt = new long[tilesX * tilesY];
+        _lastCursor = default;
+        var idle = 0;
         try
         {
             while (!_stop && _wantMonitor == showing)
             {
                 // The sign-in screen or an admin prompt took over the screen: start again on that desktop.
                 if (_role == RemoteSessionRole.Screen && _captureDesktop.Changed()) break;
+                if (_resync) { _resync = false; first = true; }
+                var v2 = _v2;
+                if (v2 && !TakeCredit()) continue;
                 var started = Environment.TickCount64;
                 BitBlt(mem, 0, 0, width, height, screen, originX, originY, SRCCOPY | CAPTUREBLT);
-                DrawCursor(mem, originX, originY);
+                if (!v2) DrawCursor(mem, originX, originY);
                 var current = new ReadOnlySpan<byte>(bits, stride * height);
 
-                for (var ty = 0; ty < height && !_stop; ty += RemoteProtocol.TileSize)
+                if (v2)
                 {
-                    var h = Math.Min(RemoteProtocol.TileSize, height - ty);
-                    for (var tx = 0; tx < width && !_stop; tx += RemoteProtocol.TileSize)
+                    var sent = SendChanges((byte*)bits, current, previous, width, height, stride, first, changed, blurry, changedAt, tilesX, tilesY, started);
+                    if (!sent) ReturnCredit();
+                    var moved = SendCursor(originX, originY, width, height);
+                    idle = sent || moved ? 0 : idle + 1;
+                    first = false;
+                    // Up to 30 a second while things change; slower when nothing has for a few seconds.
+                    var pace = (idle > 90 ? 100 : FrameMsFast) - (int)(Environment.TickCount64 - started);
+                    if (pace > 0) Thread.Sleep(pace);
+                    continue;
+                }
+
+                for (var ty = 0; ty < height && !_stop; ty += size)
+                {
+                    var h = Math.Min(size, height - ty);
+                    for (var tx = 0; tx < width && !_stop; tx += size)
                     {
-                        var w = Math.Min(RemoteProtocol.TileSize, width - tx);
+                        var w = Math.Min(size, width - tx);
                         var rowBytes = w * 4;
-                        var changed = first;
-                        for (var row = 0; row < h && !changed; row++)
+                        var differs = first;
+                        for (var row = 0; row < h && !differs; row++)
                         {
                             var offset = (ty + row) * stride + tx * 4;
-                            changed = !current.Slice(offset, rowBytes).SequenceEqual(previous.AsSpan(offset, rowBytes));
+                            differs = !current.Slice(offset, rowBytes).SequenceEqual(previous.AsSpan(offset, rowBytes));
                         }
-                        if (!changed) continue;
+                        if (!differs) continue;
 
                         for (var row = 0; row < h; row++)
                         {
@@ -270,6 +296,259 @@ internal sealed unsafe class RemoteSession
             DeleteObject(dib);
             DeleteDC(mem);
             ReleaseDC(0, screen);
+        }
+    }
+
+    /// <summary>
+    /// Build check (CI, on real Windows): capture the screen, encode a strip as JPEG and exactly, read the pointer.
+    /// Writes what happened as JSON to <paramref name="path"/>; 0 when the JPEG encoder works.
+    /// </summary>
+    public static int SelfTest(string path)
+    {
+        var width = Math.Max(256, GetSystemMetrics(SM_CXSCREEN));
+        var height = Math.Max(128, GetSystemMetrics(SM_CYSCREEN));
+        var screen = GetDC(0);
+        var mem = CreateCompatibleDC(screen);
+        var header = new BITMAPINFOHEADER { biSize = (uint)sizeof(BITMAPINFOHEADER), biWidth = width, biHeight = -height, biPlanes = 1, biBitCount = 32 };
+        void* bits;
+        var dib = CreateDIBSection(screen, &header, 0, &bits, 0, 0);
+        var old = SelectObject(mem, dib);
+        try
+        {
+            var captured = BitBlt(mem, 0, 0, width, height, screen, 0, 0, SRCCOPY | CAPTUREBLT);
+            // A gradient over the top strip too, so the encoder is tested even on a blank screen.
+            var stride = width * 4;
+            for (var y = 0; y < 64; y++)
+                for (var x = 0; x < width; x++)
+                    ((uint*)((byte*)bits + y * stride))[x] = 0xFF000000u | (uint)(x * 255 / width) << 16 | (uint)(y * 4) << 8 | 0x80;
+            var stripWidth = Math.Min(width, 1024);
+            var jpeg = ScreenEncoder.Jpeg((byte*)bits, stripWidth, 64, stride, JpegQuality);
+            var exact = new BatchWriter(new RemoteSession(Guid.Empty, (_, _) => { }, () => { })).LosslessForTest((byte*)bits, stripWidth, 64, stride);
+            var info = new CURSORINFO { cbSize = (uint)sizeof(CURSORINFO) };
+            var pointer = GetCursorInfo(&info) ? ((info.flags & CURSOR_SHOWING) == 0 || info.hCursor == 0 ? "none" : CursorShape(info.hCursor)) : "unknown";
+            var jpegOk = jpeg is { Length: > 100 } && jpeg[^2] == 0xFF && jpeg[^1] == 0xD9;
+            File.WriteAllText(path, $$"""{"width":{{width}},"height":{{height}},"captured":{{(captured ? "true" : "false")}},"jpegBytes":{{jpeg?.Length ?? 0}},"jpegOk":{{(jpegOk ? "true" : "false")}},"exactBytes":{{exact.Length}},"rawBytes":{{stripWidth * 64 * 4}},"pointer":"{{pointer}}"}""");
+            return jpegOk && exact.Length > 0 ? 0 : 1;
+        }
+        finally
+        {
+            SelectObject(mem, old);
+            DeleteObject(dib);
+            DeleteDC(mem);
+            ReleaseDC(0, screen);
+        }
+    }
+
+    // ---------- Version 2: batches, JPEG while moving, sharp when still, the console sets the pace ----------
+
+    private const int FrameMsFast = 33;
+    private const int JpegQuality = 70;
+    private const int SmallChangeTiles = 6;      // typing and the like: send exact pixels straight away
+    private const int SharpenAfterMs = 300;      // a JPEG area that stopped changing gets exact pixels after this
+    private const int SharpenPerBatch = 160;     // tiles, so sharpening a whole screen is spread over a few batches
+    private const int MaxBatchBytes = 4 * 1024 * 1024;
+
+    private volatile bool _v2;
+    private volatile bool _resync;
+    private readonly SemaphoreSlim _credits = new(RemoteProtocol.BatchesInFlight, RemoteProtocol.BatchesInFlight);
+    private int _creditWaits;
+    private uint _frame;
+    private (int X, int Y, string Shape) _lastCursor;
+
+    /// <summary>Waits (a second at most) until the console has room for another batch.</summary>
+    private bool TakeCredit()
+    {
+        if (_credits.Wait(1000)) { _creditWaits = 0; return true; }
+        // Five seconds with no answer: assume the answers went astray rather than stop for good.
+        if (++_creditWaits >= 5) { _creditWaits = 0; RefillCredits(); }
+        return false;
+    }
+
+    private void RefillCredits()
+    {
+        while (_credits.CurrentCount < RemoteProtocol.BatchesInFlight)
+        {
+            try { _credits.Release(); }
+            catch (SemaphoreFullException) { break; }
+        }
+    }
+
+    private void ReturnCredit()
+    {
+        try { _credits.Release(); }
+        catch (SemaphoreFullException) { }
+    }
+
+    /// <summary>Finds what changed and sends it as one batch (or a few, if it's big). False when nothing changed.</summary>
+    private bool SendChanges(byte* bits, ReadOnlySpan<byte> current, byte[] previous, int width, int height, int stride, bool first,
+        bool[] changed, bool[] blurry, long[] changedAt, int tilesX, int tilesY, long now)
+    {
+        const int size = RemoteProtocol.TileSize;
+        var count = 0;
+        for (var ty = 0; ty < tilesY; ty++)
+        {
+            var y = ty * size;
+            var h = Math.Min(size, height - y);
+            for (var tx = 0; tx < tilesX; tx++)
+            {
+                var x = tx * size;
+                var rowBytes = Math.Min(size, width - x) * 4;
+                var differs = first;
+                for (var row = 0; row < h && !differs; row++)
+                {
+                    var offset = (y + row) * stride + x * 4;
+                    differs = !current.Slice(offset, rowBytes).SequenceEqual(previous.AsSpan(offset, rowBytes));
+                }
+                var i = ty * tilesX + tx;
+                changed[i] = differs;
+                if (!differs) continue;
+                for (var row = 0; row < h; row++)
+                {
+                    var offset = (y + row) * stride + x * 4;
+                    current.Slice(offset, rowBytes).CopyTo(previous.AsSpan(offset));
+                }
+                changedAt[i] = now;
+                count++;
+            }
+        }
+
+        // Small changes go exactly; bigger ones as JPEG, sharpened once they stop.
+        var encoding = count <= SmallChangeTiles ? RemoteProtocol.Lossless : RemoteProtocol.Jpeg;
+        var batch = new BatchWriter(this);
+        var sharpenBudget = SharpenPerBatch;
+        for (var ty = 0; ty < tilesY; ty++)
+        {
+            var y = ty * size;
+            var h = Math.Min(size, height - y);
+            // Runs of changed tiles in this row become one strip each; so do runs of tiles to sharpen.
+            for (var pass = 0; pass < 2; pass++)
+            {
+                var tx = 0;
+                while (tx < tilesX)
+                {
+                    var i = ty * tilesX + tx;
+                    bool Wanted(int k) => pass == 0 ? changed[k] : !changed[k] && blurry[k] && now - changedAt[k] >= SharpenAfterMs && sharpenBudget > 0;
+                    if (!Wanted(i)) { tx++; continue; }
+                    var start = tx;
+                    while (tx < tilesX && Wanted(ty * tilesX + tx))
+                    {
+                        if (pass == 1) sharpenBudget--;
+                        tx++;
+                    }
+                    var x = start * size;
+                    var w = Math.Min(tx * size, width) - x;
+                    var used = pass == 0 ? encoding : RemoteProtocol.Lossless;
+                    used = batch.Add(bits + y * stride + x * 4, x, y, w, h, stride, used);
+                    for (var k = start; k < tx; k++) blurry[ty * tilesX + k] = used == RemoteProtocol.Jpeg;
+                }
+            }
+        }
+        return batch.Finish();
+    }
+
+    /// <summary>Sends where the pointer is and what it looks like, when that changes. True if it did.</summary>
+    private bool SendCursor(int originX, int originY, int width, int height)
+    {
+        var info = new CURSORINFO { cbSize = (uint)sizeof(CURSORINFO) };
+        if (!GetCursorInfo(&info)) return false;
+        var shape = (info.flags & CURSOR_SHOWING) == 0 || info.hCursor == 0 ? "none" : CursorShape(info.hCursor);
+        var x = info.ptScreenPos.X - originX;
+        var y = info.ptScreenPos.Y - originY;
+        if (x < 0 || y < 0 || x >= width || y >= height) shape = "none";   // on another monitor
+        var now = (x, y, shape);
+        if (now == _lastCursor) return false;
+        _lastCursor = now;
+        SendJson(w => { w.WriteString("t", "cur"); w.WriteNumber("x", x); w.WriteNumber("y", y); w.WriteString("s", shape); });
+        return true;
+    }
+
+    private static Dictionary<nint, string>? s_cursors;
+
+    /// <summary>The CSS name for a standard Windows pointer; programs' own pointers show as the normal arrow.</summary>
+    private static string CursorShape(nint handle)
+    {
+        s_cursors ??= new (int Id, string Css)[]
+        {
+            (32512, "default"), (32513, "text"), (32514, "wait"), (32515, "crosshair"), (32642, "nwse-resize"),
+            (32643, "nesw-resize"), (32644, "ew-resize"), (32645, "ns-resize"), (32646, "move"), (32648, "not-allowed"),
+            (32649, "pointer"), (32650, "progress"), (32651, "help"),
+        }.Select(c => (Handle: LoadCursor(0, c.Id), c.Css)).Where(c => c.Handle != 0).GroupBy(c => c.Handle).ToDictionary(g => g.Key, g => g.First().Css);
+        return s_cursors.GetValueOrDefault(handle, "default");
+    }
+
+    /// <summary>Collects the areas of one capture into batches of at most a few MB each.</summary>
+    private sealed class BatchWriter(RemoteSession session)
+    {
+        private MemoryStream? _stream;
+        private int _count;
+        private bool _sentAny;
+        private byte[] _pixels = [];
+
+        /// <summary>Adds one area; returns the encoding it really went as (JPEG falls back to exact pixels).</summary>
+        public byte Add(byte* topLeft, int x, int y, int w, int h, int stride, byte encoding)
+        {
+            byte[]? data = encoding == RemoteProtocol.Jpeg ? ScreenEncoder.Jpeg(topLeft, w, h, stride, JpegQuality) : null;
+            if (data is null)
+            {
+                encoding = RemoteProtocol.Lossless;
+                data = Lossless(topLeft, w, h, stride);
+            }
+            if (_stream is null)
+            {
+                _stream = new MemoryStream(data.Length + 256);
+                _stream.Write(new byte[RemoteProtocol.BatchHeaderBytes]);
+            }
+            Span<byte> rect = stackalloc byte[RemoteProtocol.RectHeaderBytes];
+            RemoteProtocol.WriteRectHeader(rect, x, y, w, h, encoding, data.Length);
+            _stream.Write(rect);
+            _stream.Write(data);
+            _count++;
+            if (_stream.Length >= MaxBatchBytes || _count >= ushort.MaxValue) Flush();
+            return encoding;
+        }
+
+        public byte[] LosslessForTest(byte* topLeft, int w, int h, int stride) => Lossless(topLeft, w, h, stride);
+
+        /// <summary>Exact pixels as RGBA (what the browser draws), raw-deflated.</summary>
+        private byte[] Lossless(byte* topLeft, int w, int h, int stride)
+        {
+            var bytes = w * h * 4;
+            if (_pixels.Length < bytes) _pixels = new byte[bytes];
+            fixed (byte* target = _pixels)
+            {
+                var to = (uint*)target;
+                for (var row = 0; row < h; row++)
+                {
+                    var from = (uint*)(topLeft + row * stride);
+                    for (var col = 0; col < w; col++)
+                    {
+                        var v = from[col];   // BGRA in memory = 0xAARRGGBB
+                        *to++ = 0xFF000000u | (v & 0x0000FF00u) | ((v >> 16) & 0xFFu) | ((v & 0xFFu) << 16);
+                    }
+                }
+            }
+            using var output = new MemoryStream(bytes / 4 + 64);
+            using (var deflate = new DeflateStream(output, CompressionLevel.Fastest, leaveOpen: true)) deflate.Write(_pixels, 0, bytes);
+            return output.ToArray();
+        }
+
+        private void Flush()
+        {
+            if (_stream is null) return;
+            var message = _stream.GetBuffer().AsSpan(0, (int)_stream.Length);
+            RemoteProtocol.WriteBatchHeader(message, ++session._frame, _count);
+            session.Send(RemoteProtocol.FrameBinary, message.ToArray());
+            _stream.Dispose();
+            _stream = null;
+            _count = 0;
+            _sentAny = true;
+        }
+
+        /// <summary>Sends what's left. True if anything was sent.</summary>
+        public bool Finish()
+        {
+            Flush();
+            return _sentAny;
         }
     }
 
@@ -342,6 +621,17 @@ internal sealed unsafe class RemoteSession
                         text = text.Length > 1000 ? text[..1000] : text;
                         if (ChatReceived is { } chat) chat(text);
                         else _notify($"Message from {Admin}", text.Length > 240 ? text[..240] : text);
+                        continue;
+                    case "caps" or "ack" when !Captures:
+                        continue;
+                    case "caps":
+                        // The console can take batches, JPEG and its own pointer: switch over and send everything again.
+                        _v2 = m.TryGetProperty("v", out var version) && version.TryGetInt32(out var v) && v >= 2;
+                        RefillCredits();
+                        _resync = true;
+                        continue;
+                    case "ack":
+                        ReturnCredit();
                         continue;
                     case "monitor" when !Captures:
                         continue;

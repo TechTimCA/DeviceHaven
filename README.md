@@ -55,6 +55,7 @@ New in 0.13:
 - **Smart groups**: PCs chosen by rules (model, Windows build, IP range, tag, installed app, BitLocker, exploited vulnerabilities and more) that join and leave as PCs change. Deploy configurations to them.
 - **Security baselines**: see how every PC measures up to the Microsoft security baseline and CIS Level 1, and deploy either as a configuration in one click.
 - **Drift**: PCs report any DeviceHaven setting something changed back, and put it right. You see what changed, where and when.
+- **Faster remote screen**: up to 30 pictures a second, JPEG while things move and exact pixels a moment after they stop, your browser drawing the PC's pointer so it moves instantly, and the PC sending only as fast as your connection can show, so delays can't build up.
 
 New in 0.12:
 

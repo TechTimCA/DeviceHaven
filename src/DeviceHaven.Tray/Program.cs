@@ -15,6 +15,13 @@ if (args is ["--blocked", var blockedPath, ..])
     return;
 }
 
+// Build check: can this PC capture the screen and make JPEGs for remote sessions?
+if (args is ["--selftest-screen", var resultPath])
+{
+    Environment.ExitCode = RemoteSession.SelfTest(resultPath);
+    return;
+}
+
 // The screen part of a remote session, started by the agent as SYSTEM in this session
 // so it can also see the sign-in screen and admin prompts. No icon, no windows.
 if (args is ["--screen", var id] && Guid.TryParse(id, out var sessionId))

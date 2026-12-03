@@ -166,7 +166,7 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
     }
 
     /// <summary>Kinds of console message a view-only session lets through: chatting and picking a monitor.</summary>
-    private static readonly HashSet<string> ViewOnlyKinds = ["chat", "monitor"];
+    private static readonly HashSet<string> ViewOnlyKinds = ["chat", "monitor", "caps", "ack"];
 
     /// <summary>Files and clipboard use go in the audit log (names and sizes, never contents). In a PowerShell session, every command too.</summary>
     private void AuditViewerAction(Session session, string kind, JsonElement m)

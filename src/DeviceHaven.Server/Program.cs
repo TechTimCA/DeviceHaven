@@ -179,7 +179,8 @@ app.Use(async (context, next) =>
 });
 
 app.UseRateLimiter();
-app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
+// Pings every 30 s; a PC or browser that stops answering (asleep, unplugged) is dropped after 90 s, so "Live" never lingers.
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30), KeepAliveTimeout = TimeSpan.FromSeconds(90) });
 
 // The web console: static files only. All data comes from the admin API.
 var consolePage = ConsolePage.Load(app.Environment.WebRootPath);

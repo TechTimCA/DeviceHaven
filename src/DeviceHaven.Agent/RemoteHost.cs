@@ -105,7 +105,7 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
     }
 
     /// <summary>Messages from the console for the screen helper; the rest (chat, clipboard, files) go to the tray.</summary>
-    private static readonly HashSet<string> ScreenKinds = ["m", "b", "w", "k", "monitor"];
+    private static readonly HashSet<string> ScreenKinds = ["m", "b", "w", "k", "monitor", "caps", "ack"];
 
     private ServerClient Client()
     {

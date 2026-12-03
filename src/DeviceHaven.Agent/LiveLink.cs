@@ -57,6 +57,7 @@ public sealed class LiveLink(AgentStore store, Action wake, ILogger log)
         socket.Options.SetRequestHeader("Authorization", $"Bearer {token}");
         socket.Options.SetRequestHeader("User-Agent", $"DeviceHaven-Agent/{AgentInfo.Version}");
         socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
+        socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(90);   // a server that went away is noticed, and reconnected to, within two minutes
         var fingerprint = config.Fingerprint!;
         socket.Options.RemoteCertificateValidationCallback = (_, certificate, _, _) => Fingerprint.Matches(certificate, fingerprint);
 

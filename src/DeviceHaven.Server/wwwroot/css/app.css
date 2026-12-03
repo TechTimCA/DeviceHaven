@@ -894,3 +894,6 @@ body.technician .full-admin-only { display: none !important; }
 .target-grid > .cf-smart-wrap { margin-top: 0; }
 .baseline-card .row-actions { margin-top: auto; }
 .baseline-numbers > div { white-space: nowrap; }
+.remote-stage { position: relative; }
+.rv-pointer { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; will-change: transform; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .35)); }
+.rv-pointer[hidden] { display: none; }

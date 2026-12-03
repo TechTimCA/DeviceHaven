@@ -3816,8 +3816,52 @@
     let screen = null;
     let drawing = Promise.resolve();
     remote = { ws, viewOnly };
+    const stage = $('rv-stage');
+    stage.querySelector('.rv-pointer')?.remove();
+    // The PC's pointer, drawn here so it moves without waiting for a new picture (agents from 0.13.1).
+    const pointer = el('div', { class: 'rv-pointer', hidden: '' });
+    pointer.innerHTML = '<svg viewBox="0 0 16 24" width="16" height="24" aria-hidden="true"><path d="M1 1v19l5-5 3.5 7.5 3-1.4L9 13.7h7z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+    stage.append(pointer);
+    let cursor = null, overCanvas = false;
+    canvas.style.cursor = '';
+    function placePointer() {
+      const show = cursor && cursor.s !== 'none' && (viewOnly || !overCanvas);
+      pointer.hidden = !show;
+      if (!show) return;
+      const c = canvas.getBoundingClientRect(), st = stage.getBoundingClientRect();
+      const scale = c.width / canvas.width;
+      pointer.style.transform = `translate(${c.left - st.left + stage.scrollLeft + cursor.x * scale}px, ${c.top - st.top + stage.scrollTop + cursor.y * scale}px)`;
+    }
 
     const send = (m) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
+
+    // Version 2: every change from one capture in one message, decoded side by side, then "done" back to the PC
+    // so it never gets far ahead of what this browser can show.
+    async function drawBatch(buf) {
+      const dv = new DataView(buf);
+      const frame = dv.getUint32(1, true), count = dv.getUint16(5, true);
+      const jobs = [];
+      let p = 7;
+      try {
+        for (let i = 0; i < count && p + 13 <= buf.byteLength; i++) {
+          const x = dv.getUint16(p, true), y = dv.getUint16(p + 2, true), w = dv.getUint16(p + 4, true), h = dv.getUint16(p + 6, true);
+          const enc = dv.getUint8(p + 8), len = dv.getUint32(p + 9, true);
+          const bytes = new Uint8Array(buf, p + 13, Math.min(len, buf.byteLength - p - 13));
+          p += 13 + len;
+          jobs.push(enc === 1
+            ? createImageBitmap(new Blob([bytes], { type: 'image/jpeg' })).then((img) => ({ x, y, img }))
+            : new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()
+              .then((px) => ({ x, y, data: new ImageData(new Uint8ClampedArray(px), w, h) })));
+        }
+        for (const part of await Promise.allSettled(jobs)) {
+          if (part.status !== 'fulfilled') continue;
+          const v = part.value;
+          if (v.img) { ctx.drawImage(v.img, v.x, v.y); v.img.close(); } else ctx.putImageData(v.data, v.x, v.y);
+        }
+      } finally {
+        send({ t: 'ack', f: frame });
+      }
+    }
 
     async function drawTile(buf) {
       const dv = new DataView(buf);
@@ -3840,7 +3884,13 @@
           $('rv-chat').hidden = !m.extras;
           if (m.signin) chatNote('Nobody is signed in (or the PC is locked), so chat, clipboard and files are off. Use Ctrl+Alt+Del to sign in.');
         }
+        if (m.t === 'cur') {
+          cursor = m;
+          if (!viewOnly) canvas.style.cursor = m.s === 'none' ? 'default' : m.s;
+          placePointer();
+        }
         if (m.t === 'hello') {
+          send({ t: 'caps', v: 2 });   // batches, JPEG and our own pointer; older agents ignore it
           screen = m;
           canvas.width = m.w;
           canvas.height = m.h;
@@ -3870,7 +3920,8 @@
         return;
       }
       const data = e.data;
-      drawing = drawing.then(() => drawTile(data)).catch(() => {});   // in order
+      const kind = new Uint8Array(data, 0, 1)[0];
+      drawing = drawing.then(() => (kind === 2 ? drawBatch(data) : drawTile(data))).catch(() => {});   // in order
     };
     ws.onclose = (e) => {
       status(e.reason ? `Ended: ${e.reason}` : 'Session ended');
@@ -3885,7 +3936,9 @@
     };
     let lastMove = 0;
     const handlers = {
-      mousemove: (e) => { if (viewOnly || !screen) return; const now = performance.now(); if (now - lastMove < 30) return; lastMove = now; send({ t: 'm', ...at(e) }); },
+      mousemove: (e) => { overCanvas = true; if (viewOnly || !screen) return; const now = performance.now(); if (now - lastMove < 16) return; lastMove = now; send({ t: 'm', ...at(e) }); },
+      mouseenter: () => { overCanvas = true; placePointer(); },
+      mouseleave: () => { overCanvas = false; placePointer(); },
       mousedown: (e) => { if (viewOnly || !screen) return; canvas.focus(); e.preventDefault(); send({ t: 'b', b: e.button, d: true, ...at(e) }); },
       mouseup: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'b', b: e.button, d: false, ...at(e) }); },
       contextmenu: (e) => e.preventDefault(),
@@ -3894,8 +3947,17 @@
       keyup: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'k', c: e.code, d: false }); },
     };
     for (const [name, fn] of Object.entries(handlers)) canvas.addEventListener(name, fn, name === 'wheel' ? { passive: false } : undefined);
-    remote.cleanup = () => { for (const [name, fn] of Object.entries(handlers)) canvas.removeEventListener(name, fn); };
+    stage.addEventListener('scroll', placePointer);
+    window.addEventListener('resize', placePointer);
+    remote.cleanup = () => {
+      for (const [name, fn] of Object.entries(handlers)) canvas.removeEventListener(name, fn);
+      stage.removeEventListener('scroll', placePointer);
+      window.removeEventListener('resize', placePointer);
+      pointer.remove();
+      canvas.style.cursor = '';
+    };
     remote.send = send;
+    remote.placePointer = placePointer;
   }
 
   function chatLine(who, text, mine) {
@@ -3985,7 +4047,7 @@
 
   $('rv-end').addEventListener('click', closeRemote);
   $('remote-dialog').addEventListener('cancel', (e) => { e.preventDefault(); });   // Esc goes to the PC, not here
-  $('rv-fit').addEventListener('change', () => $('rv-stage').classList.toggle('fit', $('rv-fit').checked));
+  $('rv-fit').addEventListener('change', () => { $('rv-stage').classList.toggle('fit', $('rv-fit').checked); remote?.placePointer?.(); });
   $('rv-chat').addEventListener('submit', (e) => {
     e.preventDefault();
     const s = $('rv-chat-text').value.trim();

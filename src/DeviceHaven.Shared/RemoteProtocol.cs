@@ -31,6 +31,40 @@ public static class RemoteProtocol
         BinaryPrimitives.WriteUInt16LittleEndian(header[7..], (ushort)h);
     }
 
+    /// <summary>
+    /// Version 2 (consoles that send {"t":"caps","v":2}): everything that changed in one capture, in one message,
+    /// so the console draws it at once and says when it's done ({"t":"ack","f":frame}). The PC keeps only a few
+    /// batches waiting for an answer, so a slow connection gets fewer pictures instead of a growing delay.
+    ///   [2][frame:u32][count:u16] then count × ([x:u16][y:u16][w:u16][h:u16][encoding:u8][length:u32] + data)
+    /// Encodings: <see cref="Lossless"/> raw-deflate RGBA (exact pixels), <see cref="Jpeg"/> a JPEG of the area.
+    /// The pointer isn't drawn into the picture: {"t":"cur","x","y","s":css cursor or "none"} says where it is.
+    /// </summary>
+    public const byte BatchMessage = 2;
+    public const int BatchHeaderBytes = 7;
+    public const int RectHeaderBytes = 13;
+    public const byte Lossless = 0;
+    public const byte Jpeg = 1;
+
+    /// <summary>Batches the PC sends before it waits for the console to catch up.</summary>
+    public const int BatchesInFlight = 3;
+
+    public static void WriteBatchHeader(Span<byte> header, uint frame, int count)
+    {
+        header[0] = BatchMessage;
+        BinaryPrimitives.WriteUInt32LittleEndian(header[1..], frame);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[5..], (ushort)count);
+    }
+
+    public static void WriteRectHeader(Span<byte> header, int x, int y, int w, int h, byte encoding, int length)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(header, (ushort)x);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[2..], (ushort)y);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[4..], (ushort)w);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[6..], (ushort)h);
+        header[8] = encoding;
+        BinaryPrimitives.WriteInt32LittleEndian(header[9..], length);
+    }
+
     // Pipe framing between the tray and the agent: [kind:u8][length:i32 LE][bytes]. Kind 1 = binary, 2 = text (JSON).
     public const byte FrameBinary = 1;
     public const byte FrameText = 2;
