@@ -25,7 +25,30 @@ public sealed class DeviceItems(AgentStore store, ILogger log)
         var (p1, f1) = Printers(policy.Printers ?? [], state, errors);
         var (p2, f2) = Wifi(policy.Wifi ?? [], state, errors);
         var (p3, f3) = Certificates(policy.Certificates ?? [], state, errors);
-        return (p1 + p2 + p3, f1 + f2 + f3);
+        var (p4, f4) = Administrators(policy.AdminRights, state, errors);
+        return (p1 + p2 + p3 + p4, f1 + f2 + f3 + f4);
+    }
+
+    // ---------- Who may be an administrator ----------
+
+    private (int, int) Administrators(AdminRightsSetting? setting, AgentStateData state, List<string> errors)
+    {
+        if (setting is null) return (0, 0);
+        var members = Interop.NetApi.AdminMembers();
+        if (members is null) { errors.Add("Couldn't read the Administrators group."); return (0, 1); }
+        var (remove, problem) = AdminRules.Decide(members, setting, state.TempAdmins, DateTimeOffset.UtcNow);
+        if (problem is not null) { if (errors.Count < 10) errors.Add(problem); return (0, 1); }
+        var failed = 0;
+        foreach (var m in remove)
+        {
+            if (Interop.NetApi.RemoveAdmin(m.Sid) is { } error)
+            {
+                failed++;
+                if (errors.Count < 10) errors.Add($"Couldn't take {(m.Name.Length > 0 ? m.Name : m.Sid)} out of Administrators ({error}).");
+            }
+            else log.LogWarning("Took {Member} out of Administrators: not allowed by the group", m.Name.Length > 0 ? m.Name : m.Sid);
+        }
+        return (1, failed);
     }
 
     // ---------- Printers ----------

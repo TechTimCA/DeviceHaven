@@ -121,19 +121,20 @@ public static class CommandKinds
     public const string LostOff = "lost.off";
     public const string Wipe = "device.wipe";    // reset Windows to factory settings, removing everything
     public const string Shutdown = "power.shutdown";
+    public const string AdminGrant = "admin.grant";   // make an account a local administrator for a while
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Shutdown,
+        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Shutdown, AdminGrant,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
     public static readonly IReadOnlySet<string> Tools = new HashSet<string>(StringComparer.Ordinal)
     {
         ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart, SendWake, RotateAdminPassword, ShellStart, Defender,
-        LostOn, LostOff, Wipe,
+        LostOn, LostOff, Wipe, AdminGrant,
     };
 }
 
@@ -432,4 +433,5 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(DefenderPayload))]
 [JsonSerializable(typeof(LostModePayload))]
 [JsonSerializable(typeof(ShutdownPayload))]
+[JsonSerializable(typeof(AdminGrantPayload))]
 public sealed partial class ProtocolJson : JsonSerializerContext;

@@ -38,7 +38,8 @@ public sealed record UpdatePolicy(
     IReadOnlyList<CertificateSetting>? Certificates = null,
     IReadOnlyList<string>? BlockedApps = null,
     bool WindowsManaged = false,
-    BrowserPolicy? Browser = null)
+    BrowserPolicy? Browser = null,
+    AdminRightsPolicy? AdminRights = null)
 {
     public static UpdatePolicy Default { get; } = new();
 
@@ -63,6 +64,7 @@ public sealed record UpdatePolicy(
             .Where(w => DeployRules.IsSsid(w.Ssid))
             .DistinctBy(w => w.Ssid, StringComparer.Ordinal).Take(DeployRules.MaxWifi).ToList(),
         Browser = Browser?.Normalize() is { IsEmpty: false } browser ? browser : null,
+        AdminRights = AdminRights is { Enabled: true } rights ? rights.Normalize() : null,
         BlockedApps = (BlockedApps ?? []).Select(AppBlocking.Normalize).Where(a => AppBlocking.IsFileName(a) && !AppBlocking.IsProtected(a))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(AppBlocking.MaxApps).ToList(),
         Certificates = (Certificates ?? []).Select(DeviceHaven.Server.Security.Certificates.Read).OfType<CertificateSetting>()
@@ -85,6 +87,15 @@ public sealed record WifiNetwork(string Ssid, string Security = DeployRules.Secu
 /// A unique, random password on one local admin account per PC, kept (encrypted) on your server and
 /// changed every <see cref="RotateDays"/> days, and again <see cref="AfterRevealHours"/> hours after someone looks at it.
 /// </summary>
+/// <summary>Only these accounts (and DeviceHaven's own admin-password account) may be local administrators.</summary>
+public sealed record AdminRightsPolicy(bool Enabled = false, IReadOnlyList<string>? Allowed = null, bool KeepEntraRoles = true)
+{
+    public AdminRightsPolicy Normalize() => this with
+    {
+        Allowed = (Allowed ?? []).Select(a => a.Trim()).Where(AdminRules.IsEntry).Distinct(StringComparer.OrdinalIgnoreCase).Take(AdminRules.MaxAllowed).ToList(),
+    };
+}
+
 public sealed record AdminPasswordPolicy(bool Enabled = false, string Account = AdminPasswords.DefaultAccount, int Length = 20, int RotateDays = 30, int AfterRevealHours = 8)
 {
     public AdminPasswordPolicy Normalize() => this with

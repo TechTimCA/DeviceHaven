@@ -509,10 +509,16 @@ public static partial class PolicyCatalog
         foreach (var w in wifi)
             text += $"\nwifi|{w.Ssid}|{w.Security}|{w.Hidden}|{w.AutoConnect}|{(w.Secret is null ? "" : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(w.Secret))))}";
         foreach (var c in certificates) text += $"\ncert|{c.Store}|{c.Thumbprint}";
+        AdminRightsSetting? admins = null;
+        if (policy.AdminRights is { Enabled: true } rights)
+        {
+            admins = new AdminRightsSetting(rights.Allowed ?? [], rights.KeepEntraRoles, policy.AdminPassword is { Enabled: true } pw ? pw.Account : null);
+            text += $"\nadmins|{string.Join(',', admins.Allowed)}|{admins.KeepEntraRoles}|{admins.ManagedAccount}";
+        }
 
         var sendWifi = wifi.Select(w => new WifiSetting(w.Ssid, w.Security, w.Security == DeployRules.Security.Open ? null : openWifi?.Invoke(w), w.Hidden, w.AutoConnect))
             .Where(w => w.Security == DeployRules.Security.Open || w.Password is not null).ToList();
         return new PolicyPayload(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..32], values,
-            printers.Count > 0 ? printers : null, openWifi is null || sendWifi.Count == 0 ? null : sendWifi, certificates.Count > 0 ? certificates : null);
+            printers.Count > 0 ? printers : null, openWifi is null || sendWifi.Count == 0 ? null : sendWifi, certificates.Count > 0 ? certificates : null, admins);
     }
 }

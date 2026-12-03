@@ -343,6 +343,20 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 return new CommandResult(command.Id, ok, $"Lost mode is on. {result}", DateTimeOffset.UtcNow);
             }
 
+            case CommandKinds.AdminGrant:
+            {
+                if (!OperatingSystem.IsWindows()) return new CommandResult(command.Id, false, "Admin rights need Windows.", now);
+                var payload = Parse(command, ProtocolJson.Default.AdminGrantPayload);
+                var minutes = Math.Clamp(payload.Minutes, 15, AdminRules.MaxGrantMinutes);
+                var members = Interop.NetApi.AdminMembers() ?? [];
+                if (members.Any(m => AdminRules.Same(m, payload.Account)))
+                    return new CommandResult(command.Id, true, $"{payload.Account} is already an administrator, so nothing changed", now);
+                if (Interop.NetApi.AddAdmin(payload.Account) is { } error) return new CommandResult(command.Id, false, error, now);
+                var until = DateTimeOffset.UtcNow.AddMinutes(minutes);
+                store.Update(s => { s.TempAdmins.RemoveAll(t => string.Equals(t.Account, payload.Account, StringComparison.OrdinalIgnoreCase)); s.TempAdmins.Add(new TempAdmin(payload.Account, until)); });
+                return new CommandResult(command.Id, true, $"{payload.Account} is an administrator until {until.ToLocalTime():g}. They need to sign out and back in first.", now);
+            }
+
             case CommandKinds.Shutdown:
             {
                 if (system is null) return new CommandResult(command.Id, false, "Shutting down needs Windows.", now);

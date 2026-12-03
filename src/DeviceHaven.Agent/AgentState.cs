@@ -106,6 +106,9 @@ public sealed class AgentStateData
 
     /// <summary>Lost mode, while it's on: the message, and the sign-in notice it replaced (put back when it ends).</summary>
     public LostState? Lost { get; set; }
+
+    /// <summary>Accounts made administrators for a while, and when that ends.</summary>
+    public List<TempAdmin> TempAdmins { get; set; } = [];
     public Dictionary<string, string> ManagedWifi { get; set; } = [];
     public List<string> ManagedCertificates { get; set; } = [];
 

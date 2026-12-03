@@ -768,6 +768,7 @@
       const extras = [g.policy.adminPassword?.enabled ? 'Admin password' : null, g.policy.remoteUnattended ? 'Unattended remote' : null,
         g.policy.blockedApps?.length ? `${g.policy.blockedApps.length} blocked` : null,
         g.policy.browser ? 'Browsers' : null,
+        g.policy.adminRights?.enabled ? 'Admins locked' : null,
         g.policy.printers?.length ? plural(g.policy.printers.length, 'printer') : null, g.policy.wifi?.length ? 'Wi-Fi' : null,
         g.policy.certificates?.length ? plural(g.policy.certificates.length, 'certificate') : null].filter(Boolean);
       return clickableRow(el('tr', {},
@@ -957,6 +958,7 @@
   });
   const lines = (id) => $(id).value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
   $('gfx-only').addEventListener('change', () => { $('gfx-allowed-wrap').hidden = !$('gfx-only').checked; });
+  $('gfa-on').addEventListener('change', () => { $('gfa-wrap').hidden = !$('gfa-on').checked; });
   $('gfb-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('gfb-add').click(); } });
 
   const usbBox = (id) => $('gf-settings').querySelector(`input[type=checkbox][value="${id}"]`);
@@ -1020,6 +1022,11 @@
     extras.wifi = (g.policy.wifi ?? []).map((w) => ({ ssid: w.ssid, security: w.security, hidden: w.hidden, autoConnect: w.autoConnect, password: null }));
     extras.certificates = structuredClone(g.policy.certificates ?? []);
     blockedApps = [...(g.policy.blockedApps ?? [])];
+    const ar = g.policy.adminRights;
+    $('gfa-on').checked = !!ar?.enabled;
+    $('gfa-allowed').value = (ar?.allowed ?? []).join('\n');
+    $('gfa-entra').checked = ar ? ar.keepEntraRoles !== false : true;
+    $('gfa-wrap').hidden = !ar?.enabled;
     const b = g.policy.browser ?? {};
     $('gfx-chrome').value = (b.chromeExtensions ?? []).join('\n');
     $('gfx-edge').value = (b.edgeExtensions ?? []).join('\n');
@@ -1094,6 +1101,7 @@
       settings: chosenPolicySettings(),
       registry: [],
       blockedApps,
+      adminRights: { enabled: $('gfa-on').checked, allowed: lines('gfa-allowed'), keepEntraRoles: $('gfa-entra').checked },
       browser: {
         chromeExtensions: lines('gfx-chrome'), edgeExtensions: lines('gfx-edge'), onlyListedExtensions: $('gfx-only').checked,
         allowedExtensions: lines('gfx-allowed'), blockedSites: lines('gfx-blocked'), allowedSites: lines('gfx-allowed-sites'),
@@ -1692,6 +1700,25 @@
   });
 
   $('if-delete').addEventListener('click', () => { if (editingImage) deleteImage(editingImage); });
+
+  // ---------- Temporary admin rights ----------
+
+  let grantDevice = null;
+  function openGrant(d, inv) {
+    grantDevice = d;
+    $('ga-account').value = inv?.loggedOnUser ?? '';
+    $('ga-minutes').value = '60';
+    openDrawer($('grant-form'), `Admin rights on ${d.hostname}`, { onClose: () => { grantDevice = null; } });
+  }
+  $('grant-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const d = grantDevice;
+    if (!d) return;
+    const account = $('ga-account').value.trim();
+    await api(`devices/${d.id}/admin-grant`, { method: 'POST', body: JSON.stringify({ account, minutes: Number($('ga-minutes').value) }) });
+    toast(`${account} gets admin rights on ${d.hostname} ${isOnline(d) ? 'within a minute' : 'when it next checks in'}, for ${$('ga-minutes').selectedOptions[0].textContent}.`, 'ok');
+    closeDrawer();
+  });
 
   // ---------- Lost or stolen PCs ----------
 
@@ -3690,6 +3717,7 @@
           } } : null,
           admin ? { label: 'Move to group', icon: 'layers', onclick: () => groupMenu(b, [d.id]) } : null,
           admin ? '-' : null,
+          admin ? { label: 'Give admin rights for a while', icon: 'shield', onclick: () => openGrant(d, inv) } : null,
           admin ? { label: d.lostAt ? 'Lost mode is on' : 'Lost or stolen', icon: 'lock', onclick: () => openLost(d, sec) } : null,
           admin ? { label: 'Remove device', icon: 'trash-2', danger: true, onclick: () => removeDevice(d) } : null,
           !admin ? { label: 'Read-only access', disabled: true } : null,

@@ -8,6 +8,8 @@ public sealed record LostRequest(string? Message, bool BitLockerLock = false);
 
 public sealed record WipeRequest(string? Confirm);
 
+public sealed record AdminGrantRequest(string? Account, int Minutes);
+
 /// <summary>A lost or stolen PC: lost mode, and resetting it to factory settings.</summary>
 public static class LostEndpoints
 {
@@ -36,6 +38,19 @@ public static class LostEndpoints
             store.CreateCommand(id, CommandKinds.LostOff, null, AdminEndpoints.Actor!, expiresAt: store.Time.GetUtcNow() + Wait);
             store.SetLost(id, null);
             store.Audit(AdminEndpoints.Actor, "device.lost_off", device.Hostname);
+            return Results.NoContent();
+        });
+
+        // Temporary admin rights for one account on one PC.
+        admin.MapPost("/devices/{id:guid}/admin-grant", (Guid id, AdminGrantRequest request, Store store) =>
+        {
+            if (store.GetDevice(id) is not { Device: { Revoked: false } device }) return Results.NotFound();
+            var account = request.Account?.Trim() ?? "";
+            if (!AdminRules.IsEntry(account)) return AgentEndpoints.Error(400, "account", "Enter the account as it signs in, like OFFICE\\sam, AzureAD\\sam@example.com, or just sam for an account on this PC.");
+            if (request.Minutes is not (>= 15 and <= AdminRules.MaxGrantMinutes)) return AgentEndpoints.Error(400, "minutes", "Choose between 15 minutes and 7 days.");
+            store.CreateCommand(id, CommandKinds.AdminGrant, JsonSerializer.Serialize(new AdminGrantPayload(account, request.Minutes), ProtocolJson.Default.AdminGrantPayload),
+                AdminEndpoints.Actor!, expiresAt: store.Time.GetUtcNow().AddHours(4));
+            store.Audit(AdminEndpoints.Actor, "device.admin_granted", device.Hostname, $"{account} for {request.Minutes} min");
             return Results.NoContent();
         });
 
