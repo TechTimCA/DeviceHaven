@@ -2104,18 +2104,19 @@
   }
   $('if-source').addEventListener('change', () => fillEditions());
 
-  function fillApps(chosen, inspection) {
+  // Ticked apps stay in the image; unticked ones are removed. (Images store the ones to remove.)
+  function fillApps(removed, inspection) {
     const isKept = (name) => imaging.protectedApps.some((p) => name.toLowerCase().startsWith(p.toLowerCase()));
     const known = new Map(imaging.apps.map((a) => [a.name.toLowerCase(), a.title]));
     const list = inspection?.apps?.length
       ? inspection.apps.map((a) => ({ name: a.displayName, title: known.get(a.displayName.toLowerCase()) ?? a.displayName }))
       : imaging.apps.map((a) => ({ name: a.name, title: a.title }));
     $('if-apps-note').textContent = inspection?.apps?.length
-      ? `The ${inspection.apps.length} apps this edition actually installs for every user. Greyed-out ones are needed by Windows or DeviceHaven.`
-      : 'Apps Windows 11 usually installs for every user. After a first build, this shows exactly what your edition has.';
+      ? `Ticked apps stay in the image; untick any you don't want. These are the ${inspection.apps.length} apps this edition installs for every user. Greyed-out ones are needed by Windows or DeviceHaven and always stay.`
+      : "Ticked apps stay in the image; untick any you don't want. These are the apps Windows 11 usually installs for every user; after a first build this shows exactly what your edition has.";
     $('if-apps').replaceChildren(...list.map((a) => {
       const box = el('input', { type: 'checkbox', value: a.name });
-      box.checked = chosen.some((c) => c.toLowerCase() === a.name.toLowerCase());
+      box.checked = isKept(a.name) || !removed.some((c) => c.toLowerCase() === a.name.toLowerCase());
       box.disabled = isKept(a.name);
       return el('label', { class: isKept(a.name) ? 'kept' : '', title: a.name }, box, a.title);
     }));
@@ -2202,7 +2203,7 @@
       editionIndex: Number($('if-edition').value),
       adminPassword: $('if-password').value || null,
       settings: {
-        removeApps: [...$('if-apps').querySelectorAll('input:checked')].map((b) => b.value),
+        removeApps: [...$('if-apps').querySelectorAll('input:not(:checked):not(:disabled)')].map((b) => b.value),
         tweaks: [...$('if-tweaks').querySelectorAll('input:checked')].map((b) => b.value),
         customRegistry,
         disableFeatures: $('if-features').value.split('\n').map((l) => l.trim()).filter(Boolean),
