@@ -141,6 +141,10 @@ public sealed partial class PolicyEngine(AgentStore store, ILogger log)
         var state = store.ReadState();
         var backups = state.PolicyBackups;
         var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // On a recheck of the same settings, a value that has to be written again was changed by something
+        // else on the PC since the last check: report it as drift.
+        var recheck = state.PolicyResult is { } last && last.Hash == policy.Hash && last.Failed == 0;
+        var corrected = new List<string>();
         // Values that name the agent's own folder (blocked programs run the tray's message) get it filled in here.
         var valid = policy.Values.Where(ImageRules.IsValid)
             .Select(v => v.Value.Contains(AppBlocking.AgentDirToken, StringComparison.Ordinal) ? v with { Value = v.Value.Replace(AppBlocking.AgentDirToken, AppContext.BaseDirectory, StringComparison.Ordinal) } : v)
@@ -188,7 +192,8 @@ public sealed partial class PolicyEngine(AgentStore store, ILogger log)
                 {
                     var path = MachinePath(v);
                     wanted.Add(BackupKey(path, v.Name));
-                    Write(Registry.LocalMachine, path, v, backups);
+                    if (Write(Registry.LocalMachine, path, v, backups) && recheck && corrected.Count < 50)
+                        corrected.Add($@"{v.Hive}\{v.Path}|{v.Name}");
                 }
                 applied++;
             }
@@ -241,7 +246,9 @@ public sealed partial class PolicyEngine(AgentStore store, ILogger log)
         }
 
         if (failed > 0) log.LogWarning("Policy: {Failed} setting(s) couldn't be applied", failed);
-        return new PolicyReport(policy.Hash, applied, failed, errors.Count > 0 ? errors.Take(10).ToList() : null, DateTimeOffset.UtcNow, Extras: true);
+        if (corrected.Count > 0) log.LogWarning("Policy: {Count} setting(s) had been changed on this PC and were put back", corrected.Count);
+        return new PolicyReport(policy.Hash, applied, failed, errors.Count > 0 ? errors.Take(10).ToList() : null, DateTimeOffset.UtcNow, Extras: true,
+            Corrected: corrected.Count > 0 ? corrected : null);
     }
 
     private static string MachinePath(RegistryValue v) => v.Hive == "SYSTEM"
@@ -251,7 +258,8 @@ public sealed partial class PolicyEngine(AgentStore store, ILogger log)
     private static string BackupKey(string path, string name) => $"{path}|{name}";
 
     /// <summary>Sets one value if it differs. For machine values, remembers what was there first.</summary>
-    private static void Write(RegistryKey root, string path, RegistryValue v, Dictionary<string, PolicyBackup>? backups)
+    /// <summary>Sets one value. True when it had to change something.</summary>
+    private static bool Write(RegistryKey root, string path, RegistryValue v, Dictionary<string, PolicyBackup>? backups)
     {
         using var key = root.CreateSubKey(path, writable: true);
         var current = key.GetValue(v.Name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
@@ -259,7 +267,7 @@ public sealed partial class PolicyEngine(AgentStore store, ILogger log)
             ? unchecked((int)(uint.TryParse(v.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var u) ? u : (uint)int.Parse(v.Value, CultureInfo.InvariantCulture)))
             : v.Value;
         var kind = v.Type == "DWORD" ? RegistryValueKind.DWord : RegistryValueKind.String;
-        if (current is not null && current.Equals(value) && key.GetValueKind(v.Name) == kind) return;
+        if (current is not null && current.Equals(value) && key.GetValueKind(v.Name) == kind) return false;
 
         if (backups is not null && !backups.ContainsKey(BackupKey(path, v.Name)))
         {
@@ -268,6 +276,7 @@ public sealed partial class PolicyEngine(AgentStore store, ILogger log)
                 : new PolicyBackup { Existed = true, Kind = key.GetValueKind(v.Name).ToString(), Data = Convert.ToString(current, CultureInfo.InvariantCulture) };
         }
         key.SetValue(v.Name, value, kind);
+        return true;
     }
 
     private static void Restore(string backupKey, PolicyBackup backup)

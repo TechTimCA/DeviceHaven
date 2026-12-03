@@ -30,7 +30,7 @@ public static class ConfigurationEndpoints
         {
             var statuses = Statuses(store);
             // Limited to some groups: only configurations that reach those groups or their PCs.
-            return store.ListConfigurations().Where(c => Store.Scope is null || c.Targets.Any(t => !t.Exclude
+            return store.ListConfigurations().Where(c => Store.Scope is null || statuses.GetValueOrDefault(c.Id) is { Count: > 0 } || c.Targets.Any(t => !t.Exclude
                 && (t.Kind == TargetKinds.Group ? long.TryParse(t.Id, out var g) && Store.GroupInScope(g) : Guid.TryParse(t.Id, out var d) && Store.InScope(d))))
                 .Select(c =>
             {
@@ -122,10 +122,17 @@ public static class ConfigurationEndpoints
 
         var groups = store.ListGroups().Select(g => g.Id.ToString(CultureInfo.InvariantCulture)).ToHashSet();
         var devices = store.ListDevices().Where(d => !d.Revoked).Select(d => d.Id.ToString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var smart = store.ListSmartGroups().Select(g => g.Id.ToString(CultureInfo.InvariantCulture)).ToHashSet();
         var targets = new List<ConfigurationTarget>();
         foreach (var t in r.Targets ?? [])
         {
-            var ok = t.Kind == TargetKinds.Group ? groups.Contains(t.Id) : t.Kind == TargetKinds.Device && devices.Contains(t.Id);
+            var ok = t.Kind switch
+            {
+                TargetKinds.Group => groups.Contains(t.Id),
+                TargetKinds.Smart => smart.Contains(t.Id),
+                TargetKinds.Device => devices.Contains(t.Id),
+                _ => false,
+            };
             if (!ok) return AgentEndpoints.Error(400, "targets", "One of the chosen groups or PCs no longer exists.");
             targets.Add(t with { Id = t.Kind == TargetKinds.Device ? Guid.Parse(t.Id).ToString() : t.Id });
         }
@@ -154,11 +161,14 @@ public static class ConfigurationEndpoints
         var configurations = store.ListConfigurations();
         var devices = store.ListDevices().Where(d => !d.Revoked && (onlyDevice is null || d.Id == onlyDevice)).ToDictionary(d => d.Id);
         var security = store.ListDeviceSecurity(onlyDevice).ToDictionary(s => s.Id);
+        var smart = configurations.Any(c => c.Targets.Any(t => t.Kind == TargetKinds.Smart))
+            ? devices.Keys.ToDictionary(id => id, store.SmartGroupsOf)
+            : new Dictionary<Guid, IReadOnlySet<long>>();
         var result = new Dictionary<long, List<ConfigurationDeviceStatus>>();
         foreach (var c in configurations)
         {
             var list = new List<ConfigurationDeviceStatus>();
-            foreach (var d in devices.Values.Where(d => Store.Targets(c, d.Id, d.GroupId)))
+            foreach (var d in devices.Values.Where(d => Store.Targets(c, d.Id, d.GroupId, smart.GetValueOrDefault(d.Id))))
             {
                 var pc = security.GetValueOrDefault(d.Id);
                 var (status, message) = c.Paused ? ("paused", "Paused: its settings are off this PC") : State(c, pc);

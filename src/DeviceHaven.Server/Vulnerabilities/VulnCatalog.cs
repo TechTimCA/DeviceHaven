@@ -141,11 +141,17 @@ public static partial class VulnCatalog
 
     // ---------- Windows builds ----------
 
-    /// <summary>Reads "26100.4946" or "10.0.26100.4946" into its build (26100) and revision (4946).</summary>
+    /// <summary>
+    /// Reads "26100.4946", "10.0.26100.4946" or what agents send, "24H2 (26100.4946)", into its build (26100)
+    /// and revision (4946).
+    /// </summary>
     public static (int Build, int Revision)? WindowsBuild(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
-        var parts = text.Trim().Split('.');
+        text = text.Trim();
+        var open = text.IndexOf('(');
+        if (open >= 0 && text.IndexOf(')', open) is var close and > 0) text = text[(open + 1)..close].Trim();
+        var parts = text.Split('.');
         if (parts.Length == 4 && parts[0] == "10" && parts[1] == "0") parts = parts[2..];
         return parts.Length >= 2
             && int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var build)

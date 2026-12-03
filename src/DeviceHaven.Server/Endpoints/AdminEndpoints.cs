@@ -455,6 +455,7 @@ public static class AdminEndpoints
         LostEndpoints.MapLostAdmin(admin);
         ConfigurationEndpoints.MapConfigurationAdmin(admin);
         ViewEndpoints.MapViewAdmin(admin);
+        BaselineEndpoints.MapBaselineAdmin(admin);
         VulnerabilityEndpoints.MapVulnerabilityAdmin(admin);
         RequestEndpoints.MapRequestAdmin(admin);
         SignInEndpoints.MapSignInAdmin(admin);

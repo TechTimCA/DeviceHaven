@@ -22,7 +22,12 @@ public sealed record PolicyPayload(string Hash, IReadOnlyList<RegistryValue> Val
     AdminRightsSetting? AdminRights = null);
 
 /// <summary>How applying the group's settings went. Extras: the agent also puts on printers, Wi-Fi and certificates.</summary>
-public sealed record PolicyReport(string Hash, int Applied, int Failed, IReadOnlyList<string>? Errors, DateTimeOffset At, bool Extras = false);
+/// <summary>
+/// What the agent did with the settings. <see cref="Corrected"/> lists values (Hive\Path|Name) that had been
+/// changed on the PC since the last check and were put back: drift.
+/// </summary>
+public sealed record PolicyReport(string Hash, int Applied, int Failed, IReadOnlyList<string>? Errors, DateTimeOffset At, bool Extras = false,
+    IReadOnlyList<string>? Corrected = null);
 
 /// <summary>Security facts the agent reads with the inventory. Null means "couldn't tell".</summary>
 public sealed record SecurityInfo(

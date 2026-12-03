@@ -44,7 +44,7 @@ public sealed partial class Store
 {
     private sealed record InventoryFacts(string? OsBuild, string? Manufacturer, string? Model, string? Serial, string? Cpu,
         double? MemoryGb, double? DiskFreeGb, int? DiskFreePercent, string? LoggedOnUser, bool? BitLocker, bool? Defender,
-        bool? Tpm, bool? SecureBoot, IReadOnlyList<(string Product, string Version)> Apps);
+        bool? Tpm, bool? SecureBoot, IReadOnlyList<(string Product, string Version)> Apps, IReadOnlyList<string>? AppNames = null);
 
     /// <summary>Facts read from each PC's inventory, kept until its inventory changes so a big list doesn't re-read every snapshot.</summary>
     private readonly ConcurrentDictionary<Guid, (string Hash, InventoryFacts Facts)> _factsCache = new();
@@ -131,7 +131,8 @@ public sealed partial class Store
                 .Where(a => a.Product is not null && !string.IsNullOrEmpty(a.Version))
                 .Select(a => (a.Product!, a.Version!))
                 .Distinct()
-                .ToList());
+                .ToList(),
+            inventory.Apps.Select(a => a.Name.Trim()).Where(n => n.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
 
         static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
     }

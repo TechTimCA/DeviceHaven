@@ -13,7 +13,7 @@ public sealed record AdminPasswordInfo(Guid RotationId, string Account, string S
 
 /// <summary>A PC's score and the facts behind it, for the Security page.</summary>
 public sealed record DeviceSecurity(Guid Id, string Hostname, string Group, DateTimeOffset? LastSeen, SecurityScore Score,
-    PolicyReport? Policy, string? WantedPolicyHash);
+    PolicyReport? Policy, string? WantedPolicyHash, [property: System.Text.Json.Serialization.JsonIgnore] UpdatePolicy? Effective = null);
 
 /// <summary>BitLocker keys, admin passwords and policy results. Secrets arrive and leave already encrypted.</summary>
 public sealed partial class Store
@@ -259,10 +259,13 @@ public sealed partial class Store
 
     // ---------- Group settings ----------
 
-    public void SavePolicyResult(Guid deviceId, PolicyReport report) =>
+    public void SavePolicyResult(Guid deviceId, PolicyReport report)
+    {
         Execute("UPDATE devices SET policy_result = $p WHERE id = $d",
-            ("$p", JsonSerializer.Serialize(report with { Errors = report.Errors?.Take(10).Select(e => Clip(e, 300)).ToList() }, ProtocolJson.Default.PolicyReport)),
+            ("$p", JsonSerializer.Serialize(report with { Errors = report.Errors?.Take(10).Select(e => Clip(e, 300)).ToList(), Corrected = null }, ProtocolJson.Default.PolicyReport)),
             ("$d", deviceId.ToString()));
+        if (report.Corrected is { Count: > 0 } corrected) RecordDrift(deviceId, corrected);
+    }
 
     // ---------- Security score ----------
 
@@ -293,7 +296,7 @@ public sealed partial class Store
             var managed = effective.AdminPassword is { Enabled: true } && r.GetInt64(8) != 0;
             var score = SecurityRules.Score(new SecurityRules.Facts(inventory, r.GetInt64(7) != 0, managed, days));
             var wanted = Imaging.PolicyCatalog.Resolve(effective).Hash;
-            list.Add(new DeviceSecurity(id, r.GetString(1), group?.Name ?? "Everyone", ParseDate(r, 3), score, policy, wanted));
+            list.Add(new DeviceSecurity(id, r.GetString(1), group?.Name ?? "Everyone", ParseDate(r, 3), score, policy, wanted, effective));
         }
         return list.Where(x => InScope(x.Id)).ToList();
     }

@@ -284,7 +284,7 @@
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'Technicians',
-    audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals',
+    audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
   };
   const oldViews = { console: 'overview', messages: 'devices' };
 
@@ -325,6 +325,7 @@
     if (view === 'security') loadSecurity();
     if (view === 'defender') loadDefender();
     if (view === 'vulnerabilities') loadVulnerabilities();
+    if (view === 'baselines') loadBaselines();
     if (view === 'approvals') loadApprovals();
     if (view === 'backup') loadBackup();
   }
@@ -1102,6 +1103,7 @@
 
   async function loadGroups() {
     [state.groups, state.configurations] = await Promise.all([api('groups'), api('configurations').catch(() => state.configurations ?? [])]);
+    loadSmartGroups();
     const admin = isFullAdmin();
     $('groups').replaceChildren(...state.groups.map((g) => {
       const policies = (g.policy.settings?.length ?? 0) + (g.policy.registry?.length ?? 0);
@@ -1137,6 +1139,170 @@
     toast(`Deleted ${g.name}.`, 'ok');
     loadGroups();
     loadDevices();
+  }
+
+
+  // ---------- Smart groups ----------
+  // PCs chosen by rules. The server works out who's in each; the console edits the rules and shows a live preview.
+
+  let smartFields = null;
+  async function loadSmartFields() {
+    smartFields ??= await api('smart-groups/fields').catch(() => []);
+    return smartFields;
+  }
+  const smartOpNames = {
+    is: 'is', 'is-not': 'is not', contains: 'contains', 'not-contains': "doesn't contain", 'starts-with': 'starts with',
+    below: 'is below', 'at-least': 'is at least', above: 'is above', has: 'has', 'has-not': "doesn't have",
+    'in-range': 'is in range', installed: 'is installed', 'not-installed': "isn't installed",
+  };
+  const smartHints = {
+    build: 'e.g. 26200 or 26100.4946', agent: 'e.g. 0.13.0', ip: 'e.g. 10.0.20.0/24', app: 'Part of the name, e.g. Zoom',
+    memory: 'GB', disk: '%', exploited: 'e.g. 0', 'offline-days': 'Days', tag: 'Tag name',
+  };
+  function smartRuleText(r) {
+    const f = (smartFields ?? []).find((x) => x.key === r.field);
+    const label = f?.label ?? r.field;
+    if (f?.kind === 'bool') return `${label}: ${r.value}`;
+    if (r.field === 'app') return `${r.value} ${smartOpNames[r.op]}`;
+    if (r.field === 'tag') return `${r.op === 'has' ? 'Tagged' : 'Not tagged'} ${r.value}`;
+    return `${label} ${smartOpNames[r.op] ?? r.op} ${r.value}`;
+  }
+  function smartRulesText(g) {
+    const parts = g.rules.map(smartRuleText);
+    return parts.length <= 1 ? parts.join('') : parts.join(g.match === 'any' ? ' or ' : ' and ');
+  }
+
+  async function loadSmartGroups() {
+    await loadSmartFields();
+    state.smartGroups = await api('smart-groups').catch(() => []);
+    const admin = isFullAdmin();
+    $('no-smart-groups').hidden = state.smartGroups.length > 0;
+    $('smart-groups').replaceChildren(...state.smartGroups.map((g) => clickableRow(el('tr', {},
+      el('td', {}, el('span', { class: 'name' }, g.name)),
+      el('td', { class: 'wrap-cell' }, el('span', { class: 'small' }, smartRulesText(g))),
+      el('td', {}, el('a', { href: '#', onclick: (e) => { e.preventDefault(); e.stopPropagation(); showSmartMembers(g); } }, String(g.devices))),
+      el('td', {}, g.configurations.length ? el('span', { class: 'pill ok', title: g.configurations.join(', ') }, plural(g.configurations.length, 'configuration')) : el('span', { class: 'muted' }, 'None')),
+      el('td', { class: 'actions-cell' }, moreMenu([
+        { label: admin ? 'Edit' : 'View rules', icon: admin ? 'pencil' : 'eye', onclick: () => editSmartGroup(g) },
+        { label: 'Show its PCs', icon: 'monitor', onclick: () => showSmartMembers(g) },
+        admin ? { label: 'Deploy a configuration to it', icon: 'sliders', onclick: () => { location.hash = 'configurations'; setTimeout(() => openConfig(null, null, { smart: g.id }), 300); } } : null,
+        admin ? '-' : null,
+        admin ? { label: 'Delete smart group', icon: 'trash-2', danger: true, onclick: () => deleteSmartGroup(g) } : null,
+      ], `Actions for ${g.name}`))), () => editSmartGroup(g))));
+  }
+
+  let editingSmart = null;
+  function smartRuleRow(rule) {
+    const fields = smartFields ?? [];
+    const fieldSel = el('select', { class: 'sg-field', 'aria-label': 'What to check' }, ...fields.map((f) => el('option', { value: f.key }, f.label)));
+    const opSel = el('select', { class: 'sg-op', 'aria-label': 'How to compare' });
+    const valueWrap = el('span', { class: 'sg-value-wrap' });
+    const remove = el('button', { type: 'button', class: 'btn icon ghost', 'aria-label': 'Remove this rule', onclick: () => { row.remove(); smartPreviewSoon(); } }, icon('x'));
+    const row = el('div', { class: 'rule-row' }, fieldSel, opSel, valueWrap, remove);
+    function sync(keepValue) {
+      const f = fields.find((x) => x.key === fieldSel.value) ?? fields[0];
+      const prevOp = opSel.value;
+      opSel.replaceChildren(...f.ops.map((o) => el('option', { value: o }, smartOpNames[o] ?? o)));
+      if (f.ops.includes(prevOp)) opSel.value = prevOp;
+      const old = valueWrap.querySelector('.sg-value')?.value;
+      const input = f.kind === 'bool'
+        ? el('select', { class: 'sg-value', 'aria-label': 'Value' }, el('option', { value: 'yes' }, 'Yes'), el('option', { value: 'no' }, 'No'))
+        : el('input', { class: 'sg-value', 'aria-label': 'Value', required: '', maxlength: '200',
+          type: f.kind === 'number' ? 'number' : 'text', step: f.kind === 'number' ? 'any' : null, placeholder: smartHints[f.key] ?? '' });
+      if (keepValue && old != null) input.value = old;
+      valueWrap.replaceChildren(input);
+    }
+    fieldSel.addEventListener('change', () => { sync(false); smartPreviewSoon(); });
+    opSel.addEventListener('change', smartPreviewSoon);
+    valueWrap.addEventListener('input', smartPreviewSoon);
+    valueWrap.addEventListener('change', smartPreviewSoon);
+    if (rule) fieldSel.value = rule.field;
+    sync(false);
+    if (rule) { opSel.value = rule.op; valueWrap.querySelector('.sg-value').value = rule.value ?? ''; }
+    return row;
+  }
+  function smartRulesFromForm() {
+    return [...$('sg-rules').querySelectorAll('.rule-row')].map((r) => ({
+      field: r.querySelector('.sg-field').value, op: r.querySelector('.sg-op').value, value: r.querySelector('.sg-value').value.trim(),
+    }));
+  }
+
+  let smartPreviewTimer = null;
+  function smartPreviewSoon() {
+    clearTimeout(smartPreviewTimer);
+    smartPreviewTimer = setTimeout(smartPreview, 350);
+  }
+  async function smartPreview() {
+    const box = $('sg-preview');
+    const rules = smartRulesFromForm();
+    if (!rules.length) { box.className = 'callout'; box.textContent = 'Add at least one rule.'; return; }
+    if (rules.some((r) => !r.value)) { box.className = 'callout'; box.textContent = 'Fill in every rule to see which PCs match.'; return; }
+    // Quiet request: a half-typed rule isn't worth an error toast.
+    const res = await fetch('/api/admin/smart-groups/preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DeviceHaven': '1' },
+      body: JSON.stringify({ match: $('sg-match').value, rules }),
+    }).catch(() => null);
+    if (!res) return;
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) { box.className = 'callout warn'; box.textContent = body.message ?? 'These rules need fixing.'; return; }
+    box.className = body.count ? 'callout ok' : 'callout';
+    const names = body.devices.slice(0, 6).map((d) => d.hostname);
+    box.textContent = body.count
+      ? `${plural(body.count, 'PC')} match right now: ${names.join(', ')}${body.count > names.length ? ` and ${body.count - names.length} more` : ''}.`
+      : 'No PCs match right now. PCs join as soon as they do.';
+  }
+
+  async function editSmartGroup(g) {
+    await loadSmartFields();
+    editingSmart = g;
+    $('sg-name').value = g?.name ?? '';
+    $('sg-match').value = g?.match ?? 'all';
+    $('sg-rules').replaceChildren(...(g?.rules ?? [{ field: 'model', op: 'contains', value: '' }]).map(smartRuleRow));
+    const readOnly = !isFullAdmin();
+    $('smart-form').querySelectorAll('input, select, button').forEach((x) => { x.disabled = readOnly && x.id !== 'sg-close'; });
+    $('sg-save').hidden = readOnly;
+    $('sg-add-rule').hidden = readOnly;
+    openDrawer($('smart-form'), g ? g.name : 'New smart group', { wide: true });
+    smartPreview();
+  }
+  $('smart-add').addEventListener('click', () => editSmartGroup(null));
+  $('sg-add-rule').addEventListener('click', () => {
+    if ($('sg-rules').children.length >= 20) { showNotice('A smart group can have up to 20 rules.'); return; }
+    const row = smartRuleRow(null);
+    $('sg-rules').append(row);
+    row.querySelector('select').focus();
+  });
+  $('sg-match').addEventListener('change', smartPreviewSoon);
+  $('sg-close').addEventListener('click', () => closeDrawer());
+  $('smart-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { name: $('sg-name').value.trim(), match: $('sg-match').value, rules: smartRulesFromForm() };
+    await api(editingSmart ? `smart-groups/${editingSmart.id}` : 'smart-groups', { method: editingSmart ? 'PUT' : 'POST', body: JSON.stringify(body) });
+    toast(`Saved ${body.name}.`, 'ok');
+    closeDrawer();
+    loadSmartGroups();
+  });
+
+  async function showSmartMembers(g) {
+    const list = await api(`smart-groups/${g.id}/devices`);
+    $('sm-empty').hidden = list.length > 0;
+    $('sm-rows').replaceChildren(...list.map((d) => el('tr', {},
+      el('td', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname)),
+      el('td', {}, d.group), el('td', {}, d.osName ?? ''),
+      el('td', { class: 'nowrap' }, d.lastSeen ? ago(d.lastSeen) : 'Never'))));
+    openDrawer($('smart-members'), `${g.name}: ${plural(list.length, 'PC')}`, { wide: true });
+  }
+
+  async function deleteSmartGroup(g) {
+    if (g.configurations.length) {
+      showNotice(`${g.name} is used by ${g.configurations.join(', ')}. Take it out of ${g.configurations.length === 1 ? 'that configuration' : 'those configurations'} first.`);
+      return;
+    }
+    if (!await ask(`Delete the ${g.name} smart group?`, 'PCs aren\'t changed; only the rules are deleted.', { ok: 'Delete smart group', danger: true })) return;
+    await api(`smart-groups/${g.id}`, { method: 'DELETE' });
+    if (inDrawer($('smart-form'))) closeDrawer();
+    toast(`Deleted ${g.name}.`, 'ok');
+    loadSmartGroups();
   }
 
   // Fill the hour pickers and day checkboxes once.
@@ -2088,7 +2254,8 @@
   const deviceById = (id) => state.devices.find((d) => d.id === id);
   function configTargetText(targets) {
     const inc = targets.filter((t) => !t.exclude), exc = targets.filter((t) => t.exclude);
-    const groups = inc.filter((t) => t.kind === 'group').map((t) => groupById(t.id)?.name ?? 'a deleted group');
+    const groups = [...inc.filter((t) => t.kind === 'group').map((t) => groupById(t.id)?.name ?? 'a deleted group'),
+      ...inc.filter((t) => t.kind === 'smart').map((t) => smartById(t.id)?.name ?? 'a deleted smart group')];
     const pcs = inc.filter((t) => t.kind === 'device').length;
     const parts = [...groups.slice(0, 3), groups.length > 3 ? `${groups.length - 3} more groups` : null, pcs ? plural(pcs, 'PC') : null].filter(Boolean);
     return [parts.length ? parts.join(', ') : 'Nowhere yet', exc.length ? `${plural(exc.length, 'exclusion')}` : null];
@@ -2106,7 +2273,9 @@
   }
 
   async function loadConfigurations() {
+    smartMemberCache.clear();
     const [list] = await Promise.all([api('configurations'), state.groups.length ? null : api('groups').then((g) => { state.groups = g; }),
+      api('smart-groups').then((g) => { state.smartGroups = g; }).catch(() => {}),
       state.devices.length ? null : api('devices').then((d) => { state.devices = d; })]);
     state.configurations = list;
     const admin = isFullAdmin();
@@ -2184,6 +2353,7 @@
 
   async function openConfig(c, presetType = null, presetGroup = null) {
     if (!state.groups.length) state.groups = await api('groups');
+    if (!state.smartGroups) state.smartGroups = await api('smart-groups').catch(() => []);
     if (!state.devices.length) state.devices = await api('devices');
     editingConfig = c?.id ? c : null;
     parkConfigSection();
@@ -2211,15 +2381,21 @@
     if (type === 'admin-password') settings.adminPassword = { enabled: true, account: 'DHAdmin', length: 20, rotateDays: 30, afterRevealHours: 8, ...(settings.adminPassword ?? {}) };
     if (type === 'windows-update') settings.windowsManaged = true;
     fillConfigControls(settings);
-    $('cf-name').value = c?.name ?? (presetGroup ? `${groupById(presetGroup)?.name ?? ''}: ${configTypes[type].name}` : configTypes[type].name);
+    const presetName = presetGroup?.smart ? smartById(presetGroup.smart)?.name : presetGroup ? groupById(presetGroup)?.name : null;
+    $('cf-name').value = c?.name ?? (presetName ? `${presetName}: ${configTypes[type].name}` : configTypes[type].name);
     $('cf-desc').value = c?.description ?? '';
-    const targets = c?.targets ?? (presetGroup ? [{ kind: 'group', id: String(presetGroup) }] : []);
+    const targets = c?.targets ?? (presetGroup?.smart ? [{ kind: 'smart', id: String(presetGroup.smart) }] : presetGroup ? [{ kind: 'group', id: String(presetGroup) }] : []);
     const pick = (kind, exclude) => new Set(targets.filter((t) => t.kind === kind && !!t.exclude === exclude).map((t) => String(t.id)));
     const groups = state.groups.map((g) => ({ id: g.id, text: g.name, sub: plural(g.deviceCount ?? 0, 'PC') }));
     const pcs = state.devices.filter((d) => !d.revoked).map((d) => ({ id: d.id, text: d.hostname, sub: d.groupName ?? '' }));
     checkList($('cf-groups'), groups, pick('group', false), 'inc-group');
     checkList($('cf-pcs'), pcs, pick('device', false), 'inc-pc');
     checkList($('cf-ex-groups'), groups, pick('group', true), 'ex-group');
+    const smart = (state.smartGroups ?? []).map((g) => ({ id: g.id, text: g.name, sub: plural(g.devices ?? 0, 'PC') }));
+    checkList($('cf-smart'), smart, pick('smart', false), 'inc-smart');
+    checkList($('cf-ex-smart'), smart, pick('smart', true), 'ex-smart');
+    document.querySelectorAll('#config-form .cf-smart-wrap').forEach((w) => { w.hidden = smart.length === 0; });
+    for (const t of targets.filter((x) => x.kind === 'smart')) smartMembersFor(t.id).then(syncManagedUpdates);
     checkList($('cf-ex-pcs'), pcs, pick('device', true), 'ex-pc');
     $('cf-pc-search').value = ''; $('cf-ex-search').value = '';
     filterList($('cf-pc-search'), $('cf-pcs'));
@@ -2236,9 +2412,23 @@
   function configScope() {
     const inc = (name) => new Set([...$('config-form').querySelectorAll(`input[name="${name}"]:checked`)].map((b) => b.value));
     const groups = inc('inc-group'), pcs = inc('inc-pc'), exGroups = inc('ex-group'), exPcs = inc('ex-pc');
-    return state.devices.filter((d) => !d.revoked && (groups.has(String(d.groupId)) || pcs.has(d.id)) && !exGroups.has(String(d.groupId)) && !exPcs.has(d.id));
+    const inSmart = (ids) => (d) => [...ids].some((id) => smartMemberCache.get(String(id))?.has(d.id));
+    const smartIn = inSmart(inc('inc-smart')), smartOut = inSmart(inc('ex-smart'));
+    return state.devices.filter((d) => !d.revoked && (groups.has(String(d.groupId)) || pcs.has(d.id) || smartIn(d))
+      && !exGroups.has(String(d.groupId)) && !exPcs.has(d.id) && !smartOut(d));
   }
-  $('config-form').addEventListener('change', (e) => { if (e.target.name?.startsWith('inc-') || e.target.name?.startsWith('ex-')) syncManagedUpdates(); });
+  // Who's in a smart group, fetched when it's ticked (for the reach count and warnings).
+  const smartMemberCache = new Map();
+  async function smartMembersFor(id) {
+    const key = String(id);
+    if (!smartMemberCache.has(key)) smartMemberCache.set(key, new Set((await api(`smart-groups/${key}/devices`).catch(() => [])).map((d) => d.id)));
+    return smartMemberCache.get(key);
+  }
+  const smartById = (id) => (state.smartGroups ?? []).find((g) => String(g.id) === String(id));
+  $('config-form').addEventListener('change', async (e) => {
+    if (e.target.name?.endsWith('-smart') && e.target.checked) await smartMembersFor(e.target.value);
+    if (e.target.name?.startsWith('inc-') || e.target.name?.startsWith('ex-')) syncManagedUpdates();
+  });
 
   $('config-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2247,7 +2437,8 @@
     try { settings = collectConfigControls(); } catch (err) { showNotice(err.message); return; }
     if (configType === 'admin-rights') settings.adminRights.enabled = true;
     const targets = [];
-    for (const [name, kind, exclude] of [['inc-group', 'group', false], ['inc-pc', 'device', false], ['ex-group', 'group', true], ['ex-pc', 'device', true]])
+    for (const [name, kind, exclude] of [['inc-group', 'group', false], ['inc-smart', 'smart', false], ['inc-pc', 'device', false],
+      ['ex-group', 'group', true], ['ex-smart', 'smart', true], ['ex-pc', 'device', true]])
       for (const b of $('config-form').querySelectorAll(`input[name="${name}"]:checked`)) targets.push({ kind, id: b.value, exclude });
     const body = {
       name: $('cf-name').value.trim(), type: configType, description: $('cf-desc').value.trim() || null, settings, targets,
@@ -2308,6 +2499,130 @@
   const vulnSourceNames = { msrc: 'Microsoft security updates', nvd: 'NVD (apps)', kev: 'CISA exploited list' };
   let vulnReport = null;
   let vulnTab = 'fixes';
+
+
+  // ---------- Security baselines and drift ----------
+
+  let baselines = [];
+  let baselineOpen = null;
+  let baselineDevices = [];
+  const baselineStatus = {
+    applied: ['ok', 'Applied'], pending: ['', 'Not applied yet'], failed: ['bad', 'Some failed'], missing: ['paused', 'Not deployed'],
+  };
+
+  async function loadBaselines() {
+    const [list, drift] = await Promise.all([api('baselines'), api('drift?days=30').catch(() => [])]);
+    baselines = list;
+    const admin = isFullAdmin();
+    $('bl-cards').replaceChildren(...baselines.map((b) => {
+      const s = b.summary;
+      const meter = el('div', { class: 'meter', role: 'img', 'aria-label': `${s.average}% of settings in place` },
+        el('span', { class: `fill ${s.average >= 90 ? 'ok' : s.average >= 50 ? 'warn' : 'bad'}`, style: null }));
+      meter.firstChild.style.width = `${s.average}%`;
+      return el('div', { class: `card pad baseline-card${baselineOpen === b.id ? ' open' : ''}` },
+        el('div', {}, el('h2', {}, b.name), el('p', { class: 'muted small' }, b.source)),
+        el('p', { class: 'small' }, b.description),
+        el('div', { class: 'baseline-numbers' },
+          el('div', {}, el('span', { class: 'big' }, `${s.meeting}`), el('span', { class: 'muted small' }, ` of ${plural(s.devices, 'PC')} meet it fully`)),
+          el('div', {}, el('span', { class: 'big' }, `${s.average}%`), el('span', { class: 'muted small' }, ' of its settings in place')),
+          s.drifted ? el('div', {}, el('span', { class: 'big warn-num' }, `${s.drifted}`), el('span', { class: 'muted small' }, ` ${s.drifted === 1 ? 'PC' : 'PCs'} changed some back`)) : null),
+        meter,
+        el('div', { class: 'row-actions left' },
+          el('button', { type: 'button', class: 'btn small', onclick: () => openBaseline(b) }, icon('monitor'), 'See each PC'),
+          el('button', { type: 'button', class: 'btn small ghost', onclick: () => showBaselineChecks(b) }, icon('list-checks'), plural(b.checks.length, 'setting')),
+          admin ? el('button', { type: 'button', class: 'btn small primary', onclick: () => deployBaseline(b) }, icon('send'), 'Deploy') : null));
+    }));
+
+    $('nav-drift').textContent = new Set(drift.map((d) => d.deviceId)).size;
+    $('nav-drift').hidden = drift.length === 0;
+    $('drift-empty').hidden = drift.length > 0;
+    $('drift-rows').replaceChildren(...drift.slice(0, 200).map((d) => el('tr', {},
+      el('td', { class: 'nowrap', title: new Date(d.at).toLocaleString() }, ago(d.at)),
+      el('td', {}, el('a', { class: 'name', href: `#device/${d.deviceId}` }, d.hostname)),
+      el('td', { class: 'wrap-cell' }, d.title ?? el('code', { class: 'small' }, d.value)))));
+    if (baselineOpen) {
+      const b = baselines.find((x) => x.id === baselineOpen);
+      if (b) openBaseline(b);
+    }
+  }
+
+  async function openBaseline(b) {
+    baselineOpen = b.id;
+    document.querySelectorAll('.baseline-card').forEach((c, i) => c.classList.toggle('open', baselines[i]?.id === b.id));
+    const r = await api(`baselines/${b.id}`);
+    baselineDevices = r.devices;
+    $('bl-detail-card').hidden = false;
+    $('bl-detail-title').textContent = `${b.name}: each PC`;
+    $('bl-detail-note').textContent = `${r.summary.meeting} of ${plural(r.summary.devices, 'PC')} have all ${b.checks.length} settings applied. "Meets" counts settings a PC gets from any configuration, with the same or a stricter value.`;
+    renderBaselineRows();
+    $('bl-detail-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function renderBaselineRows() {
+    const b = baselines.find((x) => x.id === baselineOpen);
+    if (!b) return;
+    const titles = Object.fromEntries(b.checks.map((c) => [c.setting, c.title]));
+    const show = $('bl-filter').value, term = $('bl-search').value.trim().toLowerCase();
+    const rows = baselineDevices
+      .filter((d) => !show || (show === 'short' ? d.met < d.total : show === 'pending' ? d.status === 'pending' || d.status === 'failed' : d.drift > 0))
+      .filter((d) => !term || `${d.hostname} ${d.group}`.toLowerCase().includes(term))
+      .sort((x, y) => x.met / x.total - y.met / y.total || x.hostname.localeCompare(y.hostname));
+    $('bl-empty').hidden = rows.length > 0;
+    $('bl-rows').replaceChildren(...rows.map((d) => {
+      const [cls, text] = baselineStatus[d.status] ?? ['', d.status];
+      const missing = d.missing.map((m) => titles[m] ?? m);
+      return el('tr', {},
+        el('td', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname)),
+        el('td', {}, d.group),
+        el('td', { class: 'nowrap' }, el('span', { class: d.met === d.total ? 'ok-text' : '' }, `${d.met} of ${d.total}`)),
+        el('td', {}, el('span', { class: `pill ${cls}` }, text)),
+        el('td', { class: 'wrap-cell small', title: missing.join('\n') }, missing.length
+          ? `${missing.slice(0, 2).join(', ')}${missing.length > 2 ? `, and ${missing.length - 2} more` : ''}` : el('span', { class: 'muted' }, 'None')),
+        el('td', { class: 'nowrap' }, d.drift ? el('span', { class: 'pill warn', title: `Last ${new Date(d.lastDrift).toLocaleString()}` }, `${d.drift}×, ${ago(d.lastDrift)}`) : el('span', { class: 'muted' }, 'No')),
+        el('td', { class: 'nowrap' }, d.lastSeen ? ago(d.lastSeen) : 'Never'));
+    }));
+  }
+  $('bl-filter').addEventListener('change', renderBaselineRows);
+  $('bl-search').addEventListener('input', renderBaselineRows);
+
+  function showBaselineChecks(b) {
+    const byGroup = new Map();
+    for (const c of b.checks) byGroup.set(c.group, [...(byGroup.get(c.group) ?? []), c]);
+    $('blc-list').replaceChildren(...[...byGroup].map(([group, checks]) => el('li', {},
+      el('strong', { class: 'small' }, group),
+      el('ul', {}, ...checks.map((c) => el('li', {}, c.title, c.valueText ? el('span', { class: 'muted' }, `: ${c.valueText}`) : null))))));
+    openDrawer($('bl-checks'), `${b.name}: ${plural(b.checks.length, 'setting')}`, { wide: true });
+  }
+
+  let deploying = null;
+  async function deployBaseline(b) {
+    deploying = b;
+    if (!state.groups.length) state.groups = await api('groups');
+    state.smartGroups = await api('smart-groups').catch(() => state.smartGroups ?? []);
+    $('bld-intro').textContent = `Creates a "Windows settings" configuration with the ${plural(b.checks.length, 'setting')} in ${b.name}. You can change or pause it later under Configurations.`;
+    checkList($('bld-groups'), state.groups.map((g) => ({ id: g.id, text: g.name, sub: plural(g.deviceCount ?? 0, 'PC') })), new Set(), 'bl-group');
+    checkList($('bld-smart'), (state.smartGroups ?? []).map((g) => ({ id: g.id, text: g.name, sub: plural(g.devices ?? 0, 'PC') })), new Set(), 'bl-smart');
+    $('bld-smart').closest('.cf-smart-wrap').hidden = !(state.smartGroups ?? []).length;
+    $('bld-missing').checked = false;
+    const risky = b.checks.filter((c) => ['block-ms-accounts', 'smb-signing', 'uac-users-no-elevate', 'lsa-protection'].includes(c.setting)).map((c) => c.title);
+    $('bld-warn').hidden = risky.length === 0;
+    $('bld-warn').textContent = risky.length
+      ? `Try it on a test group first. These can change how people work: ${risky.join('; ')}.` : '';
+    openDrawer($('bl-deploy'), `Deploy ${b.name}`, { wide: true });
+  }
+  $('bld-close').addEventListener('click', () => closeDrawer());
+  $('bl-deploy').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!deploying) return;
+    const targets = [
+      ...[...$('bld-groups').querySelectorAll('input:checked')].map((x) => ({ kind: 'group', id: x.value })),
+      ...[...$('bld-smart').querySelectorAll('input:checked')].map((x) => ({ kind: 'smart', id: x.value })),
+    ];
+    const r = await api(`baselines/${deploying.id}/configuration`, { method: 'POST', body: JSON.stringify({ targets, onlyMissing: $('bld-missing').checked }) });
+    closeDrawer();
+    toast(targets.length ? `Created ${r.name} and deployed it. PCs apply it at their next check-in.` : `Created ${r.name}. It isn't deployed yet: review it under Configurations.`, 'ok');
+    loadBaselines();
+  });
 
   async function loadVulnerabilities() {
     try { vulnReport = await api('vulnerabilities'); } catch { return; }

@@ -518,6 +518,39 @@ public sealed class Database
             history.ExecuteNonQuery();
         }
 
+        // Version 0.13: settings a PC found changed and put back.
+        using (var drift = connection.CreateCommand())
+        {
+            drift.CommandText = """
+                CREATE TABLE IF NOT EXISTS policy_drift (
+                    id         INTEGER PRIMARY KEY,
+                    device_id  TEXT NOT NULL,
+                    at         TEXT NOT NULL,
+                    value_key  TEXT NOT NULL,
+                    setting    TEXT
+                );
+                CREATE INDEX IF NOT EXISTS policy_drift_at ON policy_drift (at);
+                CREATE INDEX IF NOT EXISTS policy_drift_value ON policy_drift (device_id, value_key, at);
+                """;
+            drift.ExecuteNonQuery();
+        }
+
+        // Version 0.13: groups chosen by rules.
+        using (var smart = connection.CreateCommand())
+        {
+            smart.CommandText = """
+                CREATE TABLE IF NOT EXISTS smart_groups (
+                    id          INTEGER PRIMARY KEY,
+                    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    match       TEXT NOT NULL,
+                    rules       TEXT NOT NULL,
+                    updated_at  TEXT NOT NULL,
+                    updated_by  TEXT NOT NULL
+                );
+                """;
+            smart.ExecuteNonQuery();
+        }
+
         // Version 0.13: risky actions waiting for a second admin.
         using (var requests = connection.CreateCommand())
         {

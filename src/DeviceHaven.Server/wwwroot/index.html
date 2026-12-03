@@ -188,6 +188,7 @@
         <a href="#defender" data-view="defender"><svg class="i"><use href="#i-shield"/></svg>Defender <span id="nav-threats" class="badge warn" hidden></span></a>
         <a href="#groups" data-view="groups"><svg class="i"><use href="#i-layers"/></svg>Groups</a>
         <a href="#configurations" data-view="configurations" class="full-admin-only"><svg class="i"><use href="#i-sliders"/></svg>Configurations</a>
+        <a href="#baselines" data-view="baselines"><svg class="i"><use href="#i-badge-check"/></svg>Baselines <span id="nav-drift" class="badge warn" hidden></span></a>
       </div>
       <div class="nav-group">
         <div class="nav-title">Automation</div>
@@ -457,6 +458,34 @@
             <thead><tr><th>Group</th><th>PCs</th><th>Windows updates</th><th>App updates</th><th>Installs and restarts</th><th>Configurations</th><th></th></tr></thead>
             <tbody id="groups"></tbody>
           </table></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Smart groups</h2><p class="muted small">PCs chosen by rules, such as model, Windows build, IP range, tag or installed app. PCs join and leave as they change. Deploy configurations and baselines to them.</p></div>
+            <button type="button" class="btn small full-admin-only" id="smart-add"><svg class="i"><use href="#i-plus"/></svg>New smart group</button></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Smart group</th><th>Rules</th><th>PCs</th><th>Configurations</th><th></th></tr></thead>
+            <tbody id="smart-groups"></tbody>
+          </table></div>
+          <div id="no-smart-groups" class="empty-state" hidden><svg class="i"><use href="#i-filter"/></svg><strong>No smart groups yet</strong><span>Make one to aim settings at, say, every Dell laptop still on Windows 11 24H2.</span></div>
+        </div>
+        <form class="dest-form" id="smart-form" hidden>
+          <label>Name <input id="sg-name" required maxlength="64" placeholder="e.g. Laptops behind on Windows"></label>
+          <label>PCs must match
+            <select id="sg-match"><option value="all">All of these rules</option><option value="any">Any of these rules</option></select></label>
+          <div id="sg-rules" class="rule-list"></div>
+          <div class="row-actions left"><button type="button" class="btn small" id="sg-add-rule"><svg class="i"><use href="#i-plus"/></svg>Add a rule</button></div>
+          <div class="callout" id="sg-preview" aria-live="polite"></div>
+          <div class="row-actions left">
+            <button class="btn primary" type="submit" id="sg-save">Save smart group</button>
+            <button class="btn" type="button" id="sg-close">Cancel</button>
+          </div>
+        </form>
+        <div class="dest-form" id="smart-members" hidden>
+          <div class="table-wrap"><table class="dense">
+            <thead><tr><th>PC</th><th>Group</th><th>Windows</th><th>Last seen</th></tr></thead>
+            <tbody id="sm-rows"></tbody>
+          </table></div>
+          <div class="empty-state" id="sm-empty" hidden><strong>No PCs match right now</strong></div>
         </div>
         <form class="dest-form admin-only" id="group-new" hidden>
           <label>Name <input id="ng-name" required maxlength="64" placeholder="e.g. Test PCs"></label>
@@ -996,7 +1025,8 @@
             <fieldset class="toggles">
               <legend>Deploy to</legend>
               <div class="target-grid">
-                <div><strong class="small">Groups</strong><div id="cf-groups" class="check-list"></div></div>
+                <div><strong class="small">Groups</strong><div id="cf-groups" class="check-list"></div>
+                  <div class="cf-smart-wrap"><strong class="small">Smart groups</strong><div id="cf-smart" class="check-list"></div></div></div>
                 <div><strong class="small">Single PCs</strong>
                   <label class="search"><input id="cf-pc-search" type="search" placeholder="Find a PC" aria-label="Find a PC to deploy to"></label>
                   <div id="cf-pcs" class="check-list scroll"></div></div>
@@ -1006,7 +1036,8 @@
               <legend>Leave out</legend>
               <small>Excluded groups and PCs don't get it, even when a group above includes them.</small>
               <div class="target-grid">
-                <div><strong class="small">Groups</strong><div id="cf-ex-groups" class="check-list"></div></div>
+                <div><strong class="small">Groups</strong><div id="cf-ex-groups" class="check-list"></div>
+                  <div class="cf-smart-wrap"><strong class="small">Smart groups</strong><div id="cf-ex-smart" class="check-list"></div></div></div>
                 <div><strong class="small">Single PCs</strong>
                   <label class="search"><input id="cf-ex-search" type="search" placeholder="Find a PC" aria-label="Find a PC to leave out"></label>
                   <div id="cf-ex-pcs" class="check-list scroll"></div></div>
@@ -1332,6 +1363,55 @@
       </section>
 
       <!-- Defender -->
+      <section id="view-baselines" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Security baselines</h1><p>How your PCs measure up to Microsoft's and CIS's recommended Windows security settings, and which settings something on a PC changed back.</p></div>
+        </div>
+        <div class="baseline-cards" id="bl-cards"></div>
+        <div class="card" id="bl-detail-card" hidden>
+          <div class="card-head"><div><h2 id="bl-detail-title">PCs</h2><p class="muted small" id="bl-detail-note"></p></div>
+            <div class="row-actions">
+              <select id="bl-filter" class="group-select" aria-label="Show">
+                <option value="">Every PC</option><option value="short">Missing settings</option><option value="pending">Not applied yet</option><option value="drift">Changed back in 30 days</option>
+              </select>
+              <label class="search"><span class="sr">Find a PC</span><input type="search" id="bl-search" placeholder="Find a PC"></label>
+            </div></div>
+          <div class="table-wrap"><table class="dense">
+            <thead><tr><th>PC</th><th>Group</th><th>Meets</th><th>Status</th><th>Missing</th><th>Changed back</th><th>Last seen</th></tr></thead>
+            <tbody id="bl-rows"></tbody>
+          </table></div>
+          <div class="empty-state" id="bl-empty" hidden><strong>No PCs to show</strong></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Changed back</h2><p class="muted small">Settings DeviceHaven found changed on a PC and put back, in the last 30 days. The same setting changing again and again usually means another tool or Group Policy is fighting DeviceHaven's.</p></div></div>
+          <div class="table-wrap"><table class="dense">
+            <thead><tr><th>When</th><th>PC</th><th>Setting</th></tr></thead>
+            <tbody id="drift-rows"></tbody>
+          </table></div>
+          <div class="empty-state" id="drift-empty" hidden><svg class="i"><use href="#i-circle-check"/></svg><strong>Nothing changed back</strong><span>Every PC kept DeviceHaven's settings.</span></div>
+        </div>
+
+        <form class="dest-form" id="bl-deploy" hidden>
+          <p id="bld-intro"></p>
+          <fieldset class="toggles">
+            <legend>Deploy to</legend>
+            <div class="target-grid">
+              <div><strong class="small">Groups</strong><div id="bld-groups" class="check-list"></div></div>
+              <div class="cf-smart-wrap"><strong class="small">Smart groups</strong><div id="bld-smart" class="check-list"></div></div>
+            </div>
+            <small>Choose nothing to create it without deploying it, so you can review it under Configurations first.</small>
+          </fieldset>
+          <label class="check"><input type="checkbox" id="bld-missing"> Only settings some PCs don't already get</label>
+          <div class="callout warn small" id="bld-warn"></div>
+          <div class="row-actions left">
+            <button class="btn primary" type="submit">Create configuration</button>
+            <button class="btn" type="button" id="bld-close">Cancel</button>
+          </div>
+        </form>
+        <div class="dest-form" id="bl-checks" hidden><ul class="baseline-checks" id="blc-list"></ul>
+          <p class="muted small">These are the parts of the published baseline that DeviceHaven can set and check on PCs, not the whole document. For a formal audit, use Microsoft's Policy Analyzer or CIS-CAT.</p></div>
+      </section>
+
       <section id="view-vulnerabilities" class="view" hidden>
         <div class="page-head">
           <div><h1>Vulnerabilities</h1><p>Known security flaws in Windows and common apps on your PCs. Actively exploited ones are being used in real attacks, so they come first.</p></div>

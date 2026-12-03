@@ -287,7 +287,8 @@ public sealed class AgentWorker : BackgroundService
             {
                 var report = _security.ApplyPolicy(wanted);
                 var previous = state.PolicyResult;
-                var changed = previous is null || previous.Hash != report.Hash || previous.Applied != report.Applied || previous.Failed != report.Failed;
+                var changed = previous is null || previous.Hash != report.Hash || previous.Applied != report.Applied || previous.Failed != report.Failed
+                    || report.Corrected is { Count: > 0 };
                 state = _store.Update(s =>
                 {
                     s.PolicyResult = report;

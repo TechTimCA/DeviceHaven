@@ -864,3 +864,33 @@ body.technician .full-admin-only { display: none !important; }
 #approvals details { margin-top: 4px; }
 #approvals details pre { max-height: 220px; overflow: auto; margin-top: 6px; }
 #np-groups, #sc-groups { margin-top: 6px; }
+
+/* ---------- Smart groups ---------- */
+.rule-list { display: grid; gap: 8px; }
+.rule-row { display: grid; grid-template-columns: minmax(150px, 1.1fr) minmax(120px, .9fr) minmax(140px, 1.2fr) auto; gap: 8px; align-items: center; }
+.rule-row select, .rule-row input { width: 100%; }
+.sg-value-wrap { display: block; min-width: 0; }
+@media (max-width: 640px) { .rule-row { grid-template-columns: 1fr 1fr; } .sg-value-wrap { grid-column: 1 / 2; } }
+.cf-smart-wrap { margin-top: 12px; }
+.cf-smart-wrap[hidden] { display: none; }
+
+/* ---------- Security baselines ---------- */
+.baseline-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-bottom: 18px; }
+.baseline-card { border-top: 3px solid var(--line); }
+.baseline-card.open { border-top-color: var(--accent); }
+.baseline-card h2 { margin: 0; }
+.baseline-card .muted.small { margin: 2px 0 0; }
+.baseline-card > p.small { margin: 0; color: var(--ink-2); }
+.baseline-numbers { display: flex; flex-wrap: wrap; gap: 6px 22px; }
+.baseline-numbers .big { font-size: 24px; font-weight: 650; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.baseline-numbers .warn-num { color: var(--warn); }
+.meter { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.meter .fill { display: block; height: 100%; border-radius: 99px; background: var(--ok); }
+.meter .fill.warn { background: var(--warn); }
+.meter .fill.bad { background: var(--bad); }
+.ok-text { color: var(--ok); font-weight: 600; }
+.baseline-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.baseline-checks ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; font-size: 13.5px; }
+.target-grid > .cf-smart-wrap { margin-top: 0; }
+.baseline-card .row-actions { margin-top: auto; }
+.baseline-numbers > div { white-space: nowrap; }

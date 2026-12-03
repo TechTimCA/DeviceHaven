@@ -145,6 +145,7 @@ public static class TargetKinds
 {
     public const string Group = "group";
     public const string Device = "device";
+    public const string Smart = "smart";
 }
 
 /// <summary>Who a configuration is for: a group or one PC; Exclude takes a PC (or a whole group) back out.</summary>
@@ -245,12 +246,21 @@ public sealed partial class Store
         return cmd.ExecuteNonQuery() == 1;
     }
 
-    /// <summary>Whether a configuration is aimed at this PC: targeted by its group or by name, and not excluded either way.</summary>
-    public static bool Targets(Configuration config, Guid deviceId, long groupId)
+    /// <summary>
+    /// Whether a configuration is aimed at this PC: targeted by its group, a smart group it's in, or by name,
+    /// and not excluded any of those ways.
+    /// </summary>
+    public static bool Targets(Configuration config, Guid deviceId, long groupId, IReadOnlySet<long>? smart = null)
     {
         var device = deviceId.ToString();
         var group = groupId.ToString(CultureInfo.InvariantCulture);
-        bool Is(ConfigurationTarget t) => t.Kind == TargetKinds.Device ? string.Equals(t.Id, device, StringComparison.OrdinalIgnoreCase) : t.Kind == TargetKinds.Group && t.Id == group;
+        bool Is(ConfigurationTarget t) => t.Kind switch
+        {
+            TargetKinds.Device => string.Equals(t.Id, device, StringComparison.OrdinalIgnoreCase),
+            TargetKinds.Group => t.Id == group,
+            TargetKinds.Smart => smart is not null && long.TryParse(t.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && smart.Contains(id),
+            _ => false,
+        };
         var targets = config.Targets;
         return !targets.Any(t => t.Exclude && Is(t)) && targets.Any(t => !t.Exclude && Is(t));
     }
@@ -263,7 +273,9 @@ public sealed partial class Store
     {
         var policy = groupPolicy;
         var stamp = new List<string>();
-        foreach (var config in (configurations ?? ListConfigurations()).Where(x => !x.Paused && Targets(x, deviceId, groupId))
+        configurations ??= ListConfigurations();
+        var smart = configurations.Any(x => !x.Paused && x.Targets.Any(t => t.Kind == TargetKinds.Smart)) ? SmartGroupsOf(deviceId) : null;
+        foreach (var config in configurations.Where(x => !x.Paused && Targets(x, deviceId, groupId, smart))
                      .OrderBy(x => x.Priority).ThenBy(x => x.Id))
         {
             policy = ConfigurationTypes.Merge(policy, config.Type, config.Settings);
