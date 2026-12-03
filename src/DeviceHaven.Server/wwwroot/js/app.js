@@ -284,7 +284,7 @@
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'Technicians',
-    audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities',
+    audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals',
   };
   const oldViews = { console: 'overview', messages: 'devices' };
 
@@ -325,6 +325,7 @@
     if (view === 'security') loadSecurity();
     if (view === 'defender') loadDefender();
     if (view === 'vulnerabilities') loadVulnerabilities();
+    if (view === 'approvals') loadApprovals();
     if (view === 'backup') loadBackup();
   }
 
@@ -459,11 +460,15 @@
     $('nav-alerts').hidden = problems.length === 0;
   }
 
+  /** Admins and technicians can work on PCs; only admins change groups, configurations and settings. */
+  const canAct = () => state.me?.role === 'admin' || state.me?.role === 'technician';
+  const isFullAdmin = () => state.me?.role === 'admin';
+
   // ---------- Overview ----------
 
   async function loadOverview() {
     renderOverview();
-    if (state.me?.role !== 'admin') return;
+    if (!isFullAdmin()) return;
     try { renderActivity(await api('audit?take=7')); } catch { /* shown elsewhere */ }
   }
 
@@ -543,7 +548,7 @@
   $('search').addEventListener('input', renderDevices);
 
   function deviceMenu(d, anchor) {
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     return [
       { label: 'Open', icon: 'chevron-right', href: `#device/${d.id}` },
       admin ? { label: 'Remote screen', icon: 'screen-share', onclick: () => openRemote(d, false) } : null,
@@ -647,7 +652,7 @@
   }
 
   function renderDeviceHead(rows) {
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const all = el('input', { type: 'checkbox', id: 'dv-all', 'aria-label': 'Select every PC in the list' });
     all.checked = rows.length > 0 && rows.every((d) => selected.has(d.id));
     all.indeterminate = !all.checked && rows.some((d) => selected.has(d.id));
@@ -707,7 +712,7 @@
 
     const { rows } = deviceRows();
     for (const id of [...selected]) if (!active.some((d) => d.id === id)) selected.delete(id);
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const shown = deviceLayout.columns.map((k) => columnByKey.get(k));
     renderDeviceHead(rows);
     $('devices').replaceChildren(...rows.map((d) => {
@@ -776,7 +781,7 @@
   async function openViewsMenu(anchor) {
     await loadViews();
     const me = state.me?.name?.toLowerCase();
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const canDelete = currentView && (currentView.owner.toLowerCase() === me || (currentView.shared && admin));
     openMenu(anchor, [
       { label: 'Views' },
@@ -814,7 +819,7 @@
     e.preventDefault();
     const name = $('vf-name').value.trim();
     if (!name) return;
-    await saveView(name, state.me?.role === 'admin' && $('vf-shared').checked);
+    await saveView(name, isFullAdmin() && $('vf-shared').checked);
     closeDrawer();
   });
   $('vf-cancel').addEventListener('click', () => closeDrawer());
@@ -1021,7 +1026,7 @@
     const wins = state.updates.filter((u) => u.kind === 'windows');
     const devicesCell = (u) => el('td', { title: u.devices.map((d) => d.hostname).join(', ') },
       u.devices.length === 1 ? u.devices[0].hostname : `${u.devices.length} PCs`);
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const declineItems = async (u, on) => {
       if (on && !await ask(`Decline ${u.title}?`, 'It stops showing as waiting and no group rule approves it. PCs that were already sent it keep it. You can undo this.', { ok: 'Decline' })) return;
       await api(on ? 'updates/decline' : 'updates/undecline', { method: 'POST', body: JSON.stringify({ items: [{ kind: u.kind, key: u.key }] }) });
@@ -1097,7 +1102,7 @@
 
   async function loadGroups() {
     [state.groups, state.configurations] = await Promise.all([api('groups'), api('configurations').catch(() => state.configurations ?? [])]);
-    const admin = state.me?.role === 'admin';
+    const admin = isFullAdmin();
     $('groups').replaceChildren(...state.groups.map((g) => {
       const policies = (g.policy.settings?.length ?? 0) + (g.policy.registry?.length ?? 0);
       const extras = [g.policy.adminPassword?.enabled ? 'Admin password' : null, g.policy.remoteUnattended ? 'Unattended remote' : null,
@@ -1145,7 +1150,7 @@
   function syncGroupForm() {
     $('gf-window').hidden = !$('gf-window-on').checked;
     $('gf-list-wrap').hidden = $('gf-apps').value !== 'listed';
-    const readOnly = state.me?.role !== 'admin';
+    const readOnly = !isFullAdmin();
     $('gf-win-days').disabled = readOnly || $('gf-win').value === 'off';
     $('gf-drivers').disabled = readOnly || $('gf-win').value === 'off';
     $('gf-app-days').disabled = readOnly || $('gf-apps').value === 'off';
@@ -1181,7 +1186,7 @@
   async function fillPolicySettings(chosen) {
     policyCatalog ??= await api('policy-catalog');
     const picked = new Map(chosen.map((e) => { const i = e.indexOf('='); return i < 0 ? [e, null] : [e.slice(0, i), e.slice(i + 1)]; }));
-    const readOnly = state.me?.role !== 'admin';
+    const readOnly = !isFullAdmin();
     const groups = [...new Set(policyCatalog.map((t) => t.group))];
     $('gf-settings').replaceChildren(...groups.map((g) => {
       const items = policyCatalog.filter((t) => t.group === g);
@@ -1250,7 +1255,7 @@
   $('gfc-store').replaceChildren(...Object.entries(certStores).map(([v, t]) => el('option', { value: v }, t)));
 
   function extraRow(iconName, title, detail, onRemove, badge = null) {
-    const canEdit = state.me?.role === 'admin';
+    const canEdit = isFullAdmin();
     return el('div', { class: 'item-row' },
       el('span', { class: 'item-icon' }, icon(iconName)),
       el('div', { class: 'item-text' }, el('strong', {}, title, badge), el('span', { class: 'muted small' }, detail)),
@@ -1444,7 +1449,7 @@
     $('gf-end').value = w.endHour;
     const waiting = [...new Set(state.updates.filter((u) => u.kind === 'app').map((u) => u.key))];
     $('gf-list-hint').textContent = waiting.length ? `Apps with updates waiting right now: ${waiting.slice(0, 12).join(', ')}` : '';
-    const readOnly = state.me?.role !== 'admin';
+    const readOnly = !isFullAdmin();
     $('group-form').querySelectorAll('input, select, textarea, button[type=submit]').forEach((x) => { if (readOnly) x.disabled = true; });
     syncGroupForm();
     if (!inDrawer($('group-form'))) openDrawer($('group-form'), g.name, { wide: true, onClose: () => { editing = null; } });
@@ -1514,7 +1519,7 @@
 
   async function loadAlerts() {
     const a = state.alerts = await api('alerts');
-    const admin = state.me?.role === 'admin';
+    const admin = isFullAdmin();
     $('problems').replaceChildren(...a.active.map((p) => clickableRow(el('tr', {},
       el('td', {}, el('a', { class: 'name', href: `#device/${p.deviceId}` }, p.hostname)),
       el('td', {}, kindNames[p.kind] ?? p.title),
@@ -1689,7 +1694,7 @@
 
   async function loadCatalog() {
     const data = state.catalog = await api('catalog');
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     $('catalog').replaceChildren(...data.apps.map((a) => {
       const self = el('input', { type: 'checkbox', class: 'switch', 'aria-label': `Self-service for ${a.name}` });
       self.checked = a.selfService;
@@ -1777,7 +1782,7 @@
   async function loadImaging() {
     imaging = await api('imaging');
     if (!state.groups.length) state.groups = await api('groups');
-    const admin = state.me?.role === 'admin';
+    const admin = isFullAdmin();
     $('iso-space').textContent = `${gb(imaging.freeBytes)} free on the server`;
     $('isos').replaceChildren(...imaging.sources.map((s) => el('tr', {},
       el('td', { class: 'name', title: `SHA-256 ${s.sha256}` }, s.name, el('div', { class: 'muted small' }, s.fileName)),
@@ -2104,7 +2109,7 @@
     const [list] = await Promise.all([api('configurations'), state.groups.length ? null : api('groups').then((g) => { state.groups = g; }),
       state.devices.length ? null : api('devices').then((d) => { state.devices = d; })]);
     state.configurations = list;
-    const admin = state.me?.role === 'admin';
+    const admin = isFullAdmin();
     const types = ['all', ...Object.keys(configTypes).filter((t) => list.some((c) => c.type === t))];
     if (!types.includes(configFilter)) configFilter = 'all';
     $('cf-filter').replaceChildren(...types.map((t) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(t === configFilter),
@@ -2221,7 +2226,7 @@
     filterList($('cf-ex-search'), $('cf-ex-pcs'));
     $('cf-priority').value = String(c?.priority >= 90 ? 90 : c?.priority <= 10 ? 10 : 50);
     $('cf-paused').checked = !!c?.paused;
-    const readOnly = state.me?.role !== 'admin';
+    const readOnly = !isFullAdmin();
     $('config-form').querySelectorAll('input, select, textarea, button').forEach((x) => { if (readOnly && x.id !== 'cf-close') x.disabled = true; });
     drawerTitle(c?.id ? c.name : `New configuration: ${configTypes[type].name}`);
     syncGroupForm();
@@ -2265,7 +2270,7 @@
     $('cs-summary').replaceChildren(el('p', { class: 'muted' }, full.devices.length
       ? `${full.typeName}, deployed to ${plural(full.devices.length, 'PC')}: ${n.applied} applied, ${n.pending} pending, ${n.failed} failed.`
       : 'It isn\'t deployed to any PC yet.'),
-      state.me?.role === 'admin' ? el('div', { class: 'row-actions left' }, el('button', { type: 'button', class: 'btn', onclick: () => { configAction(c, 'reapply'); closeDrawer(); } }, icon('refresh-cw'), 'Re-apply everywhere')) : null);
+      isFullAdmin() ? el('div', { class: 'row-actions left' }, el('button', { type: 'button', class: 'btn', onclick: () => { configAction(c, 'reapply'); closeDrawer(); } }, icon('refresh-cw'), 'Re-apply everywhere')) : null);
     $('cs-devices').replaceChildren(...full.devices.map((d) => el('tr', {},
       el('td', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname)),
       el('td', {}, d.group),
@@ -2322,7 +2327,7 @@
     const r = vulnReport;
     if (!r) return;
     const s = r.summary;
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const stat = (name, label, value, cls, note) => el('div', { class: 'card stat' }, el('div', { class: 'label' }, icon(name), label), el('div', { class: `value ${cls}` }, value), el('div', { class: 'note' }, note));
     $('vu-stats').replaceChildren(
       stat('monitor', 'PCs affected', `${s.affected}`, s.affected ? 'warn' : s.hasData ? 'ok' : '', `Of ${plural(s.devices, 'PC')}`),
@@ -2395,7 +2400,7 @@
 
   function openVulnDetail(f, x) {
     const devices = f ? f.deviceList : x.devices;
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const product = f ? f.product : x.product;
     const name = f ? f.productName : x.productName;
     const canFix = admin && (product.startsWith('windows:') || (f ? f.winget : r0(product)?.winget));
@@ -2480,7 +2485,7 @@
         el('p', { class: 'muted small' }, 'In this PC\'s Windows build and the apps DeviceHaven checks. Actively exploited ones first.'))),
       body);
     api(`devices/${d.id}/vulnerabilities`).then((v) => {
-      const admin = state.me?.role === 'admin';
+      const admin = canAct();
       const notes = [];
       if (v.windowsSupported === false) notes.push(el('div', { class: 'callout warn' }, icon('triangle-alert'), el('div', {}, `Windows build ${v.windowsBuild} no longer gets security fixes from Microsoft. Upgrade it to a supported version.`)));
       if (!v.hasData) { body.replaceChildren(el('div', { class: 'empty-state' }, icon('clock'), el('strong', {}, 'No vulnerability data yet'), el('span', {}, 'See the Vulnerabilities page.'))); return; }
@@ -2575,7 +2580,8 @@
     const d = lostDevice;
     if (!d) return;
     if (!await ask(`Erase ${d.hostname}?`, 'Windows resets to factory settings and everything on the PC is removed. This can\'t be undone.', { ok: 'Erase this PC', danger: true })) return;
-    await api(`devices/${d.id}/wipe`, { method: 'POST', body: JSON.stringify({ confirm: $('lf-confirm').value.trim() }) });
+    const r = await api(`devices/${d.id}/wipe`, { method: 'POST', body: JSON.stringify({ confirm: $('lf-confirm').value.trim() }) });
+    if (r?.request) { toast(r.message, 'ok', true); loadApprovalBadge(); closeDrawer(); return; }
     toast(`${d.hostname} will reset ${isOnline(d) ? 'in about a minute' : 'when it next comes online'}.`, 'ok');
     closeDrawer();
     openDevice(d.id);
@@ -2635,7 +2641,7 @@
     if (!state.devices.length) state.devices = await api('devices');
     Object.assign(auChoices, { scripts, library, apps: catalog.apps, packages: packages.packages });
     state.automations = data.rules;
-    const admin = state.me?.role === 'admin';
+    const admin = isFullAdmin();
     $('automations').replaceChildren(...data.rules.map((r) => clickableRow(el('tr', {},
       el('td', {}, el('span', { class: 'name' }, r.spec.name), r.spec.enabled ? null : el('span', { class: 'pill paused' }, 'Paused')),
       el('td', {}, triggerText(r.spec.trigger)),
@@ -2704,7 +2710,7 @@
     $('au-example-wrap').hidden = !!rule;
     $('au-example').value = starter ? String(automationStarters.indexOf(starter)) : '';
     fillAutomation(rule ? rule.spec : starter ?? { name: '', enabled: true, trigger: { kind: 'problem', problemKind: 'low_disk' }, actions: [{ kind: 'library', target: 'clean-temp' }], cooldownMinutes: 60 });
-    const readOnly = state.me?.role !== 'admin';
+    const readOnly = !isFullAdmin();
     $('automation-form').querySelectorAll('input, select, textarea, button').forEach((x) => { if (readOnly && x.id !== 'au-cancel') x.disabled = true; });
     openDrawer($('automation-form'), rule ? rule.spec.name : 'New automation', { wide: true, onClose: () => { editingAutomation = null; } });
   }
@@ -2860,7 +2866,7 @@
     state.packages = packages.packages;
     state.schedules = data.schedules;
     $('sj-zone').textContent = `Times are in the server's time zone: ${data.timeZone}.`;
-    const admin = state.me?.role === 'admin';
+    const admin = isFullAdmin();
     const runNow = async (j) => {
       if (!await ask(`Run "${j.name}" now?`, `On ${targetText(j.targets)}.`, { ok: 'Run now' })) return;
       const r = await api(`schedules/${j.id}/run`, { method: 'POST' });
@@ -3052,7 +3058,7 @@
     const data = await api('packages');
     state.packages = data.packages;
     state.packageMaxMB = data.maxMB;
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     $('packages').replaceChildren(...data.packages.map((p) => clickableRow(el('tr', {},
       el('td', { class: 'name' }, p.name),
       el('td', {}, p.version),
@@ -3238,7 +3244,7 @@
 
   async function loadScripts() {
     state.scripts = await api('scripts');
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     $('scripts').replaceChildren(...state.scripts.map((s) => clickableRow(el('tr', {},
       el('td', { class: 'name' }, s.name),
       el('td', {}, s.description ?? el('span', { class: 'muted' }, '–')),
@@ -3282,7 +3288,7 @@
   }
   async function renderLibrary() {
     const all = await loadLibrary();
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const cats = ['All', ...new Set(all.map((x) => x.category))];
     $('sl-cats').replaceChildren(...cats.map((c) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(c === libraryCategory),
       onclick: () => { libraryCategory = c; renderLibrary(); } }, c, ' ', el('span', { class: 'count' }, c === 'All' ? all.length : all.filter((x) => x.category === c).length))));
@@ -3393,6 +3399,7 @@
     if (!await ask(`Run "${name}" on ${plural(count, 'PC')}?`, 'It runs as SYSTEM, with full control of each PC.', { ok: 'Run now' })) return;
     const r = await api('scripts/run', { method: 'POST', body: JSON.stringify({ name, body: $('sf-body').value, timeoutSeconds: Number($('sf-timeout').value), deviceIds }) });
     closeDrawer();
+    if (r?.request) { toast(r.message, 'ok', true); loadApprovalBadge(); return; }
     if ($('view-scripts').hidden) location.hash = 'scripts';
     setTimeout(() => showScriptResults(name, r.jobs), 0);
   });
@@ -4149,7 +4156,7 @@
 
   function assetCard(d) {
     const a = assetOf(d.id);
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const edit = admin ? el('button', { type: 'button', class: 'btn small', onclick: () => editAsset(d) }, icon('pencil'), a ? 'Edit' : 'Add details') : null;
     if (!a) {
       return el('div', { class: 'card' }, el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'Asset'), el('p', { class: 'muted small' }, 'Who has it, where it is, and its warranty.')), edit),
@@ -4366,7 +4373,7 @@
 
   async function loadDefender() {
     const r = await api('defender');
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const reporting = r.devices.filter((d) => d.report && !d.report.error);
     const stat = (name, label, value, cls, note) => el('div', { class: 'card stat' }, el('div', { class: 'label' }, icon(name), label), el('div', { class: `value ${cls}` }, value), el('div', { class: 'note' }, note));
     $('df-stats').replaceChildren(
@@ -4412,7 +4419,7 @@
     const box = el('div', {});
     api('defender').then((r) => {
       const rep = r.devices.find((x) => x.id === d.id)?.report;
-      const admin = state.me?.role === 'admin';
+      const admin = canAct();
       if (!rep) { box.replaceChildren(cardWith('Microsoft Defender', null, el('p', { class: 'empty' }, 'Not reported yet. PCs need agent 0.11 or newer.'))); return; }
       if (rep.error) { box.replaceChildren(cardWith('Microsoft Defender', null, el('p', { class: 'empty' }, `Not available: ${rep.error}`))); return; }
       const row = (label, value) => [el('span', {}, label), el('span', {}, value)];
@@ -4495,7 +4502,7 @@
     if (pageDevice !== id || $('view-device').hidden) return;
     const d = detail.device;
     const inv = detail.inventory;
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const on = isOnline(d);
     document.title = `${d.hostname} | DeviceHaven`;
 
@@ -4587,7 +4594,7 @@
   }
 
   function overviewPane(d, inv, detail, probs) {
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const facts = el('div', { class: 'facts' },
       fact('Operating system', inv ? `${inv.osName} ${inv.osBuild ?? ''}`.trim() : d.osName),
       fact('Manufacturer', inv?.manufacturer),
@@ -4643,7 +4650,7 @@
   }
 
   function securityPane(d, r) {
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const checks = r.checks.filter((c) => c.passed !== null).sort((a, b) => a.passed - b.passed);
     const parts = [];
     const res = r.policy.result;
@@ -4697,7 +4704,7 @@
   }
 
   function updatesPane(d, upd) {
-    const admin = state.me?.role === 'admin';
+    const admin = canAct();
     const waiting = upd.updates.filter((u) => u.approvalStatus !== 'approved' && u.approvalStatus !== 'declined');
     const head = el('div', { class: 'card-head' },
       el('div', {}, el('h2', {}, upd.updates.length ? `${plural(upd.updates.length, 'update')} waiting` : 'Up to date'),
@@ -4820,7 +4827,7 @@
     const u = state.agentUpdates = await api('agent-updates');
     $('au-version').textContent = u.available ? `Agent ${u.available.version}` : 'None (this server carries no agent installer)';
     $('au-outdated').textContent = u.available ? `${u.outdated} of ${u.total}` : '–';
-    document.querySelectorAll('input[name=au-mode]').forEach((r) => { r.checked = r.value === u.mode; r.disabled = state.me?.role !== 'admin'; });
+    document.querySelectorAll('input[name=au-mode]').forEach((r) => { r.checked = r.value === u.mode; r.disabled = !isFullAdmin(); });
   }
 
   $('agent-update-form').addEventListener('submit', async (e) => {
@@ -4857,7 +4864,7 @@
       $('sa-port').textContent = state.server.agentPort ? String(state.server.agentPort) : 'Off';
       $('sa-console').textContent = state.server.consoleNetworks === 'anywhere' ? 'Anywhere' : 'Your home network, Tailscale and VPN only';
       $('sa-internet').value = state.server.internetUrl ?? '';
-      $('sa-internet').disabled = state.me?.role !== 'admin';
+      $('sa-internet').disabled = !isFullAdmin();
     }
     $('set-live').checked = state.settings.liveConnection !== false;
     $('set-n-updates').checked = state.settings.notifyUpdates !== false;
@@ -5011,7 +5018,7 @@
         const out = el('code', {}, '');
         return el('tr', {},
           el('td', {}, el('span', { class: 'name' }, k.hostname), el('span', { class: 'sub-line' }, `Drive ${k.volume}, key ID ${k.protectorId}${k.removedAt ? ' (replaced)' : ''}`), out),
-          el('td', { class: 'actions-cell' }, state.me?.role === 'admin' ? el('button', { class: 'btn small', type: 'button', onclick: async () => { out.textContent = (await revealKey(k.deviceId, k.protectorId)) ?? ''; } }, icon('eye'), 'Show key') : null));
+          el('td', { class: 'actions-cell' }, canAct() ? el('button', { class: 'btn small', type: 'button', onclick: async () => { out.textContent = (await revealKey(k.deviceId, k.protectorId)) ?? ''; } }, icon('eye'), 'Show key') : null));
       })))));
   });
   $('key-open').addEventListener('click', () => { $('key-results').replaceChildren(); $('key-id').value = ''; openDrawer($('key-find'), 'Find a BitLocker recovery key'); });
@@ -5140,6 +5147,12 @@
   async function startAuth() {
     let status;
     try { status = await authCall('status'); } catch (e) { authShow('f-login', e.message); return; }
+    $('li-ms').hidden = !status.microsoft;
+    // Back from Microsoft with a problem: say what it was, once.
+    const params = new URLSearchParams(location.search);
+    const msError = params.get('signin_error');
+    if (msError) history.replaceState(null, '', location.pathname + location.hash);
+    if (msError && !status.stage) { authShow('f-login', msError); return; }
     if (status.setupRequired) {
       $('su-code-wrap').hidden = status.setupAllowedHere;
       $('su-code').required = !status.setupAllowedHere;
@@ -5208,41 +5221,185 @@
   async function enterConsole() {
     state.me = await api('me');
     $('me-name').textContent = state.me.name;
-    $('me-role').textContent = state.me.role === 'admin' ? 'Admin' : 'Read-only';
+    $('me-role').textContent = { admin: 'Admin', technician: state.me.groups ? 'Technician (some groups)' : 'Technician' }[state.me.role]
+      ?? (state.me.groups ? 'Read-only (some groups)' : 'Read-only');
     $('me-avatar').textContent = state.me.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?';
     $('me-avatar').title = state.me.name;
     $('pw-user').value = state.me.name;
-    $('nav-people').hidden = state.me.role !== 'admin';
-    document.body.classList.toggle('read-only', state.me.role !== 'admin');
+    $('nav-people').hidden = !isFullAdmin();
+    document.body.classList.toggle('read-only', !canAct());
+    document.body.classList.toggle('technician', state.me.role === 'technician');
     $('auth').hidden = true;
     $('shell').hidden = false;
     show(location.hash.slice(1) || 'overview');
     loadDevices();
-    if (!started) { started = true; setInterval(() => { if (state.me) loadDevices(); }, 30000); }
+    loadApprovalBadge();
+    if (!started) { started = true; setInterval(() => { if (state.me) { loadDevices(); loadApprovalBadge(); } }, 30000); }
   }
 
   // ---------- People & access ----------
 
+  const roleNames = { admin: 'Admin', technician: 'Technician', viewer: 'Read-only' };
+  const scopeNames = (ids) => ids.map((id) => state.groups.find((g) => g.id === id)?.name ?? `Group ${id}`).join(', ');
+
   async function loadPeople() {
-    if (state.me?.role !== 'admin') return;
-    const [people, keys] = await Promise.all([api('users'), api('api-keys')]);
+    if (!isFullAdmin()) return;
+    const [people, keys, ms, approvals] = await Promise.all([api('users'), api('api-keys'), api('sign-in/microsoft').catch(() => null), api('requests').catch(() => null)]);
+    if (!state.groups?.length) state.groups = await api('groups');
     $('people').replaceChildren(...people.map((p) => el('tr', {},
       el('td', { class: 'name' }, p.username, p.username === state.me.name ? ' (you)' : ''),
       el('td', {}, el('select', { 'aria-label': `Role for ${p.username}`, onchange: (e) => setRole(p, e.target.value) },
-        el('option', { value: 'admin', ...(p.role === 'admin' ? { selected: '' } : {}) }, 'Admin'),
-        el('option', { value: 'viewer', ...(p.role === 'viewer' ? { selected: '' } : {}) }, 'Read-only'))),
-      el('td', {}, p.mfaEnrolled ? el('span', { class: 'pill ok' }, 'Set up') : el('span', { class: 'pill warn' }, 'Not yet')),
+        ...Object.entries(roleNames).map(([v, n]) => el('option', { value: v, ...(p.role === v ? { selected: '' } : {}) }, n)))),
+      el('td', {}, p.role === 'admin' ? el('span', { class: 'muted' }, 'Every group') : p.scope ? scopeNames(p.scope) : 'Every group'),
+      el('td', {}, p.microsoft ? el('span', { class: 'pill ok' }, 'Microsoft')
+        : p.mfaEnrolled ? el('span', { class: 'pill ok' }, 'Password and code') : el('span', { class: 'pill warn' }, 'Code not set up yet')),
       el('td', {}, p.locked ? el('span', { class: 'pill failed' }, 'Locked after wrong passwords') : p.lastLoginAt ? ago(p.lastLoginAt) : 'Never'),
       el('td', { class: 'actions-cell' }, moreMenu([
-        { label: 'Reset password', icon: 'key-round', onclick: () => resetPassword(p) },
-        { label: 'Reset two-step sign-in', icon: 'shield', onclick: () => resetMfa(p) },
+        p.role === 'admin' ? null : { label: 'Limit to groups', icon: 'layers', onclick: () => openScope(p) },
+        p.microsoft ? null : { label: 'Reset password', icon: 'key-round', onclick: () => resetPassword(p) },
+        p.microsoft ? null : { label: 'Reset two-step sign-in', icon: 'shield', onclick: () => resetMfa(p) },
         p.username === state.me.name ? null : '-',
         p.username === state.me.name ? null : { label: 'Remove', icon: 'trash-2', danger: true, onclick: () => removePerson(p) },
       ], `Actions for ${p.username}`)))));
     $('keys').replaceChildren(...keys.map((k) => el('tr', {},
-      el('td', { class: 'name' }, k.name), el('td', {}, k.role === 'admin' ? 'Admin' : 'Read-only'),
+      el('td', { class: 'name' }, k.name), el('td', {}, roleNames[k.role] ?? k.role),
       el('td', {}, new Date(k.createdAt).toLocaleDateString([], { dateStyle: 'medium' })), el('td', {}, k.lastUsedAt ? ago(k.lastUsedAt) : 'Never'),
       el('td', { class: 'actions-cell' }, moreMenu([{ label: 'Delete key', icon: 'trash-2', danger: true, onclick: () => removeKey(k) }], `Actions for ${k.name}`)))));
+    msSettings = ms;
+    $('ms-summary').textContent = !ms ? '' : ms.enabled && ms.ready
+      ? `On. People from tenant ${ms.tenantId} can sign in with their work account; Entra handles their two-step sign-in.`
+      : 'Off. Let people sign in with their work account from Microsoft Entra ID.';
+    $('ms-edit').lastChild.textContent = ms?.enabled ? 'Change' : 'Set up';
+    approvalSettings = approvals?.settings ?? { wipe: false, scriptPcs: null };
+    const a = approvalSettings;
+    $('ap-summary').textContent = !a.wipe && !a.scriptPcs ? 'Off. Risky actions can wait until another admin approves them.'
+      : `On: ${[a.wipe ? 'erasing a PC' : null, a.scriptPcs ? `scripts on more than ${plural(a.scriptPcs, 'PC')}` : null].filter(Boolean).join(' and ')} need a second admin.`;
+  }
+
+  let msSettings = null;
+  let approvalSettings = null;
+  let scopeFor = null;
+
+  function groupChecks(box, chosen) {
+    box.replaceChildren(...state.groups.map((g) => el('label', { class: 'check' },
+      el('input', { type: 'checkbox', value: g.id, ...(chosen?.includes(g.id) ? { checked: '' } : {}) }), g.name)));
+  }
+
+  function openScope(p) {
+    scopeFor = p;
+    $('sc-intro').textContent = `${p.username} only sees and works on PCs in the groups you pick. Their open sessions end so the change applies straight away.`;
+    $('sc-all').checked = !p.scope;
+    groupChecks($('sc-groups'), p.scope);
+    $('sc-groups').hidden = !p.scope;
+    openDrawer($('scope-form'), `Groups for ${p.username}`);
+  }
+  $('sc-all').addEventListener('change', () => { $('sc-groups').hidden = $('sc-all').checked; });
+  $('sc-cancel').addEventListener('click', () => closeDrawer());
+  $('scope-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const groups = $('sc-all').checked ? null : [...$('sc-groups').querySelectorAll('input:checked')].map((x) => Number(x.value));
+    if (groups && !groups.length) { showNotice('Pick at least one group, or Every group.'); return; }
+    await api(`users/${scopeFor.id}/scope`, { method: 'PUT', body: JSON.stringify({ groups }) });
+    toast(groups ? `${scopeFor.username} is limited to ${scopeNames(groups)}.` : `${scopeFor.username} can see every group.`, 'ok');
+    closeDrawer();
+    loadPeople();
+  });
+
+  $('ms-edit').addEventListener('click', () => {
+    const m = msSettings ?? {};
+    $('ms-on').checked = !!m.enabled;
+    $('ms-tenant').value = m.tenantId ?? '';
+    $('ms-client').value = m.clientId ?? '';
+    $('ms-secret').value = '';
+    $('ms-secret').placeholder = m.secretSet ? 'Saved. Type a new one to replace it' : '';
+    $('ms-admins').value = m.adminGroup ?? '';
+    $('ms-techs').value = m.technicianGroup ?? '';
+    $('ms-viewers').value = m.viewerGroup ?? '';
+    $('ms-redirect').textContent = m.redirectUri ?? `https://${location.host}/api/auth/microsoft/callback`;
+    openDrawer($('ms-form'), 'Sign in with Microsoft', { wide: true });
+  });
+  $('ms-cancel').addEventListener('click', () => closeDrawer());
+  $('ms-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const secret = $('ms-secret').value.trim();
+    const r = await api('sign-in/microsoft', { method: 'PUT', body: JSON.stringify({
+      enabled: $('ms-on').checked, tenantId: $('ms-tenant').value, clientId: $('ms-client').value, clientSecret: secret || null,
+      adminGroup: $('ms-admins').value, technicianGroup: $('ms-techs').value, viewerGroup: $('ms-viewers').value }) });
+    toast(r.enabled ? 'Saved. The sign-in page now shows Sign in with Microsoft. Try it in a private window before you sign out.' : 'Saved. Microsoft sign-in is off.', 'ok', r.enabled);
+    closeDrawer();
+    loadPeople();
+  });
+
+  function syncApprovalForm() { $('ap-scripts-wrap').hidden = !$('ap-scripts-on').checked; }
+  $('ap-scripts-on').addEventListener('change', syncApprovalForm);
+  $('ap-edit').addEventListener('click', () => {
+    const a = approvalSettings ?? {};
+    $('ap-wipe').checked = !!a.wipe;
+    $('ap-scripts-on').checked = !!a.scriptPcs;
+    $('ap-scripts').value = a.scriptPcs ?? 10;
+    syncApprovalForm();
+    openDrawer($('ap-form'), 'Second-admin approvals');
+  });
+  $('ap-cancel').addEventListener('click', () => closeDrawer());
+  $('ap-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await api('requests/settings', { method: 'PUT', body: JSON.stringify({ wipe: $('ap-wipe').checked, scriptPcs: $('ap-scripts-on').checked ? Number($('ap-scripts').value) : null }) });
+    toast('Saved.', 'ok');
+    closeDrawer();
+    loadPeople();
+  });
+
+  // ---------- Approvals ----------
+
+  const requestStatus = { pending: ['Waiting', 'pending'], approved: ['Approved', 'ok'], rejected: ['Rejected', 'failed'], cancelled: ['Cancelled', 'paused'], expired: ['Expired', 'paused'] };
+
+  async function loadApprovalBadge() {
+    if (!canAct()) return;
+    try {
+      const r = await api('requests');
+      const waiting = r.requests.filter((x) => x.status === 'pending' && (isFullAdmin() ? x.requestedBy.toLowerCase() !== state.me.name.toLowerCase() : true)).length;
+      $('nav-approvals').textContent = waiting;
+      $('nav-approvals').hidden = !waiting;
+      return r;
+    } catch { return null; }
+  }
+
+  async function loadApprovals() {
+    const r = await loadApprovalBadge();
+    if (!r) return;
+    const me = state.me.name.toLowerCase();
+    $('approvals').replaceChildren(...r.requests.map((x) => {
+      const [label, cls] = requestStatus[x.status] ?? [x.status, ''];
+      const mine = x.requestedBy.toLowerCase() === me;
+      return el('tr', {},
+        el('td', { class: 'wrap-cell' }, el('span', { class: 'name' }, x.summary),
+          x.detail ? el('details', { class: 'sub-line' }, el('summary', {}, 'Details'), el('pre', { class: 'output' }, x.detail)) : null,
+          x.note ? el('span', { class: 'sub-line' }, `Note: ${x.note}`) : null),
+        el('td', {}, x.requestedBy, el('span', { class: 'sub-line' }, ago(x.requestedAt))),
+        el('td', {}, el('span', { class: `pill ${cls}` }, label), x.decidedBy && x.status !== 'expired' ? el('span', { class: 'sub-line' }, `by ${x.decidedBy}`) : null),
+        el('td', { class: 'actions-cell' }, x.status !== 'pending' ? null : [
+          isFullAdmin() && !mine ? el('button', { type: 'button', class: 'btn small primary', onclick: () => decide(x, true) }, icon('check'), 'Approve') : null,
+          isFullAdmin() && !mine ? el('button', { type: 'button', class: 'btn small', onclick: () => decide(x, false) }, 'Reject') : null,
+          mine ? el('button', { type: 'button', class: 'btn small', onclick: () => cancelRequest(x) }, 'Cancel') : null]));
+    }));
+    $('no-approvals').hidden = r.requests.length > 0;
+    $('approvals').closest('table').hidden = r.requests.length === 0;
+    $('no-approvals').replaceChildren(icon('check'), el('strong', {}, 'Nothing waiting'),
+      el('span', {}, (r.settings.wipe || r.settings.scriptPcs) ? 'Requests for erasing PCs and big script runs show up here.' : 'Second-admin approvals are off. Turn them on from the Technicians page.'));
+  }
+
+  async function decide(x, approve) {
+    if (!await ask(approve ? `Approve: ${x.summary}?` : `Reject: ${x.summary}?`,
+      approve ? `Asked by ${x.requestedBy}. It happens straight away.` : `${x.requestedBy} sees that you rejected it.`, { ok: approve ? 'Approve' : 'Reject', danger: approve && x.kind === 'wipe' })) return;
+    const r = await api(`requests/${x.id}/${approve ? 'approve' : 'reject'}`, { method: 'POST', body: JSON.stringify({}) });
+    toast(approve ? (r?.message ?? 'Approved.') : 'Rejected.', 'ok');
+    loadApprovals();
+  }
+
+  async function cancelRequest(x) {
+    await api(`requests/${x.id}`, { method: 'DELETE' });
+    toast('Cancelled.', 'ok');
+    loadApprovals();
   }
 
   async function setRole(p, role) {
@@ -5276,7 +5433,9 @@
 
   $('person-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    await api('users', { method: 'POST', body: JSON.stringify({ username: $('np-user').value, password: $('np-pass').value, role: $('np-role').value }) });
+    const groups = $('np-all').checked || $('np-role').value === 'admin' ? null : [...$('np-groups').querySelectorAll('input:checked')].map((x) => Number(x.value));
+    if (groups && !groups.length) { showNotice('Pick at least one group, or Every group.'); return; }
+    await api('users', { method: 'POST', body: JSON.stringify({ username: $('np-user').value, password: $('np-pass').value, role: $('np-role').value, groups }) });
     toast(`Added ${$('np-user').value}. They set up two-step sign-in the first time they sign in.`, 'ok');
     e.target.reset();
     closeDrawer();
@@ -5305,7 +5464,18 @@
     } catch (err) { toast(err.message, 'error'); }
   });
 
-  $('person-add').addEventListener('click', () => openDrawer($('person-form'), 'Add a technician'));
+  function syncPersonForm() {
+    $('np-scope-wrap').hidden = $('np-role').value === 'admin';
+    $('np-groups').hidden = $('np-all').checked;
+  }
+  $('np-role').addEventListener('change', syncPersonForm);
+  $('np-all').addEventListener('change', syncPersonForm);
+  $('person-add').addEventListener('click', () => {
+    groupChecks($('np-groups'), []);
+    $('np-all').checked = true;
+    syncPersonForm();
+    openDrawer($('person-form'), 'Add a technician');
+  });
   $('key-add').addEventListener('click', () => openDrawer($('key-form'), 'Create an API key'));
 
   // ---------- Start ----------

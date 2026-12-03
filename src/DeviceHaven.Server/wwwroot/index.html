@@ -134,6 +134,10 @@
         <label>Username <input id="li-user" autocomplete="username" required></label>
         <label>Password <input id="li-pass" type="password" autocomplete="current-password" required></label>
         <button class="btn primary" type="submit">Continue</button>
+        <div id="li-ms" hidden>
+          <div class="or-line"><span>or</span></div>
+          <a class="btn ms-btn" href="/api/auth/microsoft/start"><svg class="i" viewBox="0 0 21 21" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>Sign in with Microsoft</a>
+        </div>
       </form>
 
       <form id="f-code" class="auth-form" hidden>
@@ -183,26 +187,27 @@
         <a href="#vulnerabilities" data-view="vulnerabilities"><svg class="i"><use href="#i-bug"/></svg>Vulnerabilities <span id="nav-vulns" class="badge bad" hidden></span></a>
         <a href="#defender" data-view="defender"><svg class="i"><use href="#i-shield"/></svg>Defender <span id="nav-threats" class="badge warn" hidden></span></a>
         <a href="#groups" data-view="groups"><svg class="i"><use href="#i-layers"/></svg>Groups</a>
-        <a href="#configurations" data-view="configurations"><svg class="i"><use href="#i-sliders"/></svg>Configurations</a>
+        <a href="#configurations" data-view="configurations" class="full-admin-only"><svg class="i"><use href="#i-sliders"/></svg>Configurations</a>
       </div>
       <div class="nav-group">
         <div class="nav-title">Automation</div>
         <a href="#scripts" data-view="scripts"><svg class="i"><use href="#i-square-terminal"/></svg>Scripts</a>
-        <a href="#schedules" data-view="schedules"><svg class="i"><use href="#i-calendar-clock"/></svg>Schedules</a>
-        <a href="#automations" data-view="automations"><svg class="i"><use href="#i-zap"/></svg>Automations</a>
+        <a href="#schedules" data-view="schedules" class="full-admin-only"><svg class="i"><use href="#i-calendar-clock"/></svg>Schedules</a>
+        <a href="#automations" data-view="automations" class="full-admin-only"><svg class="i"><use href="#i-zap"/></svg>Automations</a>
       </div>
       <div class="nav-group">
         <div class="nav-title">Deployment</div>
-        <a href="#imaging" data-view="imaging"><svg class="i"><use href="#i-disc-3"/></svg>Imaging</a>
-        <a href="#add" data-view="add"><svg class="i"><use href="#i-plus"/></svg>Add devices</a>
+        <a href="#imaging" data-view="imaging" class="full-admin-only"><svg class="i"><use href="#i-disc-3"/></svg>Imaging</a>
+        <a href="#add" data-view="add" class="full-admin-only"><svg class="i"><use href="#i-plus"/></svg>Add devices</a>
       </div>
       <div class="nav-group">
         <div class="nav-title">Administration</div>
         <a href="#reports" data-view="reports"><svg class="i"><use href="#i-chart-column"/></svg>Reports</a>
-        <a href="#settings" data-view="settings"><svg class="i"><use href="#i-settings"/></svg>Agent settings</a>
+        <a href="#settings" data-view="settings" class="full-admin-only"><svg class="i"><use href="#i-settings"/></svg>Agent settings</a>
+        <a href="#approvals" data-view="approvals" class="admin-only"><svg class="i"><use href="#i-check"/></svg>Approvals <span id="nav-approvals" class="badge" hidden></span></a>
         <a href="#people" data-view="people" id="nav-people" hidden><svg class="i"><use href="#i-users"/></svg>Technicians</a>
-        <a href="#audit" data-view="audit"><svg class="i"><use href="#i-scroll-text"/></svg>Audit log</a>
-        <a href="#backup" data-view="backup"><svg class="i"><use href="#i-database-backup"/></svg>Backup and restore</a>
+        <a href="#audit" data-view="audit" class="full-admin-only"><svg class="i"><use href="#i-scroll-text"/></svg>Audit log</a>
+        <a href="#backup" data-view="backup" class="full-admin-only"><svg class="i"><use href="#i-database-backup"/></svg>Backup and restore</a>
       </div>
     </div>
     <div class="side-foot"><svg class="i"><use href="#i-shield"/></svg><span>Self-hosted</span><span class="grow"></span><span id="version">v0.1</span></div>
@@ -1600,17 +1605,38 @@
       </section>
 
       <!-- People & access -->
+      <section id="view-approvals" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Approvals</h1><p>Risky actions waiting for a second admin, and what was decided. Requests expire after a day.</p></div>
+        </div>
+        <div class="card">
+          <div class="table-wrap"><table>
+            <thead><tr><th>Request</th><th>Asked by</th><th>Status</th><th></th></tr></thead>
+            <tbody id="approvals"></tbody>
+          </table></div>
+          <div class="empty-state" id="no-approvals" hidden></div>
+        </div>
+      </section>
+
       <section id="view-people" class="view" hidden>
         <div class="page-head">
-          <div><h1>Technicians</h1><p>Who can sign in to the console, and API keys for other tools. Admins can change things; viewers can look but not change anything. Everyone signs in with a password and a code from their phone.</p></div>
+          <div><h1>Technicians</h1><p>Who can sign in to the console. Admins can change anything. Technicians work on PCs (remote help, scripts, updates, installs) but can't change groups, configurations or settings. Viewers look only. Technicians and viewers can be limited to some groups.</p></div>
           <div class="page-actions"><button type="button" class="btn primary" id="person-add"><svg class="i"><use href="#i-user-plus"/></svg>Add technician</button></div>
         </div>
         <div class="card">
           <div class="card-head"><h2>Technicians</h2></div>
           <div class="table-wrap"><table>
-            <thead><tr><th>Username</th><th>Role</th><th>Two-step sign-in</th><th>Last sign-in</th><th></th></tr></thead>
+            <thead><tr><th>Username</th><th>Role</th><th>Groups</th><th>Sign-in</th><th>Last sign-in</th><th></th></tr></thead>
             <tbody id="people"></tbody>
           </table></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Sign in with Microsoft</h2><p class="muted small" id="ms-summary">Let people sign in with their work account from Microsoft Entra ID. Entra handles their two-step sign-in.</p></div>
+            <button type="button" class="btn small" id="ms-edit"><svg class="i"><use href="#i-settings"/></svg>Set up</button></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Second-admin approvals</h2><p class="muted small" id="ap-summary">Risky actions can wait until another admin approves them.</p></div>
+            <button type="button" class="btn small" id="ap-edit"><svg class="i"><use href="#i-settings"/></svg>Change</button></div>
         </div>
         <div class="card">
           <div class="card-head"><div><h2>API keys</h2><p class="muted small">For scripts and other tools such as Home Assistant. Send as "Authorization: Bearer &lt;key&gt;".</p></div>
@@ -1625,12 +1651,44 @@
           <label>Username <input id="np-user" required minlength="3" maxlength="64" autocomplete="off" spellcheck="false"></label>
           <label>Temporary password <input id="np-pass" type="password" required minlength="12" autocomplete="new-password">
             <small>Give it to them privately. They set up two-step sign-in the first time they sign in.</small></label>
-          <label>Role <select id="np-role"><option value="viewer">Read-only: can look, can't change anything</option><option value="admin">Admin: full control</option></select></label>
+          <label>Role <select id="np-role">
+            <option value="technician">Technician: works on PCs, can't change settings</option>
+            <option value="viewer">Read-only: can look, can't change anything</option>
+            <option value="admin">Admin: full control</option></select></label>
+          <fieldset class="toggles" id="np-scope-wrap"><legend>Groups</legend>
+            <label class="check"><input type="checkbox" id="np-all" checked> Every group</label>
+            <div class="check-list" id="np-groups" hidden></div></fieldset>
           <div class="row-actions left"><button class="btn primary" type="submit">Add technician</button></div>
+        </form>
+        <form class="dest-form" id="scope-form" hidden>
+          <p class="muted small" id="sc-intro"></p>
+          <label class="check"><input type="checkbox" id="sc-all"> Every group</label>
+          <div class="check-list" id="sc-groups"></div>
+          <div class="row-actions left sticky-actions"><button class="btn primary" type="submit">Save</button><button type="button" class="btn" id="sc-cancel">Cancel</button></div>
+        </form>
+        <form class="dest-form" id="ms-form" hidden>
+          <label class="check"><input type="checkbox" id="ms-on"> Show "Sign in with Microsoft" on the sign-in page</label>
+          <p class="muted small">In Entra ID, register an app (single tenant, Web) with this redirect URI: <code id="ms-redirect"></code>. Add the same URI for every address you open the console at. Then create a client secret.</p>
+          <label>Directory (tenant) ID <input id="ms-tenant" spellcheck="false" autocomplete="off" placeholder="00000000-0000-0000-0000-000000000000"></label>
+          <label>Application (client) ID <input id="ms-client" spellcheck="false" autocomplete="off" placeholder="00000000-0000-0000-0000-000000000000"></label>
+          <label>Client secret <input id="ms-secret" type="password" autocomplete="off" spellcheck="false"><small id="ms-secret-note">The secret's value, not its ID. It's stored encrypted and never shown again.</small></label>
+          <h3 class="small-head">Who gets which role</h3>
+          <p class="muted small">Give people the app roles DeviceHaven.Admin, DeviceHaven.Technician or DeviceHaven.Viewer, or use groups: paste their object IDs below and add the groups claim to the token. Someone with neither can still sign in if a DeviceHaven account has their username.</p>
+          <label>Admins group <input id="ms-admins" spellcheck="false" autocomplete="off" placeholder="Group object ID (optional)"></label>
+          <label>Technicians group <input id="ms-techs" spellcheck="false" autocomplete="off" placeholder="Group object ID (optional)"></label>
+          <label>Viewers group <input id="ms-viewers" spellcheck="false" autocomplete="off" placeholder="Group object ID (optional)"></label>
+          <div class="row-actions left sticky-actions"><button class="btn primary" type="submit">Save</button><button type="button" class="btn" id="ms-cancel">Cancel</button></div>
+        </form>
+        <form class="dest-form" id="ap-form" hidden>
+          <p class="muted small">The person asking can't approve their own request. Requests nobody approves expire after a day. You need at least two admins.</p>
+          <label class="check"><input type="checkbox" id="ap-wipe"> Erasing a PC needs a second admin</label>
+          <label class="check"><input type="checkbox" id="ap-scripts-on"> Scripts on many PCs need a second admin</label>
+          <label id="ap-scripts-wrap">More than this many PCs <input type="number" id="ap-scripts" min="1" max="100000" value="10"></label>
+          <div class="row-actions left sticky-actions"><button class="btn primary" type="submit">Save</button><button type="button" class="btn" id="ap-cancel">Cancel</button></div>
         </form>
         <form class="dest-form" id="key-form" hidden>
           <label>Name <input id="nk-name" required maxlength="64" placeholder="e.g. Home Assistant"></label>
-          <label>Role <select id="nk-role"><option value="viewer">Read-only</option><option value="admin">Admin</option></select></label>
+          <label>Role <select id="nk-role"><option value="viewer">Read-only</option><option value="technician">Technician</option><option value="admin">Admin</option></select></label>
           <div class="row-actions left"><button class="btn primary" type="submit">Create key</button></div>
         </form>
       </section>

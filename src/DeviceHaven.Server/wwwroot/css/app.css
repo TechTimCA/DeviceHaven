@@ -854,3 +854,13 @@ label.check.vu-only { white-space: nowrap; }
 .vu-fix { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
 .vu-fix .sub-line { margin-top: 2px; }
 .ring-line { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+
+/* ---------- Technicians, approvals, Microsoft sign-in ---------- */
+body.technician .full-admin-only { display: none !important; }
+.or-line { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 14px 0 10px; }
+.or-line::before, .or-line::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.ms-btn { width: 100%; justify-content: center; gap: 10px; text-decoration: none; }
+.ms-btn svg { width: 18px; height: 18px; }
+#approvals details { margin-top: 4px; }
+#approvals details pre { max-height: 220px; overflow: auto; margin-top: 6px; }
+#np-groups, #sc-groups { margin-top: 6px; }
