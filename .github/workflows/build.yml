@@ -10,7 +10,7 @@ permissions:
   contents: write   # needed to publish the installers on the Releases page
 
 env:
-  VERSION: 0.10.${{ github.run_number }}
+  VERSION: 0.11.${{ github.run_number }}
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
@@ -86,7 +86,7 @@ jobs:
       - name: Build a newer agent (for the self-update test)
         shell: pwsh
         run: |
-          $next = "0.10.$([int]$env:GITHUB_RUN_NUMBER + 10000)"
+          $next = "0.11.$([int]$env:GITHUB_RUN_NUMBER + 10000)"
           "VERSION_NEXT=$next" >> $env:GITHUB_ENV
           dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime win-x64 -p:Version=$next --output out/agent-next
           Remove-Item out/agent-next/*.pdb -ErrorAction SilentlyContinue

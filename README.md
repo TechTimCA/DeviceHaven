@@ -44,6 +44,20 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Server on Windows or Linux**: an MSI for Windows, or a `.deb` for Debian/Ubuntu and Proxmox LXC containers.
 - **Audit log** that can only be added to, never edited or deleted.
 
+New in 0.11:
+
+- **Performance history**: CPU, memory, disk and network for each PC, by the minute for three days and by the hour for 90, with alerts for a busy CPU or full memory.
+- **Defender centre**: threats, definitions and scans across every PC, with quick and full scans, definition updates and threat removal from the console.
+- **Ready-made scripts**: 34 tested fixes and checks (clean-up, Windows Update repair, network, drive and battery health, security), ready to run or copy into your own.
+- **Printers, Wi-Fi and certificates** per group: network and shared printers, Wi-Fi networks (passwords encrypted and never shown again) and trusted certificates. DeviceHaven only removes what it added.
+- **Programs and USB drives**: block programs by file name, and allow, make read-only or block USB drives per group.
+- **Chrome and Edge**: install or block extensions, block sites with exceptions, and turn off the built-in password manager.
+- **Local administrators**: only the accounts you allow stay administrators, and temporary admin rights on one PC end on their own.
+- **Only DeviceHaven installs Windows updates**: per group, Windows stops installing on its own and the update buttons in Settings go; only approved updates install. Decline updates you never want.
+- **Automations**: when a problem starts, a PC enrols or joins a group, run scripts, install apps, message, restart, scan, move or alert, with starters to copy.
+- **Lost or stolen PCs**: lost mode (a message on the sign-in screen, everyone locked out, optional BitLocker lock) and erase to factory settings.
+- **Scheduled shutdowns**, live PowerShell and a file browser, asset details (who has it, where, warranty) and a remote console address.
+
 ## Install
 
 ### 1. Server
@@ -101,8 +115,8 @@ DeviceHaven 1.0 is planned for **December 2027**, with one stage per quarter. Se
 
 | When | Release | What you get |
 |---|---|---|
-| Now | 0.10 previews | ✅ Everything above, including group policies, the security score, BitLocker keys, admin passwords, backups and remote screen at the sign-in screen |
-| Next | 0.11 | macOS and Linux agent previews, signed installers |
+| Now | 0.11 previews | ✅ Everything above, including performance history, the Defender centre, automations and lost-PC tools |
+| Next | 0.12 | Configurations you build once and deploy to any groups or PCs, with per-PC status (like ManageEngine Endpoint Central) |
 | Q1 2027 | Public beta | Signed MSIs |
 | Q2 2027 | 0.8 | Server backup and restore, BitLocker keys and admin passwords |
 | Q3 2027 | 0.9 | Policies and a security score, security hardening |
