@@ -522,11 +522,36 @@ public sealed class Database
         AddColumnIfMissing(connection, "os_images", "secrets", "BLOB");
         AddColumnIfMissing(connection, "os_images", "built_features", "INTEGER");
         AddColumnIfMissing(connection, "imaging_drivers", "models", "TEXT");
+        AddColumnIfMissing(connection, "os_images", "active_version", "INTEGER");
+        AddColumnIfMissing(connection, "os_images", "rebuild_tried_at", "TEXT");
         AddColumnIfMissing(connection, "enrollment_codes", "image_id", "TEXT");
         AddColumnIfMissing(connection, "devices", "image_id", "TEXT");
         using (var updates = connection.CreateCommand())
         {
             updates.CommandText = """
+                CREATE TABLE IF NOT EXISTS captures (
+                    id             TEXT PRIMARY KEY,
+                    device_id      TEXT NOT NULL,
+                    hostname       TEXT NOT NULL,
+                    serial         TEXT,
+                    mac            TEXT,
+                    base_source_id TEXT NOT NULL,
+                    status         TEXT NOT NULL,
+                    message        TEXT,
+                    received       INTEGER NOT NULL,
+                    source_id      TEXT,
+                    created_at     TEXT NOT NULL,
+                    updated_at     TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS image_versions (
+                    image_id       TEXT NOT NULL,
+                    version        INTEGER NOT NULL,
+                    built_at       TEXT NOT NULL,
+                    message        TEXT,
+                    files          TEXT NOT NULL,
+                    built_features INTEGER NOT NULL,
+                    PRIMARY KEY (image_id, version)
+                );
                 CREATE TABLE IF NOT EXISTS setup_runs (
                     device_id  TEXT PRIMARY KEY,
                     image_id   TEXT NOT NULL,

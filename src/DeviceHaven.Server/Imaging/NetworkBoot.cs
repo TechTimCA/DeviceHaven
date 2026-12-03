@@ -54,6 +54,7 @@ public sealed class NetworkBoot(
         public string? WifiProfile { get; set; }
         public List<BootDriverPack> Drivers { get; set; } = [];
         public PrestagedPc? Prestaged { get; set; }
+        public Guid? CaptureId { get; set; }
         public string? Message { get; set; }
         public string? Step { get; set; }
         public int Percent { get; set; }
@@ -172,6 +173,17 @@ public sealed class NetworkBoot(
         _sessions[session.Id] = session;
         store.Audit($"network boot@{ip}", "imaging.network_hello", $"{session.Hello.Manufacturer} {session.Hello.Model}".Trim(), $"code {session.Code}, serial {session.Hello.Serial}");
 
+        // A reference PC you're capturing: it sends its Windows in, nothing is installed.
+        if (store.FindWaitingCapture(session.Hello.Serial, session.Hello.Macs) is { } capture)
+        {
+            session.CaptureId = capture.Id;
+            session.Status = BootStatus.Capture;
+            session.ImageName = $"Capture of {capture.Hostname}";
+            store.SaveCapture(capture with { Status = "capturing", Message = "Capturing Windows", Received = 0 });
+            ImagingFiles.Delete(files.CapturePartPath(capture.Id));
+            return new BootHelloResponse(session.Id, session.Code, token);
+        }
+
         // A PC you pre-staged with an image installs without waiting, when there's no doubt which disk.
         session.Prestaged = store.FindPrestaged(session.Hello.Serial, session.Hello.Macs);
         if (session.Prestaged is { ImageId: { } imageId } && session.Hello.Disks.Where(d => d.SizeBytes is 0 or >= 20_000_000_000).ToList() is [var only])
@@ -200,10 +212,68 @@ public sealed class NetworkBoot(
     public BootPlan? Plan(Guid id, string? token)
     {
         if (Find(id, token) is not { } s) return null;
+        if (s.Status == BootStatus.Capture) return new BootPlan(s.Status, s.ImageName, 0, 0, null, null, "Capture this PC's Windows");
         if (s.Status != BootStatus.Approved || s.ImageId is not { } imageId || store.GetImage(imageId) is not { } image)
             return new BootPlan(s.Status, null, 0, 0, null, null, s.Message);
         var wim = image.Files.FirstOrDefault(f => f.Name == "install.wim");
         return new BootPlan(s.Status, image.Name, s.DiskNumber, wim?.SizeBytes ?? 0, wim?.Sha256, s.AnswerFile, null, s.WifiProfile, s.Drivers);
+    }
+
+    private const long MaxCaptureBytes = 64L << 30;
+
+    /// <summary>
+    /// One piece of a captured Windows, at the offset the PC thinks it's at. A wrong offset gets what the
+    /// server has so far, so the PC can carry on from there.
+    /// </summary>
+    public async Task<(bool Ok, long Received)> ReceiveCaptureAsync(Guid id, string? token, long offset, Stream body, CancellationToken ct)
+    {
+        if (Find(id, token) is not { Status: BootStatus.Capture, CaptureId: { } captureId }) return (false, -1);
+        var path = files.CapturePartPath(captureId);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await using var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        if (offset != file.Length) return (false, file.Length);
+        file.Seek(0, SeekOrigin.End);
+        var buffer = new byte[1 << 20];
+        long piece = 0;
+        int read;
+        while ((read = await body.ReadAsync(buffer, ct)) > 0)
+        {
+            piece += read;
+            if (piece > 64L << 20 || file.Length + read > MaxCaptureBytes) { file.SetLength(offset); return (false, offset); }
+            await file.WriteAsync(buffer.AsMemory(0, read), ct);
+        }
+        if (store.ListCaptures().FirstOrDefault(c => c.Id == captureId) is { } job) store.SaveCapture(job with { Received = file.Length, Message = "Receiving" });
+        return (true, file.Length);
+    }
+
+    /// <summary>All of it arrived: check it, and add it as a Windows source images can be made from. Null when done.</summary>
+    public string? FinishCapture(Guid id, string? token, CaptureDone done)
+    {
+        if (Find(id, token) is not { Status: BootStatus.Capture, CaptureId: { } captureId } s) return "This PC isn't capturing.";
+        if (store.ListCaptures().FirstOrDefault(c => c.Id == captureId) is not { } job || store.GetSource(job.BaseSourceId) is not { } iso) return "The capture or its ISO was deleted.";
+        var part = files.CapturePartPath(captureId);
+        string sha;
+        long size;
+        using (var f = File.OpenRead(part)) { size = f.Length; sha = Convert.ToHexStringLower(SHA256.HashData(f)); }
+        if (size != done.SizeBytes || !string.Equals(sha, done.Sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            ImagingFiles.Delete(part);
+            store.SaveCapture(job with { Status = "failed", Message = "It didn't arrive intact. Start the PC from the network again." });
+            return "It didn't arrive intact.";
+        }
+        IReadOnlyList<WindowsEdition> editions;
+        using (var f = File.OpenRead(part)) editions = WimInfo.ReadEditions(f);
+        if (editions.Count == 0) { store.SaveCapture(job with { Status = "failed", Message = "That isn't a Windows image." }); return "That isn't a Windows image."; }
+        var sourceId = Guid.NewGuid();
+        File.Move(part, files.CapturedPath(sourceId));
+        files.LinkSource(sourceId, iso.Id);
+        store.AddSource(new WindowsSource(sourceId, $"Captured: {job.Hostname} ({time.GetUtcNow():yyyy-MM-dd})", iso.FileName, iso.SizeBytes, iso.Sha256,
+            WindowsSource.CapturedPrefix + iso.Id.ToString("N"), size, sha, editions, time.GetUtcNow(), "capture", iso.Boot));
+        store.SaveCapture(job with { Status = "done", Message = "Ready to make images from", Received = size, SourceId = sourceId });
+        s.Step = "Captured";
+        s.Percent = 100;
+        store.Audit("capture", "imaging.captured", job.Hostname, $"{size / (1024 * 1024):N0} MB, SHA-256 {sha}");
+        return null;
     }
 
     /// <summary>A driver pack chosen for that PC's model, for that PC only.</summary>

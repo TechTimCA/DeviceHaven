@@ -395,6 +395,30 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 return new CommandResult(command.Id, ok, result, now);
             }
 
+            case CommandKinds.Refresh:
+            {
+                if (lost is null || server is null || !OperatingSystem.IsWindows()) return new CommandResult(command.Id, false, "Refreshing needs Windows.", now);
+                if (!store.LoadConfig().ScriptsAllowed)
+                    return new CommandResult(command.Id, false, "This PC was installed with remote scripts turned off, so it won't reinstall itself remotely.", now);
+                if (command.PayloadJson is null || JsonSerializer.Deserialize(command.PayloadJson, ProtocolJson.Default.RefreshPayload) is not { } refresh)
+                    return new CommandResult(command.Id, false, "No refresh details.", now);
+                // The agent's installer goes where the reset keeps it: C:\Recovery\OEM.
+                var folder = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\", "Recovery", "OEM", "DeviceHaven");
+                Directory.CreateDirectory(folder);
+                var msi = Path.Combine(folder, "DeviceHaven-Agent.msi");
+                using (var client = server())
+                {
+                    var token = store.LoadToken() ?? throw new InvalidOperationException("Not enrolled.");
+                    var size = await client.DownloadAsync($"api/agent/update/{Uri.EscapeDataString(refresh.AgentVersion)}", token, msi, refresh.AgentSize, ct).ConfigureAwait(false);
+                    string hash;
+                    await using (var file = File.OpenRead(msi)) hash = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(file, ct).ConfigureAwait(false));
+                    if (size != refresh.AgentSize || !string.Equals(hash, refresh.AgentSha256, StringComparison.OrdinalIgnoreCase))
+                        return new CommandResult(command.Id, false, "The agent installer didn't arrive intact, so nothing was changed.", now);
+                }
+                var (ok, result) = lost.StartRefresh(folder, refresh);
+                return new CommandResult(command.Id, ok, result, now);
+            }
+
             case CommandKinds.Defender:
             {
                 if (monitor is null) return new CommandResult(command.Id, false, "Defender actions need Windows.", now);

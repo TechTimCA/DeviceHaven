@@ -120,6 +120,7 @@ public static class CommandKinds
     public const string LostOn = "lost.on";      // lost mode: a message on the sign-in screen, and anyone signing in is locked out
     public const string LostOff = "lost.off";
     public const string Wipe = "device.wipe";    // reset Windows to factory settings, removing everything
+    public const string Refresh = "device.refresh";   // reinstall Windows keeping people's files; the agent puts itself back and enrols again
     public const string Shutdown = "power.shutdown";
     public const string AdminGrant = "admin.grant";   // make an account a local administrator for a while
     public const string VendorUpdates = "drivers.vendor";   // driver, BIOS and firmware updates with the maker's tool (Dell, HP, Lenovo)
@@ -128,7 +129,7 @@ public static class CommandKinds
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Shutdown, AdminGrant, VendorUpdates,
+        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Refresh, Shutdown, AdminGrant, VendorUpdates,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
@@ -148,6 +149,12 @@ public sealed record ShutdownPayload(int WarningMinutes, string? Message = null,
 /// <summary>Payloads, one per command kind.</summary>
 public sealed record InstallUpdatesPayload(IReadOnlyList<string> Keys);
 public sealed record NotifyPayload(string Title, string Message);
+
+/// <summary>
+/// Reinstall Windows from the PC's own recovery copy, keeping people's files (Reset this PC, keep my files).
+/// The agent installer and a fresh enrolment code are kept in C:\Recovery\OEM so the agent puts itself back.
+/// </summary>
+public sealed record RefreshPayload(string ServerUrl, string Fingerprint, string EnrollCode, string AgentVersion, long AgentSize, string AgentSha256);
 public sealed record RestartPayload(int DeadlineMinutes, string? Reason);
 public sealed record AppsPayload(IReadOnlyList<CatalogApp> Apps, string? RequestedBy = null);
 public sealed record ScriptPayload(string Name, string Body, int TimeoutSeconds = 300);
@@ -436,5 +443,7 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(LostModePayload))]
 [JsonSerializable(typeof(ShutdownPayload))]
 [JsonSerializable(typeof(AdminGrantPayload))]
+[JsonSerializable(typeof(RefreshPayload))]
+[JsonSerializable(typeof(CaptureDone))]
 [JsonSerializable(typeof(DriverUpdatePayload))]
 public sealed partial class ProtocolJson : JsonSerializerContext;

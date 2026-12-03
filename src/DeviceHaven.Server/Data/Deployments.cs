@@ -38,6 +38,10 @@ public sealed record SetupRun(Guid DeviceId, string Hostname, Guid ImageId, stri
 public sealed record PrestagedPc(Guid Id, string? Serial, string? Mac, string? Name, long? GroupId, Guid? ImageId, string? Note,
     DateTimeOffset CreatedAt, Guid? UsedBy, DateTimeOffset? UsedAt);
 
+/// <summary>A reference PC being captured: prepared (Sysprep), then started from the network to send its Windows in.</summary>
+public sealed record CaptureJob(Guid Id, Guid DeviceId, string Hostname, string? Serial, string? Mac, Guid BaseSourceId, string Status, string? Message,
+    long Received, Guid? SourceId, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(List<DeployStepState>))]
 internal sealed partial class DeployJson : JsonSerializerContext;
@@ -221,6 +225,39 @@ public sealed partial class Store
     public void ForgetFinishedSetupRuns(TimeSpan olderThan) =>
         Execute("DELETE FROM setup_runs WHERE status IN ('done', 'stopped') AND updated_at < $before",
             ("$before", Time.GetUtcNow().Subtract(olderThan).ToString("O", CultureInfo.InvariantCulture)));
+
+    // ---------- Capturing a reference PC ----------
+
+    public void SaveCapture(CaptureJob c) => Execute("""
+        INSERT OR REPLACE INTO captures (id, device_id, hostname, serial, mac, base_source_id, status, message, received, source_id, created_at, updated_at)
+        VALUES ($id, $d, $h, $s, $m, $b, $st, $msg, $r, $src, $at, $now)
+        """, ("$id", c.Id.ToString()), ("$d", c.DeviceId.ToString()), ("$h", c.Hostname), ("$s", (object?)CleanSerial(c.Serial) ?? DBNull.Value),
+        ("$m", (object?)CleanMac(c.Mac) ?? DBNull.Value), ("$b", c.BaseSourceId.ToString()), ("$st", c.Status), ("$msg", (object?)Clip(c.Message, 500) ?? DBNull.Value),
+        ("$r", c.Received), ("$src", (object?)c.SourceId?.ToString() ?? DBNull.Value), ("$at", c.CreatedAt.ToString("O", CultureInfo.InvariantCulture)), ("$now", Now));
+
+    public IReadOnlyList<CaptureJob> ListCaptures()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id, device_id, hostname, serial, mac, base_source_id, status, message, received, source_id, created_at, updated_at FROM captures ORDER BY created_at DESC";
+        using var r = cmd.ExecuteReader();
+        var list = new List<CaptureJob>();
+        while (r.Read())
+            list.Add(new CaptureJob(Guid.Parse(r.GetString(0)), Guid.Parse(r.GetString(1)), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
+                r.IsDBNull(4) ? null : r.GetString(4), Guid.Parse(r.GetString(5)), r.GetString(6), r.IsDBNull(7) ? null : r.GetString(7), r.GetInt64(8),
+                r.IsDBNull(9) ? null : Guid.Parse(r.GetString(9)), ParseDate(r, 10)!.Value, ParseDate(r, 11)!.Value));
+        return list;
+    }
+
+    public bool DeleteCapture(Guid id) => Execute("DELETE FROM captures WHERE id = $id", ("$id", id.ToString())) == 1;
+
+    /// <summary>A capture waiting for this PC to start from the network.</summary>
+    public CaptureJob? FindWaitingCapture(string? serial, IEnumerable<string> macs)
+    {
+        var s = CleanSerial(serial);
+        var m = macs.Select(CleanMac).OfType<string>().ToHashSet();
+        return ListCaptures().FirstOrDefault(c => c.Status is "preparing" or "capturing" && ((s is not null && c.Serial == s) || (c.Mac is not null && m.Contains(c.Mac))));
+    }
 
     // ---------- Pre-staged PCs ----------
 

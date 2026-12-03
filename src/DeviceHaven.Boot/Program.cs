@@ -73,6 +73,7 @@ internal static class Program
             if (plan.Status != BootStatus.Waiting) break;
             await Task.Delay(3000).ConfigureAwait(false);
         }
+        if (plan.Status == BootStatus.Capture) return await CaptureAsync().ConfigureAwait(false);
         if (plan.Status == BootStatus.Rejected)
         {
             Line(plan.Message ?? "The install was cancelled in the console.");
@@ -133,6 +134,85 @@ internal static class Program
         Line("Done. Restarting in 5 seconds…");
         await Task.Delay(5000).ConfigureAwait(false);
         Reboot();
+        return 0;
+    }
+
+    // ---------- Capturing a prepared reference PC ----------
+
+    /// <summary>
+    /// The PC was prepared with Sysprep for capturing: its Windows drive is captured into a WIM on that same
+    /// drive (left out of the capture), sent to the server in pieces that can carry on after a dropped
+    /// connection, then deleted. Nothing else on the PC changes.
+    /// </summary>
+    private static async Task<int> CaptureAsync()
+    {
+        Line("This PC was prepared for capturing: its Windows is sent to the server to make images from.");
+        var windows = DriveInfo.GetDrives()
+            .Where(d => d.DriveType == DriveType.Fixed && d.IsReady && !d.Name.StartsWith('X') && File.Exists(Path.Combine(d.Name, "Windows", "System32", "config", "SYSTEM")))
+            .OrderByDescending(d => d.TotalSize).FirstOrDefault()
+            ?? throw new IOException("No Windows drive was found to capture.");
+        var root = windows.Name;
+        var wim = Path.Combine(root, "DeviceHaven-capture.wim");
+        var config = Path.Combine(Path.GetTempPath(), "devicehaven-capture.ini");
+        await File.WriteAllTextAsync(config, string.Join("\r\n", "[ExclusionList]", "\\DeviceHaven-capture.wim", "\\$ntfs.log", "\\hiberfil.sys",
+            "\\pagefile.sys", "\\swapfile.sys", "\\System Volume Information", "\\RECYCLER", "\\$Recycle.Bin", "\\Windows\\CSC", "",
+            "[CompressionExclusionList]", "*.mp3", "*.zip", "*.cab", "\\WINDOWS\\inf\\*.pnf", "")).ConfigureAwait(false);
+        Line($"Windows drive: {root}  ({windows.AvailableFreeSpace / 1_000_000_000:N0} GB free)");
+        await StepAsync("Capturing Windows (this takes a while)", 10).ConfigureAwait(false);
+        if (File.Exists(wim)) File.Delete(wim);
+        await RunAsync("dism.exe", ["/English", "/Capture-Image", $"/ImageFile:{wim}", $"/CaptureDir:{root}", "/Name:Captured Windows",
+            "/Compress:max", $"/ConfigFile:{config}", "/CheckIntegrity"]).ConfigureAwait(false);
+
+        await StepAsync("Checking the capture", 50).ConfigureAwait(false);
+        var size = new FileInfo(wim).Length;
+        var sha = await Sha256Async(wim).ConfigureAwait(false);
+        const int piece = 16 << 20;
+        long sent = 0;
+        var buffer = new byte[piece];
+        var failures = 0;
+        await using (var file = File.OpenRead(wim))
+        {
+            while (sent < size)
+            {
+                file.Seek(sent, SeekOrigin.Begin);
+                var read = await file.ReadAtLeastAsync(buffer, (int)Math.Min(piece, size - sent), throwOnEndOfStream: false).ConfigureAwait(false);
+                try
+                {
+                    using var content = new ByteArrayContent(buffer, 0, read);
+                    using var r = await _http.PutAsync($"api/boot/{_session.SessionId}/capture?offset={sent}", content).ConfigureAwait(false);
+                    if (r.StatusCode == System.Net.HttpStatusCode.Conflict)
+                    {
+                        // The server has a different amount: carry on from there.
+                        var have = System.Text.Json.JsonDocument.Parse(await r.Content.ReadAsStringAsync().ConfigureAwait(false)).RootElement.GetProperty("received").GetInt64();
+                        sent = Math.Clamp(have, 0, size);
+                        continue;
+                    }
+                    r.EnsureSuccessStatusCode();
+                    sent += read;
+                    failures = 0;
+                }
+                catch (HttpRequestException) when (++failures < 10)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(5 * failures)).ConfigureAwait(false);
+                    continue;
+                }
+                var pct = (int)(sent * 100 / Math.Max(1, size));
+                Console.Write($"\r   {sent / 1_048_576:N0} of {size / 1_048_576:N0} MB ({pct}%)   ");
+                if (pct % 5 == 0) await ProgressAsync($"Sending the capture ({pct}%)", 50 + pct * 45 / 100).ConfigureAwait(false);
+            }
+        }
+        Line("");
+        var done = await _http.PostAsJsonAsync($"api/boot/{_session.SessionId}/capture/done", new CaptureDone(size, sha), ProtocolJson.Default.CaptureDone).ConfigureAwait(false);
+        if (!done.IsSuccessStatusCode) throw new IOException($"The server didn't accept the capture: {await done.Content.ReadAsStringAsync().ConfigureAwait(false)}");
+        File.Delete(wim);
+        await StepAsync("Captured", 100).ConfigureAwait(false);
+        Console.ForegroundColor = ConsoleColor.Green;
+        Line("Captured. Make images from it on the Imaging page (Windows ISOs shows it). This PC can be turned off.");
+        Console.ResetColor();
+        Line("Press any key to turn it off.");
+        Console.ReadKey(true);
+        try { Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "wpeutil.exe"), "shutdown") { UseShellExecute = false })?.WaitForExit(); }
+        catch (System.ComponentModel.Win32Exception) { }
         return 0;
     }
 

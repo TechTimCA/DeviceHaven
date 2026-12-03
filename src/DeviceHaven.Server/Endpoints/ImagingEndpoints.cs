@@ -15,6 +15,8 @@ public sealed record ImageRequest(string? Name, Guid SourceId, int EditionIndex,
 
 public sealed record DriverPackRequest(string? Name, IReadOnlyList<string>? Models);
 
+public sealed record CaptureRequest(Guid SourceId, string? Confirm);
+
 public sealed record PrestageRequest(string? Serial, string? Mac, string? Name, long? GroupId, Guid? ImageId, string? Note);
 public sealed record ImageBuildRequest(Guid DeviceId, bool Inspect = false);
 
@@ -57,6 +59,7 @@ public static partial class ImagingEndpoints
             pins = ImageLayout.Apps.Select(a => new { a.Id, a.Title, desktop = a.AppId is null }),
             keyboards = ImageLayout.Keyboards,
             prestaged = store.ListPrestaged(),
+            captures = store.ListCaptures(),
             // What an image's after-install steps can use.
             stepChoices = new
             {
@@ -137,8 +140,11 @@ public static partial class ImagingEndpoints
             if (store.GetSource(id) is not { } source) return Results.NotFound();
             if (store.ListImages().Where(i => i.SourceId == id).Select(i => i.Name).ToList() is { Count: > 0 } users)
                 return AgentEndpoints.Error(409, "in_use", $"Images still use it: {string.Join(", ", users)}.");
+            if (store.ListSources().Where(x => x.CapturedFrom == id).Select(x => x.Name).ToList() is { Count: > 0 } captured)
+                return AgentEndpoints.Error(409, "in_use", $"Captured Windows uses its boot files: {string.Join(", ", captured)}.");
             store.DeleteSource(id);
             ImagingFiles.Delete(files.SourcePath(id));
+            ImagingFiles.Delete(files.CapturedPath(id));
             store.Audit(AdminEndpoints.Actor, "imaging.source_deleted", source.Name);
             return Results.NoContent();
         });
@@ -275,6 +281,59 @@ public static partial class ImagingEndpoints
             return Results.NoContent();
         });
 
+        // Earlier builds of an image: list, go back to one, or delete one.
+        admin.MapGet("/imaging/images/{id:guid}/versions", (Guid id, Store store) =>
+            store.GetImage(id) is null ? Results.NotFound() : Results.Ok(store.ListImageVersions(id)));
+        admin.MapPost("/imaging/images/{id:guid}/versions/{version:int}/use", (Guid id, int version, Store store, ImagingFiles files) =>
+        {
+            if (store.GetImage(id) is not { } image) return Results.NotFound();
+            if (image.Status is "building" or "inspecting") return AgentEndpoints.Error(409, "busy", "Wait for the build to finish first.");
+            if (store.ListImageVersions(id).FirstOrDefault(v => v.Version == version) is not { } earlier || !files.HasVersion(id, version))
+                return AgentEndpoints.Error(404, "version", "That build isn't kept any more.");
+            files.SwapVersion(id, version, image.ActiveVersion);
+            store.DeleteImageVersion(id, version);
+            store.AddImageVersion(image);
+            store.UseImageVersion(earlier);
+            store.Audit(AdminEndpoints.Actor, "imaging.version_used", image.Name, $"build {version} instead of {image.ActiveVersion}");
+            return Results.Ok(store.GetImage(id));
+        });
+        admin.MapDelete("/imaging/images/{id:guid}/versions/{version:int}", (Guid id, int version, Store store, ImagingFiles files) =>
+        {
+            if (store.GetImage(id) is not { } image) return Results.NotFound();
+            files.DeleteVersion(id, version);
+            store.DeleteImageVersion(id, version);
+            store.Audit(AdminEndpoints.Actor, "imaging.version_deleted", image.Name, $"build {version}");
+            return Results.NoContent();
+        });
+
+        // Capture a reference PC: Sysprep it (the agent leaves first), then start it from the network to send its Windows in.
+        admin.MapPost("/devices/{id:guid}/capture", (Guid id, CaptureRequest r, Store store, ImagingFiles files) =>
+        {
+            if (store.GetDevice(id) is not { Device: { Revoked: false } device } detail) return Results.NotFound();
+            if (!device.OsName.Contains("Windows", StringComparison.OrdinalIgnoreCase)) return AgentEndpoints.Error(409, "windows", "Only Windows PCs can be captured.");
+            if (device.ScriptsAllowed == false) return AgentEndpoints.Error(409, "scripts_off", "This PC was installed with remote scripts turned off, so it can't be prepared remotely.");
+            if (store.GetSource(r.SourceId) is not { CapturedFrom: null } iso)
+                return AgentEndpoints.Error(400, "source", "Choose the Windows ISO whose start-up files images made from the capture use.");
+            if (!string.Equals(r.Confirm?.Trim(), device.Hostname, StringComparison.OrdinalIgnoreCase))
+                return AgentEndpoints.Error(400, "confirm", $"Type the PC's name, {device.Hostname}, to confirm.");
+            if (files.FreeBytes() < 15L << 30) return AgentEndpoints.Error(507, "disk_full", "The server needs at least 15 GB free to receive a captured Windows (usually 6 to 12 GB).");
+            var serial = detail.Inventory?.SerialNumber;
+            var mac = detail.Inventory?.Networks?.Select(n => n.MacAddress).FirstOrDefault(m => Store.CleanMac(m) is not null);
+            if (Store.CleanSerial(serial) is null && mac is null) return AgentEndpoints.Error(409, "serial", "This PC hasn't reported its serial number or network address yet.");
+            var job = new CaptureJob(Guid.NewGuid(), id, device.Hostname, serial, mac, iso.Id, "preparing", "Removing the agent and running Sysprep", 0, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+            store.SaveCapture(job);
+            store.CreateCommand(id, CommandKinds.RunScript, JsonSerializer.Serialize(new ScriptPayload("Prepare for capture", PrepareForCapture, 600), ProtocolJson.Default.ScriptPayload),
+                AdminEndpoints.Actor!);
+            store.Audit(AdminEndpoints.Actor, "imaging.capture_started", device.Hostname, $"boot files from {iso.Name}");
+            return Results.Ok(job);
+        });
+        admin.MapDelete("/imaging/captures/{id:guid}", (Guid id, Store store, ImagingFiles files) =>
+        {
+            if (!store.DeleteCapture(id)) return Results.NotFound();
+            ImagingFiles.Delete(files.CapturePartPath(id));
+            return Results.NoContent();
+        });
+
         // PCs working through their image's after-install steps.
         admin.MapGet("/imaging/setup-runs", (Store store) => store.ListSetupRuns());
         admin.MapPost("/imaging/setup-runs/{deviceId:guid}/{action}", (Guid deviceId, string action, Store store) =>
@@ -322,63 +381,7 @@ public static partial class ImagingEndpoints
             BootHelper helper, CertificateProvider certs, ServerAddresses addresses) =>
         {
             if (store.GetImage(id) is not { } image) return Results.NotFound();
-            if (image.Status is "building" or "inspecting") return AgentEndpoints.Error(409, "busy", "It's already being built.");
-            if (store.GetSource(image.SourceId) is not { } source) return AgentEndpoints.Error(409, "no_source", "Its Windows ISO has been deleted.");
-            var builder = store.ListDevices().FirstOrDefault(d => d.Id == request.DeviceId && !d.Revoked);
-            if (builder is null || !builder.OsName.Contains("Windows", StringComparison.OrdinalIgnoreCase))
-                return AgentEndpoints.Error(400, "builder", "Choose a Windows PC with the agent to build on.");
-            if (builder.ScriptsAllowed == false)
-                return AgentEndpoints.Error(400, "builder", $"{builder.Hostname} was installed with ALLOWSCRIPTS=0, so it can't build images. Choose another PC.");
-            if (!request.Inspect && image.Settings.Setup.Enroll && agent.Current is null)
-                return AgentEndpoints.Error(409, "no_agent", "This server has no agent installer to put in the image. Turn off \"Enrol in DeviceHaven\" or reinstall the server.");
-            if (!request.Inspect && files.FreeBytes() < source.InstallSize * 3)
-                return AgentEndpoints.Error(507, "disk_full", "The server needs more free space to receive the built image.");
-
-            var drivers = store.ListDriverPacks().Where(d => image.Settings.DriverIds.Contains(d.Id)).Select(d => new ImageDriver(d.Id, d.Name, d.Sha256, d.SizeBytes)).ToList();
-            var wantedUpdates = image.Settings.UpdateIds ?? [];
-            var updates = store.ListUpdatePackages().Where(u => wantedUpdates.Contains(u.Id))
-                .Select(u => new ImageUpdate(u.Id, u.Name, u.FileName, u.Sha256, u.SizeBytes)).ToList();
-            var edition = source.Editions.FirstOrDefault(e => e.Index == image.EditionIndex);
-            var latest = !request.Inspect && image.Settings.LatestUpdate && int.TryParse(edition?.Build?.Split('.')[0], out var buildNumber)
-                && store.LatestWindowsUpdate(buildNumber) is { } kb ? new ImageLatestUpdate(kb, buildNumber, edition!.Arch ?? "x64") : null;
-            var look = image.Settings.Look;
-            var startJson = ImageLayout.StartJson(look?.StartPins);
-            var taskbarXml = ImageLayout.TaskbarXml(look?.TaskbarPins);
-            var registry = ImageCatalog.ValuesFor(image.Settings.Tweaks).Concat(image.Settings.CustomRegistry)
-                .Concat(ImageLayout.SupportValues(look)).Concat(taskbarXml is null ? [] : [ImageLayout.TaskbarPointer]).ToList();
-            var library = store.ListImagingFiles().ToDictionary(f => f.Id);
-            var fileItems = (image.Settings.Files ?? []).Where(f => library.ContainsKey(f.FileId)).Select(f => library[f.FileId] is var lf
-                    ? new ImageFileItem(lf.Id, lf.FileName, lf.Sha256, lf.SizeBytes, f.Folder, lf.FileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) : null!)
-                .ToList();
-            if (look?.WallpaperFileId is { } wallpaperId && library.TryGetValue(wallpaperId, out var wallpaper))
-                fileItems.Add(new ImageFileItem(wallpaper.Id, wallpaper.FileName, wallpaper.Sha256, wallpaper.SizeBytes, ImageLayout.WallpaperFolder, false));
-            var (defaultApps, _) = ImageLayout.DefaultApps(look?.Browser, look?.PdfApp, look?.DefaultAppsXml);
-            // .NET Framework 3.5 comes from the ISO's own sources\sxs folder.
-            ImageFileItem? sxs = null;
-            if (!request.Inspect && (image.Settings.EnableFeatures ?? []).Any(f => f.Equals("NetFx3", StringComparison.OrdinalIgnoreCase)))
-            {
-                using var media = new WindowsMedia(files.SourcePath(source.Id));
-                if (ImagingFiles.WriteSxs(media, files.SxsPath(id)) is { } packed)
-                    sxs = new ImageFileItem(Guid.Empty, "sxs.zip", packed.Sha256, packed.Size, "", true);
-            }
-            var commandId = Guid.NewGuid();
-            files.ClearIncoming(id);
-            var token = store.StartImageBuild(id, builder.Id, request.Inspect, commandId);
-            var payload = new ImageBuildPayload(id, image.BuiltVersion + 1, token, Path.GetFileName(source.InstallPath.Replace('\\', '/')),
-                source.InstallSha256, source.InstallSize, image.EditionIndex, request.Inspect,
-                image.Settings.RemoveApps, image.Settings.DisableFeatures, registry, drivers,
-                image.Settings.Setup.Enroll && agent.Current is { } a ? new ImageAgentMsi(a.Version, a.Sha256, a.SizeBytes) : null, Split: true,
-                // The network boot environment too, when the ISO has one and this server carries the installer for it.
-                Boot: !request.Inspect && source.Boot is { } b && helper.Current is { } h
-                    ? new ImageBootPayload(b.BootWimSha256, b.BootWimSize, b.BootIndex, b.BcdSha256, b.BcdSize, h.Sha256, h.Size,
-                        JsonSerializer.Serialize(new BootConfig(addresses.ForAgents(), certs.Fingerprint), ProtocolJson.Default.BootConfig))
-                    : null,
-                Updates: request.Inspect ? null : updates, LatestUpdate: latest,
-                EnableFeatures: image.Settings.EnableFeatures, Sxs: sxs, Files: request.Inspect ? null : fileItems,
-                StartLayoutJson: startJson, TaskbarLayoutXml: taskbarXml, DefaultAppsXml: defaultApps);
-            store.CreateCommandWithId(commandId, builder.Id, CommandKinds.BuildImage, JsonSerializer.Serialize(payload, ProtocolJson.Default.ImageBuildPayload), AdminEndpoints.Actor);
-            store.Audit(AdminEndpoints.Actor, request.Inspect ? "imaging.inspect_sent" : "imaging.build_sent", image.Name, $"on {builder.Hostname}");
-            return Results.Ok(store.GetImage(id));
+            return StartBuild(image, request, AdminEndpoints.Actor, store, agent, files, helper, certs, addresses) ?? Results.Ok(store.GetImage(id));
         });
 
         // The USB drive's files as a ZIP. Each download gets its own enrolment code.
@@ -480,6 +483,16 @@ public static partial class ImagingEndpoints
 
         boot.MapGet("/{id:guid}/image", (Guid id, HttpContext http, NetworkBoot nb) =>
             nb.ImagePath(id, http.Request.Headers["X-Boot-Token"]) is { } path ? Results.File(path, "application/octet-stream", "install.wim", enableRangeProcessing: true) : Results.NotFound());
+
+        boot.MapPut("/{id:guid}/capture", async (Guid id, HttpContext http, NetworkBoot nb) =>
+        {
+            AllowBigBody(http, 64L << 20);
+            var offset = long.TryParse(http.Request.Query["offset"], out var o) ? o : -1;
+            var (ok, received) = await nb.ReceiveCaptureAsync(id, http.Request.Headers["X-Boot-Token"], offset, http.Request.Body, http.RequestAborted);
+            return ok ? Results.Ok(new { received }) : received < 0 ? Results.NotFound() : Results.Conflict(new { received });
+        });
+        boot.MapPost("/{id:guid}/capture/done", (Guid id, CaptureDone done, HttpContext http, NetworkBoot nb) =>
+            nb.FinishCapture(id, http.Request.Headers["X-Boot-Token"], done) is { } problem ? AgentEndpoints.Error(400, "capture", problem) : Results.NoContent());
 
         boot.MapPost("/{id:guid}/progress", (Guid id, BootProgress progress, HttpContext http, NetworkBoot nb) =>
             nb.Progress(id, http.Request.Headers["X-Boot-Token"], progress) ? Results.NoContent() : Results.NotFound());
@@ -596,6 +609,90 @@ public static partial class ImagingEndpoints
         return Results.Ok(store.GetImage(imageId));
     }
 
+    /// <summary>Sends an image to a PC to build (or just look inside). Null when sent; otherwise the reason it wasn't.</summary>
+    internal static IResult? StartBuild(OsImage image, ImageBuildRequest request, string actor, Store store, AgentPackage agent, ImagingFiles files,
+        BootHelper helper, CertificateProvider certs, ServerAddresses addresses)
+    {
+        var id = image.Id;
+        if (image.Status is "building" or "inspecting") return AgentEndpoints.Error(409, "busy", "It's already being built.");
+        if (store.GetSource(image.SourceId) is not { } source) return AgentEndpoints.Error(409, "no_source", "Its Windows ISO has been deleted.");
+        var builder = store.ListDevices().FirstOrDefault(d => d.Id == request.DeviceId && !d.Revoked);
+        if (builder is null || !builder.OsName.Contains("Windows", StringComparison.OrdinalIgnoreCase))
+            return AgentEndpoints.Error(400, "builder", "Choose a Windows PC with the agent to build on.");
+        if (builder.ScriptsAllowed == false)
+            return AgentEndpoints.Error(400, "builder", $"{builder.Hostname} was installed with ALLOWSCRIPTS=0, so it can't build images. Choose another PC.");
+        if (!request.Inspect && image.Settings.Setup.Enroll && agent.Current is null)
+            return AgentEndpoints.Error(409, "no_agent", "This server has no agent installer to put in the image. Turn off \"Enrol in DeviceHaven\" or reinstall the server.");
+        if (!request.Inspect && files.FreeBytes() < source.InstallSize * 3)
+            return AgentEndpoints.Error(507, "disk_full", "The server needs more free space to receive the built image.");
+
+        var drivers = store.ListDriverPacks().Where(d => image.Settings.DriverIds.Contains(d.Id)).Select(d => new ImageDriver(d.Id, d.Name, d.Sha256, d.SizeBytes)).ToList();
+        var wantedUpdates = image.Settings.UpdateIds ?? [];
+        var updates = store.ListUpdatePackages().Where(u => wantedUpdates.Contains(u.Id))
+            .Select(u => new ImageUpdate(u.Id, u.Name, u.FileName, u.Sha256, u.SizeBytes)).ToList();
+        var edition = source.Editions.FirstOrDefault(e => e.Index == image.EditionIndex);
+        var latest = !request.Inspect && image.Settings.LatestUpdate && int.TryParse(edition?.Build?.Split('.')[0], out var buildNumber)
+            && store.LatestWindowsUpdate(buildNumber) is { } kb ? new ImageLatestUpdate(kb, buildNumber, edition!.Arch ?? "x64") : null;
+        var look = image.Settings.Look;
+        var startJson = ImageLayout.StartJson(look?.StartPins);
+        var taskbarXml = ImageLayout.TaskbarXml(look?.TaskbarPins);
+        var registry = ImageCatalog.ValuesFor(image.Settings.Tweaks).Concat(image.Settings.CustomRegistry)
+            .Concat(ImageLayout.SupportValues(look)).Concat(taskbarXml is null ? [] : [ImageLayout.TaskbarPointer]).ToList();
+        var library = store.ListImagingFiles().ToDictionary(f => f.Id);
+        var fileItems = (image.Settings.Files ?? []).Where(f => library.ContainsKey(f.FileId)).Select(f => library[f.FileId] is var lf
+                ? new ImageFileItem(lf.Id, lf.FileName, lf.Sha256, lf.SizeBytes, f.Folder, lf.FileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) : null!)
+            .ToList();
+        if (look?.WallpaperFileId is { } wallpaperId && library.TryGetValue(wallpaperId, out var wallpaper))
+            fileItems.Add(new ImageFileItem(wallpaper.Id, wallpaper.FileName, wallpaper.Sha256, wallpaper.SizeBytes, ImageLayout.WallpaperFolder, false));
+        var (defaultApps, _) = ImageLayout.DefaultApps(look?.Browser, look?.PdfApp, look?.DefaultAppsXml);
+        // .NET Framework 3.5 comes from the ISO's own sources\sxs folder.
+        ImageFileItem? sxs = null;
+        if (!request.Inspect && (image.Settings.EnableFeatures ?? []).Any(f => f.Equals("NetFx3", StringComparison.OrdinalIgnoreCase)))
+        {
+            using var media = new WindowsMedia(files.SourcePath(source.Id));
+            if (ImagingFiles.WriteSxs(media, files.SxsPath(id)) is { } packed)
+                sxs = new ImageFileItem(Guid.Empty, "sxs.zip", packed.Sha256, packed.Size, "", true);
+        }
+        var commandId = Guid.NewGuid();
+        files.ClearIncoming(id);
+        var token = store.StartImageBuild(id, builder.Id, request.Inspect, commandId);
+        var payload = new ImageBuildPayload(id, image.BuiltVersion + 1, token, source.CapturedFrom is not null ? "install.wim" : Path.GetFileName(source.InstallPath.Replace('\\', '/')),
+            source.InstallSha256, source.InstallSize, image.EditionIndex, request.Inspect,
+            image.Settings.RemoveApps, image.Settings.DisableFeatures, registry, drivers,
+            image.Settings.Setup.Enroll && agent.Current is { } a ? new ImageAgentMsi(a.Version, a.Sha256, a.SizeBytes) : null, Split: true,
+            // The network boot environment too, when the ISO has one and this server carries the installer for it.
+            Boot: !request.Inspect && source.Boot is { } b && helper.Current is { } h
+                ? new ImageBootPayload(b.BootWimSha256, b.BootWimSize, b.BootIndex, b.BcdSha256, b.BcdSize, h.Sha256, h.Size,
+                    JsonSerializer.Serialize(new BootConfig(addresses.ForAgents(), certs.Fingerprint), ProtocolJson.Default.BootConfig))
+                : null,
+            Updates: request.Inspect ? null : updates, LatestUpdate: latest,
+            EnableFeatures: image.Settings.EnableFeatures, Sxs: sxs, Files: request.Inspect ? null : fileItems,
+            StartLayoutJson: startJson, TaskbarLayoutXml: taskbarXml, DefaultAppsXml: defaultApps);
+        store.CreateCommandWithId(commandId, builder.Id, CommandKinds.BuildImage, JsonSerializer.Serialize(payload, ProtocolJson.Default.ImageBuildPayload), actor);
+        store.Audit(actor, request.Inspect ? "imaging.inspect_sent" : "imaging.build_sent", image.Name, $"on {builder.Hostname}");
+        return null;
+    }
+
+    /// <summary>
+    /// Runs on the reference PC as SYSTEM: a one-off task removes the agent (so the capture carries no identity)
+    /// and runs Sysprep, which turns the PC off. It waits a minute so this job's result reaches the server first.
+    /// </summary>
+    internal const string PrepareForCapture = """
+        $ErrorActionPreference = 'Stop'
+        $sysprep = "$env:WINDIR\System32\Sysprep\sysprep.exe"
+        if (-not (Test-Path $sysprep)) { throw 'Sysprep is missing from this PC.' }
+        $bl = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter "DriveLetter='$env:SystemDrive'" -ErrorAction SilentlyContinue
+        if ($bl -and $bl.ProtectionStatus -eq 1) { throw 'BitLocker is on for the Windows drive. Turn it off (and let it finish decrypting), then capture again.' }
+        $agent = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' | ForEach-Object { Get-ItemProperty $_.PSPath } |
+          Where-Object { $_.DisplayName -like 'DeviceHaven Agent*' } | Select-Object -First 1
+        $remove = if ($agent) { "msiexec.exe /x $($agent.PSChildName) /qn /norestart" } else { 'rem no agent' }
+        $cmd = "@echo off`r`nschtasks /Delete /TN `"DeviceHaven capture`" /F`r`nping -n 61 127.0.0.1 >nul`r`n$remove`r`n`"$sysprep`" /generalize /oobe /shutdown /quiet`r`n"
+        Set-Content "$env:WINDIR\Temp\devicehaven-capture.cmd" $cmd -Encoding Ascii
+        schtasks /Create /TN 'DeviceHaven capture' /SC ONCE /ST 23:59 /RU SYSTEM /RL HIGHEST /TR "$env:WINDIR\Temp\devicehaven-capture.cmd" /F | Out-Null
+        schtasks /Run /TN 'DeviceHaven capture' | Out-Null
+        'In a minute the agent is removed and Sysprep runs; the PC turns off when it is done. Then start it from the network (F12) to capture it.'
+        """;
+
     private static IResult SavePrestaged(Guid? id, PrestageRequest r, Store store)
     {
         var serial = Store.CleanSerial(r.Serial);
@@ -654,6 +751,13 @@ public static partial class ImagingEndpoints
                 return "Support details are at most 100 characters (the website 300).";
             if (look.SupportUrl is { Length: > 0 } url && !(Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp)))
                 return "The support website must start with https://.";
+        }
+        if (s.KeepBuilds is < 0 or > 3) return "Keep 0 to 3 earlier builds.";
+        if (s.Rebuild is { } rebuild)
+        {
+            if (rebuild.DaysAfterPatchTuesday is < 0 or > 20) return "Rebuild 0 to 20 days after Patch Tuesday.";
+            if (store.ListDevices().FirstOrDefault(d => d.Id == rebuild.BuilderId && !d.Revoked) is not { } pc || !pc.OsName.Contains("Windows", StringComparison.OrdinalIgnoreCase))
+                return "Choose the Windows PC that rebuilds the image each month.";
         }
         if (s.AfterSteps is { } steps)
         {
@@ -760,6 +864,8 @@ public static partial class ImagingEndpoints
         agent.MapGet("/imaging/{id:guid}/source", (Guid id, HttpContext http, Store store, ImagingFiles files) =>
         {
             if (Builder(id, http, store) is not { } image || store.GetSource(image.SourceId) is not { } source) return Results.NotFound();
+            if (source.CapturedFrom is not null)
+                return File.Exists(files.CapturedPath(source.Id)) ? Results.File(files.CapturedPath(source.Id), "application/octet-stream", "install.wim", enableRangeProcessing: true) : Results.NotFound();
             var media = new WindowsMedia(files.SourcePath(source.Id));
             var stream = new OwningStream(media.Open(source.InstallPath), media);
             return Results.Stream(stream, "application/octet-stream", Path.GetFileName(source.InstallPath.Replace('\\', '/')), enableRangeProcessing: true);
@@ -860,7 +966,16 @@ public static partial class ImagingEndpoints
                 return Results.NoContent();
             }
             foreach (var side in Directory.GetFiles(files.IncomingDir(id), "*.sha256")) ImagingFiles.Delete(side);
-            files.Promote(id);
+            // The build in use is kept as an earlier version (as many as the image keeps), to go back to.
+            var keep = Math.Clamp(image.Settings.KeepBuilds, 0, 3);
+            var keepCurrent = keep > 0 && image.BuiltVersion > 0 && Directory.Exists(files.BuiltDir(id));
+            files.Promote(id, keepCurrent ? image.ActiveVersion : null);
+            if (keepCurrent) store.AddImageVersion(image);
+            foreach (var old in store.ListImageVersions(id).Skip(keep))
+            {
+                files.DeleteVersion(id, old.Version);
+                store.DeleteImageVersion(id, old.Version);
+            }
             store.FinishImageBuild(id, true, done.Message, received, done.Inspection, false);
             store.Audit("builder", "imaging.built", image.Name, $"{received.Sum(f => f.SizeBytes) / (1024 * 1024):N0} MB in {received.Count} file(s)");
             return Results.NoContent();

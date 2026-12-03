@@ -2001,6 +2001,20 @@
     $('no-prestaged').hidden = imaging.prestaged.length > 0;
     loadSetupRuns().catch(() => {});
 
+    // Reference PCs being captured
+    const captureText = { preparing: 'Preparing: Sysprep turns it off when done. Then start it from the network.', capturing: 'Capturing', done: 'Captured', failed: 'Failed' };
+    $('capture-card').hidden = imaging.captures.length === 0;
+    $('captures').replaceChildren(...imaging.captures.map((c) => el('tr', {},
+      el('td', { class: 'name' }, c.hostname),
+      el('td', { class: c.status === 'failed' ? 'bad' : c.status === 'done' ? 'ok' : '' }, captureText[c.status] ?? c.status,
+        c.received && c.status !== 'done' ? el('span', { class: 'sub-line' }, `${bytes(c.received)} received`) : null,
+        c.message && c.status === 'failed' ? el('span', { class: 'sub-line' }, c.message) : null),
+      el('td', {}, ago(c.createdAt)),
+      el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: c.status === 'done' ? 'Remove from this list' : 'Cancel', icon: 'x', onclick: async () => {
+        await api(`imaging/captures/${c.id}`, { method: 'DELETE' });
+        loadImaging();
+      } }], `Actions for ${c.hostname}`) : null))));
+
     const builders = imaging.builders.filter((b) => b.scriptsAllowed !== false);
     const pickBuilder = (anchor, i, inspect) => {
       if (!builders.length) { toast('Images are built on a Windows PC with the agent (not one installed with ALLOWSCRIPTS=0). Enrol one first.'); return; }
@@ -2025,6 +2039,7 @@
             admin && !busy && !i.inspection ? { label: 'Read its apps', icon: 'scan-search', onclick: () => pickBuilder(b, i, true) } : null,
             { label: 'See the answer file', icon: 'external-link', href: `/api/admin/imaging/images/${i.id}/autounattend.xml`, target: '_blank' },
             { label: 'Show the build log', icon: 'scroll-text', onclick: () => showImageLog(i) },
+            i.builtVersion > 0 ? { label: 'Earlier builds', icon: 'history', onclick: () => showVersions(i) } : null,
             admin ? '-' : null,
             admin ? { label: 'Delete image', icon: 'trash-2', danger: true, onclick: () => deleteImage(i) } : null,
           ], `Actions for ${i.name}`))), () => editImage(i));
@@ -2041,6 +2056,35 @@
     toast(inspect ? `${b.hostname} is reading the image's apps. Then open the image to choose which to leave out.`
       : `Building on ${b.hostname}. It takes 20 to 60 minutes and needs about 3 times the ISO's size free on that PC.`, 'ok');
     loadImaging();
+  }
+
+  async function showVersions(i) {
+    const versions = await api(`imaging/images/${i.id}/versions`);
+    const admin = isFullAdmin();
+    const body = el('div', { class: 'dest-form' },
+      el('p', { class: 'muted small' }, `In use: build ${i.activeVersion}${i.activeVersion !== i.builtVersion ? ` (the newest is ${i.builtVersion})` : ''}, from ${new Date(i.builtAt).toLocaleString()}. USB drives and network installs use the build in use.`),
+      versions.length ? el('div', { class: 'table-wrap' }, el('table', {},
+        el('thead', {}, el('tr', {}, el('th', {}, 'Build'), el('th', {}, 'Made'), el('th', {}, 'Size'), el('th', {}))),
+        el('tbody', {}, ...versions.map((v) => el('tr', {},
+          el('td', { class: 'name', title: v.message ?? '' }, `Build ${v.version}`),
+          el('td', {}, new Date(v.builtAt).toLocaleString()),
+          el('td', {}, gb(v.files.filter((f) => f.name === 'install.wim').reduce((a, f) => a + f.sizeBytes, 0))),
+          el('td', { class: 'actions-cell' }, admin ? el('div', { class: 'row-actions' },
+            el('button', { type: 'button', class: 'btn small', onclick: async () => {
+              if (!await ask(`Use build ${v.version} of ${i.name}?`, 'USB drives you download and network installs use it from now on. The build in use now is kept, so you can switch back.', { ok: 'Use this build' })) return;
+              await api(`imaging/images/${i.id}/versions/${v.version}/use`, { method: 'POST' });
+              closeDrawer();
+              toast(`${i.name} now uses build ${v.version}.`, 'ok');
+              loadImaging();
+            } }, 'Use this build'),
+            el('button', { type: 'button', class: 'btn small', 'aria-label': `Delete build ${v.version}`, onclick: async () => {
+              if (!await ask(`Delete build ${v.version}?`, '', { ok: 'Delete', danger: true })) return;
+              await api(`imaging/images/${i.id}/versions/${v.version}`, { method: 'DELETE' });
+              closeDrawer();
+              loadImaging();
+            } }, icon('trash-2'))) : null))))))
+        : el('p', { class: 'muted' }, 'No earlier builds are kept. Choose how many to keep under Builds in the image.'));
+    openDrawer(body, `Earlier builds of ${i.name}`, { wide: true });
   }
 
   async function showImageLog(i) {
@@ -2277,6 +2321,10 @@
   });
   $('if-account-add').addEventListener('click', () => $('if-accounts').append(accountRow()));
   $('if-domain').addEventListener('change', () => { $('if-domain-wrap').hidden = !$('if-domain').checked; });
+  $('if-rebuild').addEventListener('change', () => {
+    if ($('if-rebuild').checked && !$('if-rebuild-pc').options.length) { showNotice('Enrol a Windows PC to build on first.'); $('if-rebuild').checked = false; }
+    $('if-rebuild-wrap').hidden = !$('if-rebuild').checked;
+  });
   function pinBoxes(id, chosen) {
     $(id).replaceChildren(...imaging.pins.map((p) => {
       const box = el('input', { type: 'checkbox', value: p.id });
@@ -2385,6 +2433,13 @@
     $('if-features-on').value = (s.enableFeatures ?? []).join('\n');
     $('if-files').replaceChildren(...(s.files ?? []).map((f) => fileRow(f)));
     $('if-model-drivers').checked = !!s.modelDrivers;
+    $('if-keep').value = String(s.keepBuilds ?? 1);
+    const builders = imaging.builders.filter((b) => b.scriptsAllowed !== false);
+    $('if-rebuild-pc').replaceChildren(...builders.map((b) => el('option', { value: b.id }, b.hostname)));
+    $('if-rebuild').checked = !!s.rebuild;
+    $('if-rebuild-wrap').hidden = !s.rebuild;
+    if (s.rebuild) $('if-rebuild-pc').value = s.rebuild.builderId;
+    $('if-rebuild-days').value = s.rebuild?.daysAfterPatchTuesday ?? 2;
     $('if-steps').replaceChildren(...(s.afterSteps ?? []).map((st) => stepRow(st)));
     const domain = s.setup.domain;
     $('if-domain').checked = !!domain;
@@ -2481,6 +2536,8 @@
         latestUpdate: $('if-latest').checked,
         enableFeatures: lines('if-features-on'),
         modelDrivers: $('if-model-drivers').checked,
+        keepBuilds: Number($('if-keep').value),
+        rebuild: $('if-rebuild').checked ? { builderId: $('if-rebuild-pc').value, daysAfterPatchTuesday: Number($('if-rebuild-days').value) } : null,
         afterSteps: [...$('if-steps').children].map((r) => ({
           kind: r.querySelector('.step-kind').value,
           ref: r.querySelector('.step-ref')?.value.trim() || null,
@@ -3139,6 +3196,49 @@
     toast(`${account} gets admin rights on ${d.hostname} ${isOnline(d) ? 'within a minute' : 'when it next checks in'}, for ${$('ga-minutes').selectedOptions[0].textContent}.`, 'ok');
     closeDrawer();
   });
+
+  // ---------- Reinstalling and capturing ----------
+
+  const isWindowsPc = (d) => /windows/i.test(d.osName ?? '');
+
+  // Both ask for the PC's name to be typed, like resetting does.
+  function confirmByName(d, title, explain, okText, onConfirm, extra = null) {
+    const box = el('input', { autocomplete: 'off', spellcheck: 'false', 'aria-label': `Type ${d.hostname} to confirm` });
+    const go = el('button', { type: 'submit', class: 'btn danger', disabled: true }, okText);
+    box.addEventListener('input', () => { go.disabled = box.value.trim().toLowerCase() !== d.hostname.toLowerCase(); });
+    const form = el('form', { class: 'dest-form' }, ...explain.map((t) => el('p', { class: 'muted small' }, t)), extra,
+      el('label', {}, `Type ${d.hostname} to confirm`, box), el('div', { class: 'row-actions left' }, go));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await onConfirm(box.value.trim());
+      closeDrawer();
+    });
+    openDrawer(form, title);
+  }
+
+  function openRefresh(d) {
+    confirmByName(d, `Reinstall Windows on ${d.hostname}`, [
+      "Windows reinstalls itself from the PC's own copy, keeping everyone's files (like Reset this PC, Keep my files). Installed apps and settings are removed.",
+      'The DeviceHaven agent puts itself back and the PC enrols again as a new entry in the same group, so its group packages and settings come back. You can remove the old entry afterwards.',
+    ], 'Reinstall, keeping files', async (confirm) => {
+      await api(`devices/${d.id}/refresh`, { method: 'POST', body: JSON.stringify({ confirm }) });
+      toast(`${d.hostname} starts reinstalling Windows a minute after it gets this.`, 'ok');
+    });
+  }
+
+  async function openCapture(d) {
+    if (!imaging) imaging = await api('imaging');
+    const isos = imaging.sources.filter((s) => !s.capturedFrom);
+    if (!isos.length) { showNotice('Upload a Windows ISO first: the capture uses its files to start PCs.'); return; }
+    const pick = el('select', {}, ...isos.map((s) => el('option', { value: s.id }, s.name)));
+    confirmByName(d, `Capture ${d.hostname} for an image`, [
+      "For a reference PC set up the way you want new PCs: the DeviceHaven agent is removed and Sysprep generalizes Windows, then the PC turns off. Start it from the network (F12) and it sends its Windows to the server; make images from it like an ISO.",
+      'Turn BitLocker off first. If the PC doesn\'t turn off, Sysprep stopped: C:\\Windows\\System32\\Sysprep\\Panther\\setuperr.log says why (often an app installed for one user only).',
+    ], 'Prepare and capture', async (confirm) => {
+      await api(`devices/${d.id}/capture`, { method: 'POST', body: JSON.stringify({ sourceId: pick.value, confirm }) });
+      toast(`${d.hostname} is being prepared. Follow it under Captures on the Imaging page.`, 'ok');
+    }, el('label', {}, 'Start-up files from this ISO (same Windows version)', pick));
+  }
 
   // ---------- Lost or stolen PCs ----------
 
@@ -5280,6 +5380,8 @@
           admin ? '-' : null,
           admin ? { label: 'Give admin rights for a while', icon: 'shield', onclick: () => openGrant(d, inv) } : null,
           admin ? { label: d.lostAt ? 'Lost mode is on' : 'Lost or stolen', icon: 'lock', onclick: () => openLost(d, sec) } : null,
+          admin && isWindowsPc(d) ? { label: 'Reinstall Windows, keeping files', icon: 'rotate-ccw', onclick: () => openRefresh(d) } : null,
+          admin && isWindowsPc(d) ? { label: 'Capture for an image', icon: 'disc-3', onclick: () => openCapture(d) } : null,
           admin ? { label: 'Remove device', icon: 'trash-2', danger: true, onclick: () => removeDevice(d) } : null,
           !admin ? { label: 'Read-only access', disabled: true } : null,
         ], `More actions for ${d.hostname}`)));

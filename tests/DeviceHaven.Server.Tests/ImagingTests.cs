@@ -738,6 +738,191 @@ public sealed class ImagingTests : IDisposable
     }
 
     [Fact]
+    public async Task Earlier_builds_are_kept_and_an_image_can_go_back_to_one()
+    {
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        var imageId = (await (await _admin.PostAsJsonAsync("/api/admin/imaging/images",
+            new { name = "Versions", sourceId, editionIndex = 2, settings = Settings(), adminPassword = "a long password" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var pc = await EnrollAsync();
+        async Task<byte[]> Build()
+        {
+            await _admin.PostAsJsonAsync($"/api/admin/imaging/images/{imageId}/build", new { deviceId = pc.DeviceId });
+            var (_, payload) = await TakeBuildAsync(pc);
+            var wim = RandomNumberGenerator.GetBytes(2000);
+            var file = await (await _admin.SendAsync(AsBuilder(HttpMethod.Put, $"/api/agent/imaging/{imageId}/output/install.wim", pc, payload.Token, new ByteArrayContent(wim))))
+                .Content.ReadFromJsonAsync(ProtocolJson.Default.ImageOutputFile);
+            await _admin.SendAsync(AsBuilder(HttpMethod.Post, $"/api/agent/imaging/{imageId}/done", pc, payload.Token,
+                JsonContent.Create(new ImageBuildDone(true, "Built", [file!]), ProtocolJson.Default.ImageBuildDone)));
+            return wim;
+        }
+        async Task<byte[]> UsbWim()
+        {
+            using var zip = new ZipArchive(new MemoryStream(await _admin.GetByteArrayAsync($"/api/admin/imaging/images/{imageId}/usb")));
+            using var wim = new MemoryStream();
+            await zip.GetEntry("sources/install.wim")!.Open().CopyToAsync(wim);
+            return wim.ToArray();
+        }
+        var first = await Build();
+        Assert.Empty(await _admin.GetFromJsonAsync<JsonElement[]>($"/api/admin/imaging/images/{imageId}/versions") ?? []);
+        var second = await Build();
+        var third = await Build();
+        // One earlier build is kept (the default): the second. The first is gone.
+        var versions = await _admin.GetFromJsonAsync<JsonElement[]>($"/api/admin/imaging/images/{imageId}/versions");
+        Assert.Equal(2, Assert.Single(versions!).GetProperty("version").GetInt32());
+        Assert.Equal(third, await UsbWim());
+
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsync($"/api/admin/imaging/images/{imageId}/versions/2/use", null)).StatusCode);
+        Assert.Equal(second, await UsbWim());
+        var image = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging")).GetProperty("images")[0];
+        Assert.Equal((2, 3), (image.GetProperty("activeVersion").GetInt32(), image.GetProperty("builtVersion").GetInt32()));
+        // The newest is now the earlier one, so it can be switched back.
+        Assert.Equal(3, Assert.Single((await _admin.GetFromJsonAsync<JsonElement[]>($"/api/admin/imaging/images/{imageId}/versions"))!).GetProperty("version").GetInt32());
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsync($"/api/admin/imaging/images/{imageId}/versions/3/use", null)).StatusCode);
+        Assert.Equal(third, await UsbWim());
+        Assert.Equal(HttpStatusCode.NotFound, (await _admin.PostAsync($"/api/admin/imaging/images/{imageId}/versions/1/use", null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Images_rebuild_once_a_month_after_patch_tuesday()
+    {
+        Assert.Equal(new DateOnly(2026, 11, 10), ImageRebuilder.PatchTuesday(2026, 11));
+        Assert.Equal(new DateOnly(2026, 12, 8), ImageRebuilder.PatchTuesday(2026, 12));
+        Assert.Equal(new DateOnly(2027, 2, 9), ImageRebuilder.PatchTuesday(2027, 2));
+
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        var pc = await EnrollAsync();
+        object Body(object? rebuild) => new
+        {
+            name = "Monthly", sourceId, editionIndex = 2, adminPassword = "a long password",
+            settings = new
+            {
+                removeApps = Array.Empty<string>(), tweaks = Array.Empty<string>(), customRegistry = Array.Empty<object>(), disableFeatures = Array.Empty<string>(),
+                driverIds = Array.Empty<Guid>(), rebuild,
+                setup = new { adminName = "Tim", timeZone = "Mountain Standard Time", locale = "en-US", enroll = true, groupId = 1, enrollDays = 30 },
+            },
+        };
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(new { builderId = Guid.NewGuid() }))).StatusCode);
+        var imageId = (await (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(new { builderId = pc.DeviceId, daysAfterPatchTuesday = 2 })))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var rebuilder = _factory.Services.GetRequiredService<ImageRebuilder>();
+        var store = _factory.Services.GetRequiredService<Store>();
+
+        // 25 November: November's was due on the 12th and it has never been built, so it builds now.
+        rebuilder.RunDue();
+        Assert.Equal("building", store.GetImage(imageId)!.Status);
+        var (_, payload) = await TakeBuildAsync(pc);
+        await _admin.SendAsync(AsBuilder(HttpMethod.Post, $"/api/agent/imaging/{imageId}/done", pc, payload.Token,
+            JsonContent.Create(new ImageBuildDone(false, "No space", []), ProtocolJson.Default.ImageBuildDone)));
+        // It failed: not tried again this month.
+        rebuilder.RunDue();
+        Assert.NotEqual("building", store.GetImage(imageId)!.Status);
+        // December's is due on the 10th.
+        _factory.Time.SetUtcNow(new DateTimeOffset(2026, 12, 10, 9, 0, 0, TimeSpan.Zero));
+        rebuilder.RunDue();
+        Assert.NotEqual("building", store.GetImage(imageId)!.Status);
+        _factory.Time.SetUtcNow(new DateTimeOffset(2026, 12, 10, 11, 0, 0, TimeSpan.Zero));
+        rebuilder.RunDue();
+        Assert.Equal("building", store.GetImage(imageId)!.Status);
+    }
+
+    [Fact]
+    public async Task A_reference_pc_is_prepared_then_captured_over_the_network_into_a_windows_source()
+    {
+        var (imageId, _, _, _) = await BuiltWithNetworkBootAsync();
+        var isoId = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging")).GetProperty("images")[0].GetProperty("sourceId").GetGuid();
+        var pc = await EnrollAsync("REFERENCE");
+        using (var m = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+        {
+            Content = JsonContent.Create(new CheckInRequest("0.9.0", DateTimeOffset.UtcNow, "x", ServerSecurityTests.SampleInventory()), ProtocolJson.Default.CheckInRequest),
+        })
+        {
+            m.Headers.Authorization = new("Bearer", pc.Token);
+            (await _admin.SendAsync(m)).EnsureSuccessStatusCode();
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync($"/api/admin/devices/{pc.DeviceId}/capture", new { sourceId = isoId, confirm = "wrong" })).StatusCode);
+        var started = await _admin.PostAsJsonAsync($"/api/admin/devices/{pc.DeviceId}/capture", new { sourceId = isoId, confirm = "office-pc-01" });
+        Assert.True(started.IsSuccessStatusCode, await started.Content.ReadAsStringAsync());
+        var (job, _) = (await TakeCommandsAsync(pc)) is var cmds ? (cmds.Single(c => c.Kind == CommandKinds.RunScript), 0) : default;
+        Assert.Contains("sysprep.exe", job.PayloadJson, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("/generalize", job.PayloadJson, StringComparison.Ordinal);
+
+        // It starts from the network: it's told to capture, not install.
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = true, bootImageId = imageId });
+        var hello = await (await _admin.PostAsJsonAsync("/api/boot/hello", new BootHello("Dell Inc.", "OptiPlex 7020", "ABC1234", ["A4-BB-6D-12-34-56"], [new BootDisk(0, "SSD", 512_000_000_000)])))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.BootHelloResponse);
+        HttpRequestMessage AsPc(HttpMethod method, string url, HttpContent? content = null)
+        {
+            var r = new HttpRequestMessage(method, url) { Content = content };
+            r.Headers.Add("X-Boot-Token", hello!.Token);
+            return r;
+        }
+        var plan = await (await _admin.SendAsync(AsPc(HttpMethod.Get, $"/api/boot/{hello!.SessionId}"))).Content.ReadFromJsonAsync(ProtocolJson.Default.BootPlan);
+        Assert.Equal(BootStatus.Capture, plan!.Status);
+        Assert.Null(plan.AnswerFile);
+
+        // The capture arrives in pieces; a wrong offset is told where to carry on.
+        var wim = FakeWim();
+        var half = wim.Length / 2;
+        Assert.Equal(HttpStatusCode.OK, (await _admin.SendAsync(AsPc(HttpMethod.Put, $"/api/boot/{hello.SessionId}/capture?offset=0", new ByteArrayContent(wim[..half])))).StatusCode);
+        var wrong = await _admin.SendAsync(AsPc(HttpMethod.Put, $"/api/boot/{hello.SessionId}/capture?offset=0", new ByteArrayContent(wim[half..])));
+        Assert.Equal(HttpStatusCode.Conflict, wrong.StatusCode);
+        Assert.Equal(half, (await wrong.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("received").GetInt64());
+        Assert.Equal(HttpStatusCode.OK, (await _admin.SendAsync(AsPc(HttpMethod.Put, $"/api/boot/{hello.SessionId}/capture?offset={half}", new ByteArrayContent(wim[half..])))).StatusCode);
+        var finished = await _admin.SendAsync(AsPc(HttpMethod.Post, $"/api/boot/{hello.SessionId}/capture/done",
+            JsonContent.Create(new CaptureDone(wim.Length, Convert.ToHexStringLower(SHA256.HashData(wim))), ProtocolJson.Default.CaptureDone)));
+        Assert.Equal(HttpStatusCode.NoContent, finished.StatusCode);
+
+        // A new Windows source: its editions read from the capture; images built from it get the captured file.
+        var overview = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging");
+        var captured = overview.GetProperty("sources").EnumerateArray().Single(x => x.GetProperty("name").GetString()!.StartsWith("Captured: OFFICE-PC-01", StringComparison.Ordinal));
+        Assert.Equal("done", overview.GetProperty("captures")[0].GetProperty("status").GetString());
+        var capturedId = captured.GetProperty("id").GetGuid();
+        var image = (await (await _admin.PostAsJsonAsync("/api/admin/imaging/images",
+            new { name = "From the reference PC", sourceId = capturedId, editionIndex = 2, settings = Settings(), adminPassword = "a long password" }))
+            .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var builder = await EnrollAsync("BUILDER2");
+        await _admin.PostAsJsonAsync($"/api/admin/imaging/images/{image}/build", new { deviceId = builder.DeviceId });
+        var (_, payload) = await TakeBuildAsync(builder);
+        Assert.Equal("install.wim", payload.SourceFile);
+        var source = await (await _admin.SendAsync(AsBuilder(HttpMethod.Get, $"/api/agent/imaging/{image}/source", builder, payload.Token))).Content.ReadAsByteArrayAsync();
+        Assert.Equal(wim, source);
+        Assert.Equal(HttpStatusCode.Conflict, (await _admin.DeleteAsync($"/api/admin/imaging/sources/{isoId}")).StatusCode);   // the capture uses its boot files
+    }
+
+    [Fact]
+    public async Task Reinstalling_keeping_files_sends_the_agent_back_with_a_new_code_and_keeps_the_pc_makers_reset_steps()
+    {
+        var pc = await EnrollAsync("FAMILY-PC");
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync($"/api/admin/devices/{pc.DeviceId}/refresh", new { confirm = "nope" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsJsonAsync($"/api/admin/devices/{pc.DeviceId}/refresh", new { confirm = "family-pc" })).StatusCode);
+        var job = Assert.Single(await TakeCommandsAsync(pc), c => c.Kind == CommandKinds.Refresh);
+        var payload = JsonSerializer.Deserialize(job.PayloadJson!, ProtocolJson.Default.RefreshPayload)!;
+        Assert.Equal("0.9.0", payload.AgentVersion);
+        // The code enrols the reinstalled PC again, once.
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(payload.EnrollCode, "FAMILY-PC", "Windows 11", "10.0.26200", "0.9.0"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(payload.EnrollCode, "OTHER", "Windows 11", "10.0.26200", "0.9.0"))).StatusCode);
+
+        // The PC maker's own reset steps stay; DeviceHaven's is added once.
+        var config = Path.Combine(_temp, "ResetConfig.xml");
+        await File.WriteAllTextAsync(config, "<Reset><Run Phase=\"FactoryReset_AfterImageApply\"><Path>Dell\\restore.cmd</Path><Duration>5</Duration></Run></Reset>");
+        DeviceHaven.Agent.WindowsLostDevice.AddResetStep(config);
+        DeviceHaven.Agent.WindowsLostDevice.AddResetStep(config);
+        var runs = XDocument.Load(config).Root!.Elements("Run").ToList();
+        Assert.Equal(2, runs.Count);
+        Assert.Equal(("BasicReset_AfterImageApply", @"DeviceHaven\after-reset.cmd"), ((string)runs[1].Attribute("Phase")!, (string)runs[1].Element("Path")!));
+    }
+
+    private async Task<IReadOnlyList<AgentCommand>> TakeCommandsAsync(Pc pc)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+        {
+            Content = JsonContent.Create(new CheckInRequest("0.9.0", DateTimeOffset.UtcNow, null, null), ProtocolJson.Default.CheckInRequest),
+        };
+        message.Headers.Authorization = new("Bearer", pc.Token);
+        return (await (await _admin.SendAsync(message)).Content.ReadFromJsonAsync(ProtocolJson.Default.CheckInResponse))!.Commands;
+    }
+
+    [Fact]
     public void Dism_output_is_read_into_apps()
     {
         var text = "Deployment Image Servicing and Management tool\r\n\r\nDisplayName : Clipchamp.Clipchamp\r\nVersion : 3.1.1\r\nPackageName : Clipchamp.Clipchamp_3.1.1_neutral_~_yxz26nhyzhsrt\r\n\r\nDisplayName : Microsoft.BingNews\r\nPackageName : Microsoft.BingNews_4.1_x64__8wekyb3d8bbwe\r\n\r\nThe operation completed successfully.\r\n";

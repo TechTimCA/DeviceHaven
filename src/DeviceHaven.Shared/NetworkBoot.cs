@@ -39,9 +39,13 @@ public sealed record BootPlan(string Status, string? ImageName, int DiskNumber, 
 
 public sealed record BootProgress(string Step, int Percent, bool Failed = false);
 
+/// <summary>A captured Windows has been sent in full: its size and SHA-256, to check against what arrived.</summary>
+public sealed record CaptureDone(long SizeBytes, string Sha256);
+
 public static class BootStatus
 {
     public const string Waiting = "waiting";
     public const string Approved = "approved";
     public const string Rejected = "rejected";
+    public const string Capture = "capture";      // a prepared reference PC: capture its Windows and send it to the server
 }

@@ -54,6 +54,25 @@ public static class LostEndpoints
             return Results.NoContent();
         });
 
+        // Reinstall Windows keeping people's files: apps and settings go; the agent puts itself back and enrols again.
+        admin.MapPost("/devices/{id:guid}/refresh", (Guid id, WipeRequest request, Store store, AgentPackage agent, Security.CertificateProvider certs, ServerAddresses addresses) =>
+        {
+            if (store.GetDevice(id) is not { Device: { Revoked: false } device }) return Results.NotFound();
+            if (!string.Equals(request.Confirm?.Trim(), device.Hostname, StringComparison.OrdinalIgnoreCase))
+                return AgentEndpoints.Error(400, "confirm", $"Type the PC's name, {device.Hostname}, to confirm.");
+            if (device.ScriptsAllowed == false)
+                return AgentEndpoints.Error(409, "scripts_off", "This PC was installed with remote scripts turned off, so it won't reinstall itself remotely.");
+            if (!device.OsName.Contains("Windows", StringComparison.OrdinalIgnoreCase)) return AgentEndpoints.Error(409, "windows", "Only Windows PCs can be refreshed.");
+            if (agent.Current is not { } msi) return AgentEndpoints.Error(409, "no_agent", "This server has no agent installer for the PC to put back.");
+            // The PC enrols again as a new entry in the same group; the old entry stays until you remove it.
+            var (code, _) = store.CreateEnrollmentCode(TimeSpan.FromDays(14), $"Refresh: {device.Hostname}", 1, device.GroupId);
+            var payload = new RefreshPayload(string.Join(' ', addresses.ForAgents()), certs.Fingerprint, code, msi.Version, msi.SizeBytes, msi.Sha256);
+            store.CreateCommand(id, CommandKinds.Refresh, JsonSerializer.Serialize(payload, ProtocolJson.Default.RefreshPayload), AdminEndpoints.Actor!,
+                expiresAt: store.Time.GetUtcNow().AddDays(14));
+            store.Audit(AdminEndpoints.Actor, "device.refresh_requested", device.Hostname, "reinstall Windows keeping files");
+            return Results.NoContent();
+        });
+
         admin.MapPost("/devices/{id:guid}/wipe", (Guid id, WipeRequest request, Store store) =>
         {
             if (store.GetDevice(id) is not { Device: { Revoked: false } device }) return Results.NotFound();

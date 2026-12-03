@@ -979,6 +979,13 @@
             <p class="empty" id="no-image-files">None yet.</p>
           </div>
         </div>
+        <div class="card admin-only" id="capture-card" hidden>
+          <div class="card-head"><div><h2>Captures</h2><p class="muted small">Reference PCs being captured. Start a prepared PC from the network (F12) and it sends its Windows here; it then shows under Windows ISOs.</p></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>PC</th><th>Status</th><th>Started</th><th></th></tr></thead>
+            <tbody id="captures"></tbody>
+          </table></div>
+        </div>
 
         <div class="dest-form admin-only" id="iso-form" hidden>
           <p class="muted small">Get it from microsoft.com/software-download/windows11 ("Download Windows 11 Disk Image").</p>
@@ -1082,6 +1089,18 @@
               <textarea id="if-registry" rows="3" spellcheck="false" placeholder="SOFTWARE\Policies\Contoso | Setting | DWORD | 1&#10;DEFAULTUSER\Software\Contoso | Name | SZ | Value"></textarea>
               <small>Hives: SOFTWARE and SYSTEM (use ControlSet001, not CurrentControlSet) for the PC, DEFAULTUSER for every new user.</small></label>
           </details>
+
+          <h3>Builds</h3>
+          <div class="grid3">
+            <label>Earlier builds to keep <select id="if-keep"><option value="0">None</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+              <small>To go back to one if a new build has a problem. Each takes about the image's size on the server.</small></label>
+          </div>
+          <label class="check"><input type="checkbox" id="if-rebuild"> <span>Build it again every month, after Microsoft's Patch Tuesday
+            <small>With "Add the newest Windows update" on, new PCs always start with this month's update.</small></span></label>
+          <div class="grid3" id="if-rebuild-wrap" hidden>
+            <label>On this PC <select id="if-rebuild-pc"></select></label>
+            <label>Days after Patch Tuesday <input type="number" id="if-rebuild-days" min="0" max="20" value="2"></label>
+          </div>
 
           <h3>After Windows installs</h3>
           <p class="muted small">Steps each new PC works through in order once it enrols, with its progress on the Imaging page. Packages assigned to the PC's group install as well.</p>

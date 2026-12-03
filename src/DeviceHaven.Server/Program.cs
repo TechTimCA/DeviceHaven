@@ -67,6 +67,8 @@ builder.Services.AddSingleton<DeviceHaven.Server.Security.EscrowService>();
 builder.Services.AddSingleton<DeviceHaven.Server.Security.WifiSecrets>();
 builder.Services.AddSingleton(sp => new BackupService(dataDirectory, sp.GetRequiredService<Store>(), sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<BackupService>>()));
 builder.Services.AddHostedService<BackupScheduler>();
+builder.Services.AddSingleton<DeviceHaven.Server.Imaging.ImageRebuilder>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Imaging.ImageRebuilder>());
 builder.Services.AddSingleton<Scheduler>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<Scheduler>());
 builder.Services.AddSingleton(new PackageFiles(Path.Combine(dataDirectory, "packages"), Math.Clamp(options.PackageMaxMB, 1, 8192) * 1024L * 1024L));

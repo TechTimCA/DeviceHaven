@@ -9,7 +9,13 @@ namespace DeviceHaven.Server.Data;
 
 /// <summary>A Windows installation ISO you uploaded.</summary>
 public sealed record WindowsSource(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, string InstallPath, long InstallSize,
-    string InstallSha256, IReadOnlyList<WindowsEdition> Editions, DateTimeOffset AddedAt, string AddedBy, SourceBoot? Boot = null);
+    string InstallSha256, IReadOnlyList<WindowsEdition> Editions, DateTimeOffset AddedAt, string AddedBy, SourceBoot? Boot = null)
+{
+    public const string CapturedPrefix = "captured:";
+
+    /// <summary>For Windows captured from a reference PC: the ISO whose boot files it uses.</summary>
+    public Guid? CapturedFrom => InstallPath.StartsWith(CapturedPrefix, StringComparison.Ordinal) && Guid.TryParse(InstallPath[CapturedPrefix.Length..], out var iso) ? iso : null;
+}
 
 /// <summary>The ISO's network boot pieces: Windows PE (boot.wim) and its UEFI boot configuration.</summary>
 public sealed record SourceBoot(long BootWimSize, string BootWimSha256, int BootIndex, long BcdSize, string BcdSha256);
@@ -64,6 +70,12 @@ public sealed record ImageSetup(
     IReadOnlyList<ImageAccount>? Accounts = null,
     DomainJoin? Domain = null);
 
+/// <summary>Build the image again every month, a few days after Microsoft's Patch Tuesday, on this PC.</summary>
+public sealed record ImageRebuild(Guid BuilderId, int DaysAfterPatchTuesday = 2);
+
+/// <summary>An earlier build of an image, kept so you can go back to it.</summary>
+public sealed record ImageVersion(Guid ImageId, int Version, DateTimeOffset BuiltAt, string? Message, IReadOnlyList<ImageOutputFile> Files, int BuiltFeatures);
+
 /// <summary>Join an Active Directory domain during setup. The account's password is kept with the image's other passwords.</summary>
 public sealed record DomainJoin(string Name, string Username, string? OrganizationalUnit = null);
 
@@ -81,7 +93,9 @@ public sealed record ImageSettings(
     ImageLook? Look = null,
     IReadOnlyList<ImageFileCopy>? Files = null,
     bool ModelDrivers = false,                   // add driver packs for the PC's model as it installs
-    IReadOnlyList<DeployStep>? AfterSteps = null)
+    IReadOnlyList<DeployStep>? AfterSteps = null,
+    int KeepBuilds = 1,                          // earlier builds kept, to go back to
+    ImageRebuild? Rebuild = null)
 {
     public static ImageSettings Default => new(
         ImageCatalog.Apps.Where(a => a.SuggestRemoving).Select(a => a.Name).ToList(),
@@ -110,7 +124,9 @@ public sealed record OsImage(
     DateTimeOffset CreatedAt,
     string CreatedBy,
     DateTimeOffset UpdatedAt,
-    int BuiltFeatures = 0);
+    int BuiltFeatures = 0,
+    int ActiveVersion = 0,                 // the build in use: the newest, unless you went back to an earlier one
+    DateTimeOffset? RebuildTriedAt = null);
 
 /// <summary>What builds of this server's version put into an image, so older builds can be told apart.</summary>
 public static class ImageFeatures
@@ -191,7 +207,8 @@ public sealed partial class Store
 
     private const string ImageColumns = """
         id, name, source_id, edition_index, edition_name, settings, admin_password IS NOT NULL, status, step, percent, message, builder_id,
-        built_version, built_at, files, inspection, settings_hash, built_settings_hash, created_at, created_by, updated_at, built_features
+        built_version, built_at, files, inspection, settings_hash, built_settings_hash, created_at, created_by, updated_at, built_features,
+        active_version, rebuild_tried_at
         """;
 
     public IReadOnlyList<OsImage> ListImages()
@@ -210,7 +227,8 @@ public sealed partial class Store
                 r.IsDBNull(14) ? [] : JsonSerializer.Deserialize(r.GetString(14), ImagingJson.Default.ListImageOutputFile)!,
                 r.IsDBNull(15) ? null : JsonSerializer.Deserialize(r.GetString(15), ImagingJson.Default.ImageInspection),
                 r.GetInt32(12) > 0 && (r.IsDBNull(17) || r.GetString(16) != r.GetString(17)),
-                ParseDate(r, 18)!.Value, r.GetString(19), ParseDate(r, 20)!.Value, r.IsDBNull(21) ? 0 : r.GetInt32(21)));
+                ParseDate(r, 18)!.Value, r.GetString(19), ParseDate(r, 20)!.Value, r.IsDBNull(21) ? 0 : r.GetInt32(21),
+                r.IsDBNull(22) ? r.GetInt32(12) : r.GetInt32(22), ParseDate(r, 23)));
         }
         return list;
     }
@@ -247,6 +265,42 @@ public sealed partial class Store
 
     public void SetImageSecrets(Guid id, byte[]? protectedSecrets) =>
         Execute("UPDATE os_images SET secrets = $s WHERE id = $id", ("$id", id.ToString()), ("$s", (object?)protectedSecrets ?? DBNull.Value));
+
+    // ---------- Earlier builds ----------
+
+    public void AddImageVersion(OsImage image) => Execute("""
+        INSERT OR REPLACE INTO image_versions (image_id, version, built_at, message, files, built_features)
+        VALUES ($i, $v, $at, $m, $f, $features)
+        """, ("$i", image.Id.ToString()), ("$v", image.ActiveVersion), ("$at", (image.BuiltAt ?? image.UpdatedAt).ToString("O", CultureInfo.InvariantCulture)),
+        ("$m", (object?)Clip(image.Message, 2000) ?? DBNull.Value), ("$f", JsonSerializer.Serialize(image.Files.ToList(), ImagingJson.Default.ListImageOutputFile)),
+        ("$features", image.BuiltFeatures));
+
+    public IReadOnlyList<ImageVersion> ListImageVersions(Guid imageId)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT image_id, version, built_at, message, files, built_features FROM image_versions WHERE image_id = $i ORDER BY version DESC";
+        cmd.Parameters.AddWithValue("$i", imageId.ToString());
+        using var r = cmd.ExecuteReader();
+        var list = new List<ImageVersion>();
+        while (r.Read())
+            list.Add(new ImageVersion(Guid.Parse(r.GetString(0)), r.GetInt32(1), ParseDate(r, 2)!.Value, r.IsDBNull(3) ? null : r.GetString(3),
+                JsonSerializer.Deserialize(r.GetString(4), ImagingJson.Default.ListImageOutputFile) ?? [], r.GetInt32(5)));
+        return list;
+    }
+
+    public void DeleteImageVersion(Guid imageId, int version) =>
+        Execute("DELETE FROM image_versions WHERE image_id = $i AND version = $v", ("$i", imageId.ToString()), ("$v", version));
+
+    /// <summary>Makes an earlier build the one in use (its files have already been put back).</summary>
+    public void UseImageVersion(ImageVersion v) => Execute("""
+        UPDATE os_images SET files = $f, built_at = $at, built_features = $features, active_version = $v, message = $m, updated_at = $now WHERE id = $id
+        """, ("$id", v.ImageId.ToString()), ("$f", JsonSerializer.Serialize(v.Files.ToList(), ImagingJson.Default.ListImageOutputFile)),
+        ("$at", v.BuiltAt.ToString("O", CultureInfo.InvariantCulture)), ("$features", v.BuiltFeatures), ("$v", v.Version),
+        ("$m", $"Back to build {v.Version} ({v.BuiltAt:yyyy-MM-dd})"), ("$now", Now));
+
+    public void MarkRebuildTried(Guid imageId) =>
+        Execute("UPDATE os_images SET rebuild_tried_at = $now WHERE id = $id", ("$id", imageId.ToString()), ("$now", Now));
 
     // ---------- Files for images ----------
 
@@ -373,7 +427,8 @@ public sealed partial class Store
         }
         Execute("""
             UPDATE os_images SET status = 'ready', step = NULL, percent = 100, message = $m, built_version = built_version + 1, built_at = $now,
-                files = $f, built_settings_hash = settings_hash, token_hash = NULL, updated_at = $now, built_features = $features
+                files = $f, built_settings_hash = settings_hash, token_hash = NULL, updated_at = $now, built_features = $features,
+                active_version = built_version + 1
                 , inspection = COALESCE($i, inspection)
             WHERE id = $id
             """, ("$id", id.ToString()), ("$m", Clip(message, 2000)),

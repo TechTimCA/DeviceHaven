@@ -99,12 +99,58 @@ public sealed class ImagingFiles(string root)
     public static async Task<string> HashAsync(Stream stream, CancellationToken ct) =>
         Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false));
 
-    /// <summary>A build's uploads become the image's files; the previous version is removed.</summary>
-    public void Promote(Guid imageId)
+    public string CapturePartPath(Guid captureId) => Path.Combine(root, "captures", $"{captureId:N}.part");
+    public string CapturedPath(Guid sourceId) => Path.Combine(root, "captures", $"{sourceId:N}.wim");
+
+    /// <summary>A captured Windows shares its ISO's boot files: its source file is a link to the ISO (a copy where links can't be made).</summary>
+    public void LinkSource(Guid sourceId, Guid isoSourceId)
+    {
+        var link = SourcePath(sourceId);
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        try { File.CreateSymbolicLink(link, SourcePath(isoSourceId)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException) { File.Copy(SourcePath(isoSourceId), link, overwrite: true); }
+    }
+
+    public string VersionDir(Guid imageId, int version) => Path.Combine(root, "images", $"{imageId:N}", "versions", version.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary>
+    /// A build's uploads become the image's files. The build they replace is kept as an earlier version
+    /// (when <paramref name="keepAs"/> is given), otherwise removed.
+    /// </summary>
+    public void Promote(Guid imageId, int? keepAs = null)
     {
         var built = BuiltDir(imageId);
-        if (Directory.Exists(built)) Directory.Delete(built, recursive: true);
+        if (Directory.Exists(built))
+        {
+            if (keepAs is { } version)
+            {
+                var kept = VersionDir(imageId, version);
+                if (Directory.Exists(kept)) Directory.Delete(kept, recursive: true);
+                Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
+                Directory.Move(built, kept);
+            }
+            else Directory.Delete(built, recursive: true);
+        }
         Directory.Move(IncomingDir(imageId), built);
+    }
+
+    /// <summary>Swaps an earlier build back in; the build in use becomes the earlier version <paramref name="currentVersion"/>.</summary>
+    public void SwapVersion(Guid imageId, int version, int currentVersion)
+    {
+        var built = BuiltDir(imageId);
+        var earlier = VersionDir(imageId, version);
+        var parked = VersionDir(imageId, currentVersion);
+        if (Directory.Exists(parked)) Directory.Delete(parked, recursive: true);
+        if (Directory.Exists(built)) Directory.Move(built, parked);
+        Directory.Move(earlier, built);
+    }
+
+    public bool HasVersion(Guid imageId, int version) => Directory.Exists(VersionDir(imageId, version));
+
+    public void DeleteVersion(Guid imageId, int version)
+    {
+        var dir = VersionDir(imageId, version);
+        if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
     }
 
     public void ClearIncoming(Guid imageId)
