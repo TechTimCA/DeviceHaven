@@ -276,6 +276,7 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
             var name = string.Concat(Path.GetFileName(u.FileName).Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
             await DownloadAsync($"api/agent/imaging/{_p.ImageId}/updates/{u.Id}", Path.Combine(folder, $"{u.Id.ToString("N")[..8]}-{name}"), u.SizeBytes, u.Sha256, ct).ConfigureAwait(false);
         }
+        var chosen = Directory.GetFiles(folder).ToHashSet(StringComparer.OrdinalIgnoreCase);   // updates you uploaded
         if (_p.LatestUpdate is { } latest)
         {
             await ProgressAsync($"Fetching {latest.Kb} from Microsoft", 31, null, ct).ConfigureAwait(false);
@@ -296,6 +297,13 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
             catch (BuildException ex) when (ex.Message.Contains("-2146498530", StringComparison.Ordinal) || ex.Message.Contains("0x800f081e", StringComparison.OrdinalIgnoreCase))
             {
                 await ProgressAsync("Adding Windows updates", 33, $"{shown} isn't needed by this edition; skipped.", ct).ConfigureAwait(false);
+            }
+            catch (BuildException ex) when (!chosen.Contains(package))
+            {
+                // The newest update is a bonus, not something you picked: build without it rather than fail.
+                // (A newer update format can need a newer DISM than this PC has; PCs get it from Windows Update.)
+                await ProgressAsync("Adding Windows updates", 33,
+                    $"Built without the newest update ({shown}): this PC's DISM couldn't add it. PCs get it from Windows Update after setup. {ex.Message}", ct).ConfigureAwait(false);
             }
         }
         CleanFolder(folder);
@@ -486,7 +494,19 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
                     var args = new List<string> { "add", $@"{key}\{v.Path}" };
                     args.AddRange(v.Name.Length == 0 ? ["/ve"] : ["/v", v.Name]);
                     args.AddRange(["/t", v.Type == "DWORD" ? "REG_DWORD" : "REG_SZ", "/d", v.Value, "/f"]);
-                    await RunCheckedAsync(Reg, args, $"setting {v.Path}\\{v.Name}", ct).ConfigureAwait(false);
+                    try
+                    {
+                        await RunCheckedAsync(Reg, args, $"setting {v.Path}\\{v.Name}", ct).ConfigureAwait(false);
+                    }
+                    catch (BuildException ex) when (ex.Message.Contains("Access is denied", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Some Windows builds ship keys even SYSTEM can't write to; the Restore privilege can.
+                        try { OfflineRegistry.Write($@"DH_{group.Key}\{v.Path}", v.Name, v.Type == "DWORD", v.Value); }
+                        catch (Exception inner) when (inner is IOException or FormatException or OverflowException)
+                        {
+                            throw new BuildException($"setting {v.Path}\\{v.Name} failed: Windows refused it ({inner.Message}). Untick that setting to build without it.");
+                        }
+                    }
                 }
             }
             finally
