@@ -234,14 +234,24 @@ internal sealed unsafe class RemoteSession
         var changedAt = new long[tilesX * tilesY];
         _lastCursor = default;
         var idle = 0;
+        Video? video = null;
         try
         {
             while (!_stop && _wantMonitor == showing)
             {
                 // The sign-in screen or an admin prompt took over the screen: start again on that desktop.
                 if (_role == RemoteSessionRole.Screen && _captureDesktop.Changed()) break;
-                if (_resync) { _resync = false; first = true; }
+                var resync = _resync;
+                if (resync) { _resync = false; first = true; }
                 var v2 = _v2;
+
+                // Video while the console can show it and this PC can make it; pictures otherwise.
+                if (v2 && _video && _videoBroken is null) video ??= new Video(width, height);
+                else if (video is not null) { video.Dispose(); video = null; }
+                if (video is not null && resync) video.ForceKey = true;
+                if (video?.Encoder is not null && _credits.CurrentCount == 0) video.Waits++;   // the console is behind
+                video?.AdjustBitrate();
+
                 if (v2 && !TakeCredit()) continue;
                 var started = Environment.TickCount64;
                 BitBlt(mem, 0, 0, width, height, screen, originX, originY, SRCCOPY | CAPTUREBLT);
@@ -250,7 +260,7 @@ internal sealed unsafe class RemoteSession
 
                 if (v2)
                 {
-                    var sent = SendChanges((byte*)bits, current, previous, width, height, stride, first, changed, blurry, changedAt, tilesX, tilesY, started);
+                    var sent = SendChanges((byte*)bits, current, previous, width, height, stride, first, changed, blurry, changedAt, tilesX, tilesY, started, video);
                     if (!sent) ReturnCredit();
                     var moved = SendCursor(originX, originY, width, height);
                     idle = sent || moved ? 0 : idle + 1;
@@ -292,6 +302,7 @@ internal sealed unsafe class RemoteSession
         }
         finally
         {
+            video?.Dispose();
             SelectObject(mem, old);
             DeleteObject(dib);
             DeleteDC(mem);
@@ -327,8 +338,9 @@ internal sealed unsafe class RemoteSession
             var info = new CURSORINFO { cbSize = (uint)sizeof(CURSORINFO) };
             var pointer = GetCursorInfo(&info) ? ((info.flags & CURSOR_SHOWING) == 0 || info.hCursor == 0 ? "none" : CursorShape(info.hCursor)) : "unknown";
             var jpegOk = jpeg is { Length: > 100 } && jpeg[^2] == 0xFF && jpeg[^1] == 0xD9;
-            File.WriteAllText(path, $$"""{"width":{{width}},"height":{{height}},"captured":{{(captured ? "true" : "false")}},"jpegBytes":{{jpeg?.Length ?? 0}},"jpegOk":{{(jpegOk ? "true" : "false")}},"exactBytes":{{exact.Length}},"rawBytes":{{stripWidth * 64 * 4}},"pointer":"{{pointer}}"}""");
-            return jpegOk && exact.Length > 0 ? 0 : 1;
+            var (h264, h264Bytes, h264Encoder) = VideoSelfTest(Path.ChangeExtension(path, ".h264"));
+            File.WriteAllText(path, $$"""{"width":{{width}},"height":{{height}},"captured":{{(captured ? "true" : "false")}},"jpegBytes":{{jpeg?.Length ?? 0}},"jpegOk":{{(jpegOk ? "true" : "false")}},"exactBytes":{{exact.Length}},"rawBytes":{{stripWidth * 64 * 4}},"pointer":"{{pointer}}","h264":"{{JsonEncodedText.Encode(h264)}}","h264Bytes":{{h264Bytes}},"h264Encoder":"{{JsonEncodedText.Encode(h264Encoder)}}"}""");
+            return jpegOk && exact.Length > 0 && !h264.StartsWith("failed", StringComparison.Ordinal) ? 0 : 1;
         }
         finally
         {
@@ -336,6 +348,58 @@ internal sealed unsafe class RemoteSession
             DeleteObject(dib);
             DeleteDC(mem);
             ReleaseDC(0, screen);
+        }
+    }
+
+    /// <summary>
+    /// Build check for video: 30 pictures of a moving box through Microsoft's encoder (and the graphics card's,
+    /// when there is one), written as an H.264 file the build keeps. "ok", "unavailable: why" or "failed: why".
+    /// </summary>
+    private static (string Result, long Bytes, string Encoder) VideoSelfTest(string file)
+    {
+        const int w = 640, h = 360;
+        try
+        {
+            using var encoder = H264Encoder.TryCreate(w, h, allowHardware: false, out var detail);
+            if (encoder is null) return ($"unavailable: {detail}", 0, "");
+            var name = encoder.Name;
+            var pixels = new byte[w * h * 4];
+            var nv12 = new byte[RemoteVideo.Nv12Bytes(w, h)];
+            using var output = File.Create(file);
+            for (var f = 0; f < 30; f++)
+            {
+                fixed (byte* px = pixels)
+                {
+                    var row = (uint*)px;
+                    for (var y = 0; y < h; y++)
+                        for (var x = 0; x < w; x++)
+                        {
+                            var inBox = x >= 40 + f * 16 && x < 140 + f * 16 && y >= 120 && y < 220;
+                            row[y * w + x] = inBox ? 0xFF14B8A6u : 0xFF000000u | (uint)(x * 255 / w) << 16 | (uint)(y * 255 / h) << 8 | 0x5B;
+                        }
+                    RemoteVideo.ToNv12(px, w * 4, w, h, 1, nv12, w, h);
+                }
+                var data = encoder.Encode(nv12, f == 0, out var key);
+                if (f == 0 && (!key || !RemoteVideo.HasParameterSets(data))) return ("failed: the first picture isn't a key frame with SPS and PPS", 0, name);
+                output.Write(data);
+            }
+            // The graphics card's encoder, when there is one: reported, not required (the session falls back on its own).
+            var hardware = "";
+            try
+            {
+                using var card = H264Encoder.TryCreate(1280, 720, allowHardware: true, out _);
+                if (card is { Hardware: true })
+                {
+                    var frame = new byte[RemoteVideo.Nv12Bytes(1280, 720)];
+                    hardware = card.Encode(frame, true, out var cardKey) is { Length: > 0 } && cardKey ? $"; graphics card: {card.Name}" : $"; graphics card {card.Name} made no key frame";
+                }
+            }
+            catch (VideoUnavailableException ex) { hardware = $"; graphics card failed: {ex.Message}"; }
+            return ("ok", output.Length, name + hardware);
+        }
+        catch (Exception ex) when (ex is VideoUnavailableException or IOException)
+        {
+            return ($"failed: {ex.Message}", 0, "");
         }
     }
 
@@ -381,7 +445,7 @@ internal sealed unsafe class RemoteSession
 
     /// <summary>Finds what changed and sends it as one batch (or a few, if it's big). False when nothing changed.</summary>
     private bool SendChanges(byte* bits, ReadOnlySpan<byte> current, byte[] previous, int width, int height, int stride, bool first,
-        bool[] changed, bool[] blurry, long[] changedAt, int tilesX, int tilesY, long now)
+        bool[] changed, bool[] blurry, long[] changedAt, int tilesX, int tilesY, long now, Video? video = null)
     {
         const int size = RemoteProtocol.TileSize;
         var count = 0;
@@ -412,8 +476,12 @@ internal sealed unsafe class RemoteSession
             }
         }
 
-        // Small changes go exactly; bigger ones as JPEG, sharpened once they stop.
+        // Small changes go exactly; bigger ones as video (or JPEG), sharpened once they stop.
         var encoding = count <= SmallChangeTiles ? RemoteProtocol.Lossless : RemoteProtocol.Jpeg;
+        var byVideo = video is not null && count > SmallChangeTiles && SendVideo(bits, stride, width, height, changed, tilesX, tilesY, video);
+        if (byVideo)
+            for (var k = 0; k < changed.Length; k++)
+                if (changed[k]) blurry[k] = true;
         var batch = new BatchWriter(this);
         var sharpenBudget = SharpenPerBatch;
         for (var ty = 0; ty < tilesY; ty++)
@@ -427,7 +495,7 @@ internal sealed unsafe class RemoteSession
                 while (tx < tilesX)
                 {
                     var i = ty * tilesX + tx;
-                    bool Wanted(int k) => pass == 0 ? changed[k] : !changed[k] && blurry[k] && now - changedAt[k] >= SharpenAfterMs && sharpenBudget > 0;
+                    bool Wanted(int k) => pass == 0 ? changed[k] && !byVideo : !changed[k] && blurry[k] && now - changedAt[k] >= SharpenAfterMs && sharpenBudget > 0;
                     if (!Wanted(i)) { tx++; continue; }
                     var start = tx;
                     while (tx < tilesX && Wanted(ty * tilesX + tx))
@@ -443,7 +511,127 @@ internal sealed unsafe class RemoteSession
                 }
             }
         }
-        return batch.Finish();
+        return batch.Finish() || byVideo;
+    }
+
+    // ---------- Version 3: H.264 video for what moves ----------
+
+    private volatile bool _video;
+    private string? _videoBroken;          // why video can't be used in this session
+    private bool _hardwareBroken;          // the graphics card's encoder failed: Microsoft's from now on
+    private string? _videoAnnounced;
+
+    /// <summary>The encoder and its picture for one view; the bit rate follows how fast the console keeps up.</summary>
+    private sealed class Video : IDisposable
+    {
+        public Video(int width, int height)
+        {
+            Scale = RemoteVideo.ScaleFor(width, height);
+            (EncodedWidth, EncodedHeight) = RemoteVideo.EncodedSize(width, height, Scale);
+            Nv12 = new byte[RemoteVideo.Nv12Bytes(EncodedWidth, EncodedHeight)];
+        }
+
+        public int Scale { get; }
+        public int EncodedWidth { get; }
+        public int EncodedHeight { get; }
+        public byte[] Nv12 { get; }
+        public H264Encoder? Encoder { get; set; }
+        public bool ForceKey { get; set; } = true;
+        public int Waits { get; set; }
+        public bool Sent { get; set; }
+        private long _window = Environment.TickCount64;
+
+        /// <summary>Once a second: a third less when the console fell behind, a bit more when it kept up.</summary>
+        public void AdjustBitrate()
+        {
+            if (Encoder is not { } encoder || Environment.TickCount64 - _window < 1000) return;
+            var start = H264Encoder.DefaultBitrate(EncodedWidth, EncodedHeight);
+            if (Waits >= 3) encoder.SetBitrate(Math.Max(MinBitrate, encoder.Bitrate / 10 * 7));
+            else if (Waits == 0 && Sent) encoder.SetBitrate((uint)Math.Min(start * 2L, encoder.Bitrate * 23L / 20));
+            (_window, Waits, Sent) = (Environment.TickCount64, 0, false);
+        }
+
+        public void Dispose()
+        {
+            Encoder?.Dispose();
+            Encoder = null;
+        }
+    }
+
+    private const uint MinBitrate = 600_000;
+
+    /// <summary>Sends the changed areas as one H.264 picture. False when video isn't available (pictures are sent instead).</summary>
+    private bool SendVideo(byte* bits, int stride, int width, int height, bool[] changed, int tilesX, int tilesY, Video video)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (video.Encoder is null)
+            {
+                video.Encoder = H264Encoder.TryCreate(video.EncodedWidth, video.EncodedHeight, !_hardwareBroken, out var detail);
+                if (video.Encoder is null)
+                {
+                    _videoBroken = detail;
+                    Announce();
+                    return false;
+                }
+                video.ForceKey = true;
+                Announce(video.Encoder);
+            }
+            var encoder = video.Encoder;
+            byte[] data;
+            bool key;
+            try
+            {
+                RemoteVideo.ToNv12(bits, stride, width, height, video.Scale, video.Nv12, video.EncodedWidth, video.EncodedHeight);
+                data = encoder.Encode(video.Nv12, video.ForceKey, out key);
+            }
+            catch (VideoUnavailableException ex)
+            {
+                // The graphics card's encoder gave up: Microsoft's next. Microsoft's gave up: pictures for this session.
+                encoder.Dispose();
+                video.Encoder = null;
+                if (encoder.Hardware) _hardwareBroken = true;
+                else
+                {
+                    _videoBroken = ex.Message;
+                    Announce();
+                    return false;
+                }
+                continue;
+            }
+            if (video.ForceKey && !key)
+            {
+                // Asked for a key frame and didn't get one: a fresh encoder always starts with one.
+                encoder.Dispose();
+                video.Encoder = null;
+                continue;
+            }
+            video.ForceKey = false;
+            var areas = RemoteVideo.Areas(changed, tilesX, tilesY, width, height, RemoteProtocol.TileSize);
+            Send(RemoteProtocol.FrameBinary, RemoteVideo.Message(++_frame, key, video.EncodedWidth, video.EncodedHeight, areas, data));
+            video.Sent = true;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Tells the console whether the picture is video, and made by what, when that changes.</summary>
+    private void Announce(H264Encoder? encoder = null)
+    {
+        var text = encoder is null ? $"off:{_videoBroken}" : $"on:{encoder.Hardware}:{encoder.Name}";
+        if (text == _videoAnnounced) return;
+        _videoAnnounced = text;
+        SendJson(w =>
+        {
+            w.WriteString("t", "video");
+            w.WriteBoolean("on", encoder is not null);
+            if (encoder is not null)
+            {
+                w.WriteBoolean("hw", encoder.Hardware);
+                w.WriteString("name", encoder.Name);
+            }
+            else w.WriteString("why", _videoBroken ?? "");
+        });
     }
 
     /// <summary>Sends where the pointer is and what it looks like, when that changes. True if it did.</summary>
@@ -626,7 +814,9 @@ internal sealed unsafe class RemoteSession
                         continue;
                     case "caps":
                         // The console can take batches, JPEG and its own pointer: switch over and send everything again.
-                        _v2 = m.TryGetProperty("v", out var version) && version.TryGetInt32(out var v) && v >= 2;
+                        var caps = m.TryGetProperty("v", out var version) && version.TryGetInt32(out var v) ? v : 1;
+                        _v2 = caps >= 2;
+                        _video = caps >= 3;   // the browser decodes H.264; sending caps again also asks for a key frame
                         RefillCredits();
                         _resync = true;
                         continue;

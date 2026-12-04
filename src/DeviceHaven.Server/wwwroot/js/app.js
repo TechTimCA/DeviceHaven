@@ -4469,6 +4469,96 @@
       }
     }
 
+    // Version 3: what moves comes as H.264 video that this browser decodes (WebCodecs). Only the areas that
+    // changed are drawn from each picture, so the sharp parts already here stay sharp; exact pixels follow
+    // (as version 2 batches) once an area stops changing.
+    const videoOk = ('VideoDecoder' in window && window.isSecureContext)
+      ? VideoDecoder.isConfigSupported({ codec: 'avc1.4D0033', optimizeForLatency: true }).then((s) => !!s.supported, () => false)
+      : Promise.resolve(false);
+    let videoOff = false, videoFailures = 0, videoNote = '';
+    const askCaps = () => videoOk.then((ok) => send({ t: 'caps', v: ok && !videoOff ? 3 : 2 }));   // again = "a key frame, please"
+    let decoder = null, decoderId = '', needKey = true, askedAt = 0;
+    const waiting = new Map();   // frame → the areas to draw from it
+    let settled = [];
+
+    function videoDone(frame) {
+      waiting.delete(frame);
+      send({ t: 'ack', f: frame });
+      if (!waiting.size) { for (const r of settled) r(); settled = []; }
+    }
+    function resetVideo(askForKey) {
+      if (decoder && decoder.state !== 'closed') { try { decoder.close(); } catch { /* already closed */ } }
+      decoder = null; decoderId = ''; needKey = true;
+      for (const f of [...waiting.keys()]) videoDone(f);
+      if (askForKey && performance.now() - askedAt > 1000) { askedAt = performance.now(); askCaps(); }
+    }
+    function videoFailed() {
+      // Three decoder errors: this browser can't show this PC's video after all, so ask for pictures.
+      if (++videoFailures >= 3 && !videoOff) {
+        videoOff = true;
+        chatNote('Smooth video stopped working in this browser, so the picture now updates in parts.');
+      }
+      resetVideo(true);
+    }
+    function videoSettled() {
+      if (!waiting.size) return Promise.resolve();
+      return Promise.race([new Promise((r) => settled.push(r)), new Promise((r) => setTimeout(r, 500))]);
+    }
+    function codecOf(data) {
+      for (let i = 0; i + 6 < data.length; i++) {
+        if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1 && (data[i + 3] & 0x1f) === 7) {
+          return `avc1.${[data[i + 4], data[i + 5], data[i + 6]].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+        }
+      }
+      return null;
+    }
+    function showFrame(vf) {
+      const job = waiting.get(vf.timestamp);
+      try {
+        if (job && job.w === canvas.width && job.h === canvas.height) {
+          const s = canvas.width / vf.displayWidth >= 1.5 ? 2 : 1;   // big screens come at half size
+          for (const [x, y, w, h] of job.areas) ctx.drawImage(vf, x / s, y / s, w / s, h / s, x, y, w, h);
+        }
+      } finally {
+        vf.close();
+        if (job) videoDone(vf.timestamp);
+      }
+    }
+    function drawVideo(buf) {
+      const dv = new DataView(buf);
+      const frame = dv.getUint32(1, true), key = (dv.getUint8(5) & 1) === 1;
+      const fw = dv.getUint16(6, true), fh = dv.getUint16(8, true), n = dv.getUint16(10, true);
+      const areas = [];
+      let p = 12;
+      for (let i = 0; i < n && p + 8 <= buf.byteLength; i++, p += 8) {
+        areas.push([dv.getUint16(p, true), dv.getUint16(p + 2, true), dv.getUint16(p + 4, true), dv.getUint16(p + 6, true)]);
+      }
+      const data = new Uint8Array(buf, p);
+      try {
+        if (key) {
+          const codec = codecOf(data) ?? 'avc1.4D0033';
+          const id = `${codec}/${fw}x${fh}`;
+          if (!decoder || decoder.state === 'closed' || id !== decoderId) {
+            resetVideo(false);
+            decoder = new VideoDecoder({ output: showFrame, error: videoFailed });
+            decoder.configure({
+              codec, codedWidth: fw, codedHeight: fh, optimizeForLatency: true,
+              // What the PC makes (RemoteVideo.ToNv12), whatever the encoder wrote in the stream.
+              colorSpace: { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false },
+            });
+            decoderId = id;
+          }
+          needKey = false;
+        }
+        if (!decoder || needKey) { send({ t: 'ack', f: frame }); resetVideo(true); return; }
+        waiting.set(frame, { areas, w: canvas.width, h: canvas.height });
+        decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: frame, data }));
+      } catch {
+        if (waiting.has(frame)) videoDone(frame); else send({ t: 'ack', f: frame });
+        videoFailed();
+      }
+    }
+
     async function drawTile(buf) {
       const dv = new DataView(buf);
       if (dv.getUint8(0) !== 1) return;
@@ -4496,7 +4586,8 @@
           placePointer();
         }
         if (m.t === 'hello') {
-          send({ t: 'caps', v: 2 });   // batches, JPEG and our own pointer; older agents ignore it
+          resetVideo(false);
+          askCaps();   // video if this browser can decode H.264, else batches, JPEG and our own pointer; older agents ignore it
           screen = m;
           canvas.width = m.w;
           canvas.height = m.h;
@@ -4512,7 +4603,14 @@
           chatNote(`Connected to ${d.hostname}.`);
           canvas.focus();
         }
+        if (m.t === 'video') {
+          const note = m.on
+            ? `Smooth video is on, made by the PC's ${m.hw ? 'graphics card' : 'processor'}.`
+            : 'This PC can\'t make video, so the picture updates in parts.';
+          if (note !== videoNote) { videoNote = note; chatNote(note); }
+        }
         if (m.t === 'size') {
+          resetVideo(false);
           canvas.width = m.w;
           canvas.height = m.h;
           ctx.fillStyle = '#05090F';
@@ -4527,9 +4625,11 @@
       }
       const data = e.data;
       const kind = new Uint8Array(data, 0, 1)[0];
-      drawing = drawing.then(() => (kind === 2 ? drawBatch(data) : drawTile(data))).catch(() => {});   // in order
+      // In order; exact pixels wait for the video pictures before them, so an older picture never covers them.
+      drawing = drawing.then(() => (kind === 3 ? drawVideo(data) : kind === 2 ? videoSettled().then(() => drawBatch(data)) : drawTile(data))).catch(() => {});
     };
     ws.onclose = (e) => {
+      resetVideo(false);
       status(e.reason ? `Ended: ${e.reason}` : 'Session ended');
       chatNote(e.reason ? `Ended: ${e.reason}` : 'Session ended.');
       remote = null;

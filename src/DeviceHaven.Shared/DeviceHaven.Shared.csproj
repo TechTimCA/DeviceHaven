@@ -3,6 +3,7 @@
   <PropertyGroup>
     <RootNamespace>DeviceHaven.Shared</RootNamespace>
     <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
 </Project>

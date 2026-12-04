@@ -65,7 +65,12 @@ jobs:
           if (-not (Test-Path $result)) { throw "Remote screen self-test wrote nothing (exit $($p.ExitCode))" }
           $t = Get-Content $result -Raw | ConvertFrom-Json
           "Remote screen self-test: $($t.width)x$($t.height), captured $($t.captured), JPEG $($t.jpegBytes) bytes, exact $($t.exactBytes) of $($t.rawBytes) bytes, pointer '$($t.pointer)'"
-          if ($p.ExitCode -ne 0 -or -not $t.jpegOk) { throw 'Remote screen JPEG encoding failed' }
+          "Smooth video (H.264): $($t.h264), $($t.h264Bytes) bytes for 30 pictures, encoder '$($t.h264Encoder)'"
+          if ($p.ExitCode -ne 0 -or -not $t.jpegOk) { throw "Remote screen self-test failed (JPEG ok: $($t.jpegOk), video: $($t.h264))" }
+          # Kept for checking that browsers decode what Windows' encoder makes.
+          New-Item -ItemType Directory -Force out/selftest | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'screen-selftest.*') out/selftest/
+          Copy-Item out/tray/DeviceHaven.Tray.exe out/selftest/
 
       - name: Publish network install program (win-x64, native)
         shell: pwsh
@@ -604,6 +609,14 @@ jobs:
         with:
           name: boot-helper
           path: out/server/boot/DeviceHaven.Boot.exe
+
+      - name: Upload remote screen self-test
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-selftest
+          path: out/selftest
+          if-no-files-found: ignore
 
       - name: Upload test results
         if: always()
