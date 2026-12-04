@@ -700,6 +700,9 @@
               <label class="search"><span class="sr">Search policies</span><input type="search" id="gf-settings-search" placeholder="Search, e.g. sleep, update, Edge"></label>
               <label class="check small"><input type="checkbox" id="gf-settings-on"> Only show what's on</label>
             </div>
+            <p class="tick-rule"><span class="tick">✓</span>Ticked settings are <strong>applied</strong> to the PCs this configuration goes to. Unticked ones are left the way each PC has them.
+              <strong>🔒 Locked</strong> means that once it's applied, the person at the PC can't change it: Windows greys it out and says it's managed by your organization.
+              <strong>Enforced</strong> means Windows has no lock for it, so it's put back if someone changes it.</p>
             <div id="gf-settings" class="policy-groups"></div>
             <label>Your own policy values (one per line: hive\path | name | DWORD or SZ | value)
               <textarea id="gf-registry" rows="3" spellcheck="false" placeholder="SOFTWARE\Policies\Google\Chrome | BrowserSignin | DWORD | 0"></textarea>

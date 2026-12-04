@@ -1378,8 +1378,8 @@
           }
           return el('div', { class: 'policy-item', 'data-text': `${g} ${t.title} ${t.description}`.toLowerCase() },
             el('label', { class: 'policy-head' }, box, el('span', { class: 'policy-title' }, t.title),
-              t.locked ? el('span', { class: 'pill locked', title: 'Windows greys this out and says it\'s managed by your organization' }, '🔒 Locked')
-                : el('span', { class: 'pill', title: 'Windows has no lock for this. Group Policy puts it back if someone changes it.' }, 'Enforced')),
+              t.locked ? el('span', { class: 'pill locked', title: 'When ticked, the person at the PC can\'t change it: Windows greys it out and says it\'s managed by your organization' }, '🔒 Locked')
+                : el('span', { class: 'pill', title: 'When ticked, it\'s put back if someone changes it (Windows has no lock for this one)' }, 'Enforced')),
             input ? el('label', { class: 'policy-value' }, el('span', { class: 'small muted' }, p.label), input) : null,
             t.description ? el('small', { class: 'muted' }, t.description) : null,
             t.note ? el('small', { class: 'warn-check' }, t.note) : null);

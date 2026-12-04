@@ -929,3 +929,6 @@ body.technician .full-admin-only { display: none !important; }
 .remote-stage { position: relative; }
 .rv-pointer { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 2; will-change: transform; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .35)); }
 .rv-pointer[hidden] { display: none; }
+
+/* A setting's lock only matters once it's ticked: the badge stays quiet until then. */
+.policy-item:has(.policy-head input:not(:checked)) .policy-head .pill { opacity: .45; }
