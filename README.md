@@ -58,7 +58,7 @@ New in 0.13:
 - **Smart groups**: PCs chosen by rules (model, Windows build, IP range, tag, installed app, BitLocker, exploited vulnerabilities and more) that join and leave as PCs change. Deploy configurations to them.
 - **Security baselines**: see how every PC measures up to the Microsoft security baseline and CIS Level 1, and deploy either as a configuration in one click.
 - **Drift**: PCs report any DeviceHaven setting something changed back, and put it right. You see what changed, where and when.
-- **Faster remote screen**: up to 30 pictures a second, JPEG while things move and exact pixels a moment after they stop, your browser drawing the PC's pointer so it moves instantly, and the PC sending only as fast as your connection can show, so delays can't build up.
+- **Smooth remote screen**: what moves comes as H.264 video, made by the PC's graphics card when Windows can use it (otherwise by its processor) and decoded by your browser, at up to 30 pictures a second; exact pixels follow for typing and a moment after things stop, so text stays sharp. Your browser draws the PC's pointer so it moves instantly, and the PC sends only as fast as your connection can show (lowering the video's bit rate when it has to), so delays can't build up. Browsers without H.264 get JPEG while things move instead.
 
 New in 0.12:
 

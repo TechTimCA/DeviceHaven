@@ -352,55 +352,65 @@ internal sealed unsafe class RemoteSession
     }
 
     /// <summary>
-    /// Build check for video: 30 pictures of a moving box through Microsoft's encoder (and the graphics card's,
-    /// when there is one), written as an H.264 file the build keeps. "ok", "unavailable: why" or "failed: why".
+    /// Build check for video: 30 pictures of a moving box through Microsoft's encoder, written as an H.264 file the
+    /// build keeps; then the same through the graphics card's encoder, when there is one (".hw.h264", reported but
+    /// not required, since sessions fall back on their own). "ok", "unavailable: why" or "failed: why".
     /// </summary>
     private static (string Result, long Bytes, string Encoder) VideoSelfTest(string file)
     {
-        const int w = 640, h = 360;
         try
         {
-            using var encoder = H264Encoder.TryCreate(w, h, allowHardware: false, out var detail);
+            using var encoder = H264Encoder.TryCreate(640, 360, allowHardware: false, out var detail);
             if (encoder is null) return ($"unavailable: {detail}", 0, "");
             var name = encoder.Name;
-            var pixels = new byte[w * h * 4];
-            var nv12 = new byte[RemoteVideo.Nv12Bytes(w, h)];
-            using var output = File.Create(file);
-            for (var f = 0; f < 30; f++)
-            {
-                fixed (byte* px = pixels)
-                {
-                    var row = (uint*)px;
-                    for (var y = 0; y < h; y++)
-                        for (var x = 0; x < w; x++)
-                        {
-                            var inBox = x >= 40 + f * 16 && x < 140 + f * 16 && y >= 120 && y < 220;
-                            row[y * w + x] = inBox ? 0xFF14B8A6u : 0xFF000000u | (uint)(x * 255 / w) << 16 | (uint)(y * 255 / h) << 8 | 0x5B;
-                        }
-                    RemoteVideo.ToNv12(px, w * 4, w, h, 1, nv12, w, h);
-                }
-                var data = encoder.Encode(nv12, f == 0, out var key);
-                if (f == 0 && (!key || !RemoteVideo.HasParameterSets(data))) return ("failed: the first picture isn't a key frame with SPS and PPS", 0, name);
-                output.Write(data);
-            }
-            // The graphics card's encoder, when there is one: reported, not required (the session falls back on its own).
+            var (ok, bytes) = EncodeMovingBox(encoder, file);
+            if (ok is not null) return ($"failed: {ok}", 0, name);
+
             var hardware = "";
             try
             {
                 using var card = H264Encoder.TryCreate(1280, 720, allowHardware: true, out _);
                 if (card is { Hardware: true })
                 {
-                    var frame = new byte[RemoteVideo.Nv12Bytes(1280, 720)];
-                    hardware = card.Encode(frame, true, out var cardKey) is { Length: > 0 } && cardKey ? $"; graphics card: {card.Name}" : $"; graphics card {card.Name} made no key frame";
+                    var (cardOk, cardBytes) = EncodeMovingBox(card, Path.ChangeExtension(file, ".hw.h264"));
+                    hardware = cardOk is null ? $"; graphics card: {card.Name}, {cardBytes} bytes" : $"; graphics card {card.Name} failed: {cardOk}";
                 }
             }
             catch (VideoUnavailableException ex) { hardware = $"; graphics card failed: {ex.Message}"; }
-            return ("ok", output.Length, name + hardware);
+            return ("ok", bytes, name + hardware);
         }
         catch (Exception ex) when (ex is VideoUnavailableException or IOException)
         {
             return ($"failed: {ex.Message}", 0, "");
         }
+    }
+
+    /// <summary>30 pictures of a teal box crossing a gradient; null and the size, or what went wrong.</summary>
+    private static (string? Problem, long Bytes) EncodeMovingBox(H264Encoder encoder, string file)
+    {
+        int w = encoder.Width, h = encoder.Height;
+        var pixels = new byte[w * h * 4];
+        var nv12 = new byte[RemoteVideo.Nv12Bytes(w, h)];
+        using var output = File.Create(file);
+        for (var f = 0; f < 30; f++)
+        {
+            fixed (byte* px = pixels)
+            {
+                var row = (uint*)px;
+                var left = w / 16 + f * w / 40;
+                for (var y = 0; y < h; y++)
+                    for (var x = 0; x < w; x++)
+                    {
+                        var inBox = x >= left && x < left + w / 6 && y >= h / 3 && y < h * 2 / 3;
+                        row[y * w + x] = inBox ? 0xFF14B8A6u : 0xFF000000u | (uint)(x * 255 / w) << 16 | (uint)(y * 255 / h) << 8 | 0x5B;
+                    }
+                RemoteVideo.ToNv12(px, w * 4, w, h, 1, nv12, w, h);
+            }
+            var data = encoder.Encode(nv12, f == 0, out var key);
+            if (f == 0 && (!key || !RemoteVideo.HasParameterSets(data))) return ("the first picture isn't a key frame with SPS and PPS", 0);
+            output.Write(data);
+        }
+        return (null, output.Length);
     }
 
     // ---------- Version 2: batches, JPEG while moving, sharp when still, the console sets the pace ----------

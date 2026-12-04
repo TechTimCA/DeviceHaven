@@ -2358,7 +2358,10 @@
   async function loadNetwork() {
     const n = await api('imaging/network');
     $('net-on').checked = n.settings.enabled;
-    $('net-image').replaceChildren(...n.bootableImages.map((i) => el('option', { value: i.id }, i.name)));
+    // Empty until an image has been built (its build makes the network boot files): say so in the box itself.
+    $('net-image').replaceChildren(...(n.bootableImages.length
+      ? n.bootableImages.map((i) => el('option', { value: i.id }, i.name))
+      : [el('option', { value: '' }, 'Build an image first; it shows here when the build is done')]));
     if (n.settings.bootImageId) $('net-image').value = n.settings.bootImageId;
     $('net-image').disabled = n.bootableImages.length === 0;
     $('net-ip').textContent = n.addresses.join(' or ') || 'this server\'s address';
