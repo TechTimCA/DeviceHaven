@@ -912,6 +912,78 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal(("BasicReset_AfterImageApply", @"DeviceHaven\after-reset.cmd"), ((string)runs[1].Attribute("Phase")!, (string)runs[1].Element("Path")!));
     }
 
+    [Fact]
+    public async Task Picked_options_need_no_typing_and_become_files_defaults_and_steps()
+    {
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        object Body(object look, object steps, string[]? tweaks = null) => new
+        {
+            name = "Picked", sourceId, editionIndex = 2, adminPassword = "a long password",
+            settings = new
+            {
+                removeApps = Array.Empty<string>(), tweaks = tweaks ?? Array.Empty<string>(), customRegistry = Array.Empty<object>(),
+                disableFeatures = new[] { "WorkFolders-Client" }, enableFeatures = new[] { "Containers-DisposableClientVM" },
+                driverIds = Array.Empty<Guid>(), look, afterSteps = steps,
+                setup = new { adminName = "Tim", timeZone = "Mountain Standard Time", locale = "en-US", enroll = true, groupId = 1, enrollDays = 30 },
+            },
+        };
+        async Task<string> Refused(object body)
+        {
+            var r = await _admin.PostAsJsonAsync("/api/admin/imaging/images", body);
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            return (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString()!;
+        }
+        Assert.Contains("Choose the app", await Refused(Body(new { }, new[] { new { kind = "app", @ref = (string?)null } })), StringComparison.Ordinal);
+        Assert.Contains("isn't a winget app ID", await Refused(Body(new { }, new[] { new { kind = "app", @ref = (string?)"not an id!" } })), StringComparison.Ordinal);
+        Assert.Contains("https://", await Refused(Body(new { desktopLinks = new[] { new { name = "Help", url = "ftp://x" } } }, Array.Empty<object>())), StringComparison.Ordinal);
+        Assert.Contains("shortcut name", await Refused(Body(new { desktopLinks = new[] { new { name = "a/b", url = "https://x.com" } } }, Array.Empty<object>())), StringComparison.Ordinal);
+
+        // Any winget app, even one not in the catalog; BitLocker; VLC for media; a website shortcut; new settings.
+        var created = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(
+            new { mediaApp = "vlc", desktopLinks = new[] { new { name = "Family help", url = "https://help.masonlab.dev" } } },
+            new object[] { new { kind = "app", @ref = "VideoLAN.VLC" }, new { kind = "bitlocker" } },
+            ["end-task", "edge-no-first-run", "lan-update-sharing"]));
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var imageId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var overview = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging");
+        Assert.Contains(overview.GetProperty("featuresOn").EnumerateArray(), f => f.GetProperty("name").GetString() == "Containers-DisposableClientVM");
+        Assert.Contains(overview.GetProperty("stepChoices").GetProperty("apps").EnumerateArray(), a => a.GetProperty("id").GetString() == "Google.Chrome");
+
+        var pc = await EnrollAsync();
+        await _admin.PostAsJsonAsync($"/api/admin/imaging/images/{imageId}/build", new { deviceId = pc.DeviceId });
+        var (_, payload) = await TakeBuildAsync(pc);
+        var link = Assert.Single(payload.TextFiles!);
+        Assert.Equal((@"Users\Public\Desktop\Family help.url", "[InternetShortcut]\r\nURL=https://help.masonlab.dev\r\n"), (link.Path, link.Content));
+        Assert.Contains("ProgId=\"VLC.mp4\"", payload.DefaultAppsXml, StringComparison.Ordinal);
+        Assert.Contains(payload.Registry, v => v is { Name: "TaskbarEndTask", Value: "1" });
+        Assert.Contains(payload.Registry, v => v is { Name: "HideFirstRunExperience", Value: "1" });
+        Assert.Contains(payload.Registry, v => v is { Name: "DODownloadMode", Value: "1" });
+
+        // The steps: the app installs by its winget ID, then BitLocker turns on.
+        var store = _factory.Services.GetRequiredService<Store>();
+        var dp = _factory.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+        var answer = Endpoints.ImagingEndpoints.AnswerFile(store.GetImage(imageId)!, store.GetSource(sourceId)!, store, dp,
+            _factory.Services.GetRequiredService<Security.CertificateProvider>(), _factory.Services.GetRequiredService<ServerAddresses>()).Xml;
+        var code = System.Text.RegularExpressions.Regex.Match(answer, "ENROLLCODE=\"([^\"]+)\"").Groups[1].Value;
+        var newPc = await (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, "NEW-PC", "Windows 11 Pro", "10.0.28000", "0.9.0")))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.EnrollResponse);
+        var asPc = new Pc(newPc!.DeviceId, newPc.DeviceToken);
+        var install = Assert.Single(await TakeCommandsAsync(asPc), c => c.Kind == CommandKinds.InstallApps);
+        Assert.Contains("VideoLAN.VLC", install.PayloadJson, StringComparison.Ordinal);
+        using (var m = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+        {
+            Content = JsonContent.Create(new CheckInRequest("0.9.0", DateTimeOffset.UtcNow, null, null) { Results = [new CommandResult(install.Id, true, "ok", DateTimeOffset.UtcNow)] },
+                ProtocolJson.Default.CheckInRequest),
+        })
+        {
+            m.Headers.Authorization = new("Bearer", asPc.Token);
+            var next = (await (await _admin.SendAsync(m)).Content.ReadFromJsonAsync(ProtocolJson.Default.CheckInResponse))!.Commands;
+            Assert.Contains("Enable-BitLocker", Assert.Single(next, c => c.Kind == CommandKinds.RunScript).PayloadJson, StringComparison.Ordinal);
+        }
+        var run = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/setup-runs")).EnumerateArray().Single();
+        Assert.Equal(["Install VLC media player", "Turn on BitLocker"], run.GetProperty("steps").EnumerateArray().Select(x => x.GetProperty("title").GetString()!).ToArray());
+    }
+
     private async Task<IReadOnlyList<AgentCommand>> TakeCommandsAsync(Pc pc)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")

@@ -78,7 +78,11 @@ public sealed record ImageBuildPayload(
     IReadOnlyList<ImageFileItem>? Files = null,
     string? StartLayoutJson = null,                 // Start pins for new users
     string? TaskbarLayoutXml = null,                // taskbar pins for new users
-    string? DefaultAppsXml = null);                 // which app opens web links, PDFs and so on
+    string? DefaultAppsXml = null,                  // which app opens web links, PDFs and so on
+    IReadOnlyList<ImageTextFile>? TextFiles = null);  // small files written into the image, such as website shortcuts
+
+/// <summary>A small text file written into the image at Path (under the Windows drive, like Users\Public\Desktop\Help.url).</summary>
+public sealed record ImageTextFile(string Path, string Content);
 
 /// <summary>A file the builder downloads and puts into the image: Folder is under the Windows drive (ProgramData\Contoso).</summary>
 public sealed record ImageFileItem(Guid Id, string FileName, string Sha256, long SizeBytes, string Folder, bool Unzip);

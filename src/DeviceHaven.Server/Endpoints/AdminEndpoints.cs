@@ -462,6 +462,7 @@ public static class AdminEndpoints
         ConfigurationEndpoints.MapConfigurationAdmin(admin);
         ViewEndpoints.MapViewAdmin(admin);
         UploadEndpoints.MapUploadAdmin(admin);
+        LibraryEndpoints.MapLibraryAdmin(admin);
         BaselineEndpoints.MapBaselineAdmin(admin);
         VulnerabilityEndpoints.MapVulnerabilityAdmin(admin);
         RequestEndpoints.MapRequestAdmin(admin);

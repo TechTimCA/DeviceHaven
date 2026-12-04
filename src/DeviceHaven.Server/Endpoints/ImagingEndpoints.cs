@@ -58,13 +58,19 @@ public static partial class ImagingEndpoints
             files = store.ListImagingFiles(),
             pins = ImageLayout.Apps.Select(a => new { a.Id, a.Title, desktop = a.AppId is null }),
             keyboards = ImageLayout.Keyboards,
+            featuresOn = ImageCatalog.FeaturesOn,
+            featuresOff = ImageCatalog.FeaturesOff,
             prestaged = store.ListPrestaged(),
             captures = store.ListCaptures(),
             // What an image's after-install steps can use.
             stepChoices = new
             {
                 packages = store.ListPackages().Select(p => new { id = p.Id.ToString(), p.Name }),
-                apps = store.ListCatalog().Select(a => new { a.Id, a.Name }),
+                // Your catalog's apps, then the suggested ones not in it; any other winget ID can be typed.
+                apps = store.ListCatalog().Select(a => new { a.Id, a.Name })
+                    .Concat(CatalogSuggestions.Apps.Where(x => store.GetCatalogApp(x.Id) is null).Select(x => new { x.Id, x.Name }))
+                    .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase),
+                capabilities = ImageCatalog.Capabilities,
                 scripts = store.ListScripts().Select(sc => new { id = sc.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), sc.Name }),
                 library = ScriptLibrary.Items.Select(l => new { l.Id, name = l.Title }),
             },
@@ -644,7 +650,10 @@ public static partial class ImagingEndpoints
             .ToList();
         if (look?.WallpaperFileId is { } wallpaperId && library.TryGetValue(wallpaperId, out var wallpaper))
             fileItems.Add(new ImageFileItem(wallpaper.Id, wallpaper.FileName, wallpaper.Sha256, wallpaper.SizeBytes, ImageLayout.WallpaperFolder, false));
-        var (defaultApps, _) = ImageLayout.DefaultApps(look?.Browser, look?.PdfApp, look?.DefaultAppsXml);
+        var (defaultApps, _) = ImageLayout.DefaultApps(look?.Browser, look?.PdfApp, look?.DefaultAppsXml, look?.MediaApp);
+        // Website shortcuts on everyone's desktop.
+        var textFiles = (look?.DesktopLinks ?? []).Select(l => new ImageTextFile($@"Users\Public\Desktop\{l.Name.Trim()}.url",
+            $"[InternetShortcut]\r\nURL={l.Url}\r\n")).ToList();
         // .NET Framework 3.5 comes from the ISO's own sources\sxs folder.
         ImageFileItem? sxs = null;
         if (!request.Inspect && (image.Settings.EnableFeatures ?? []).Any(f => f.Equals("NetFx3", StringComparison.OrdinalIgnoreCase)))
@@ -667,7 +676,7 @@ public static partial class ImagingEndpoints
                 : null,
             Updates: request.Inspect ? null : updates, LatestUpdate: latest,
             EnableFeatures: image.Settings.EnableFeatures, Sxs: sxs, Files: request.Inspect ? null : fileItems,
-            StartLayoutJson: startJson, TaskbarLayoutXml: taskbarXml, DefaultAppsXml: defaultApps);
+            StartLayoutJson: startJson, TaskbarLayoutXml: taskbarXml, DefaultAppsXml: defaultApps, TextFiles: textFiles);
         store.CreateCommandWithId(commandId, builder.Id, CommandKinds.BuildImage, JsonSerializer.Serialize(payload, ProtocolJson.Default.ImageBuildPayload), actor);
         store.Audit(actor, request.Inspect ? "imaging.inspect_sent" : "imaging.build_sent", image.Name, $"on {builder.Hostname}");
         return null;
@@ -742,8 +751,18 @@ public static partial class ImagingEndpoints
                 return $"\"{pin}\" isn't a pin: use an app ID like Microsoft.WindowsCalculator_8wekyb3d8bbwe!App or a shortcut like %ALLUSERSPROFILE%\\Microsoft\\Windows\\Start Menu\\Programs\\App.lnk.";
             if (look.Browser is { } browser && !ImageLayout.BrowserIds.Contains(browser)) return "Choose the web browser from the list.";
             if (look.PdfApp is { } pdf && !ImageLayout.PdfIds.Contains(pdf)) return "Choose the PDF app from the list.";
+            if (look.MediaApp is not (null or "vlc")) return "Choose the music and video app from the list.";
+            if (look.DesktopLinks is { } links)
+            {
+                if (links.Count > 20) return "Add at most 20 website shortcuts.";
+                foreach (var link in links)
+                    if (link.Name.Trim().Length is 0 or > 60 || link.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || link.Name.IndexOfAny(['<', '>', ':', '"', '|', '?', '*', '\\', '/']) >= 0)
+                        return "A shortcut name is 1 to 60 characters, without \\ / : * ? \" < > |.";
+                    else if (!(Uri.TryCreate(link.Url, UriKind.Absolute, out var l) && (l.Scheme == Uri.UriSchemeHttps || l.Scheme == Uri.UriSchemeHttp)))
+                        return $"The shortcut \"{link.Name}\" needs a web address starting with https://.";
+            }
             if (look.DefaultAppsXml is { Length: > 100_000 }) return "The default apps list is too long.";
-            if (ImageLayout.DefaultApps(look.Browser, look.PdfApp, look.DefaultAppsXml).Problem is { } appsProblem) return appsProblem;
+            if (ImageLayout.DefaultApps(look.Browser, look.PdfApp, look.DefaultAppsXml, look.MediaApp).Problem is { } appsProblem) return appsProblem;
             if (look.WallpaperFileId is { } wallpaperId && (!library.TryGetValue(wallpaperId, out var picture)
                     || !PictureTypes.Contains(Path.GetExtension(picture.FileName).ToLowerInvariant())))
                 return "The wallpaper must be a .jpg, .png or .bmp from the files for images.";
@@ -767,16 +786,20 @@ public static partial class ImagingEndpoints
                 var ok = step.Kind switch
                 {
                     DeployKinds.Package => Guid.TryParse(step.Ref, out var pid) && store.GetPackage(pid) is not null,
-                    DeployKinds.App => store.GetCatalogApp(step.Ref ?? "") is not null,
+                    DeployKinds.App => PackageIds.IsValid(step.Ref),
                     DeployKinds.Script => long.TryParse(step.Ref, out var sid) && store.ListScripts().Any(x => x.Id == sid),
                     DeployKinds.Library => ScriptLibrary.Find(step.Ref ?? "") is not null,
                     DeployKinds.Capability => ImageRules.IsCapabilityName(step.Ref),
-                    DeployKinds.Restart => true,
+                    DeployKinds.Restart or DeployKinds.BitLocker => true,
                     _ => false,
                 };
-                if (!ok) return step.Kind == DeployKinds.Capability
-                    ? $"\"{step.Ref}\" isn't a Windows capability name (like OpenSSH.Server~~~~0.0.1.0 or Rsat.*)."
-                    : "An after-install step uses something that has been deleted.";
+                if (!ok) return step.Kind switch
+                {
+                    DeployKinds.Capability => $"\"{step.Ref}\" isn't a Windows capability name (like OpenSSH.Server~~~~0.0.1.0 or Rsat.*).",
+                    DeployKinds.App => string.IsNullOrWhiteSpace(step.Ref) ? "Choose the app to install, or remove that step."
+                        : $"\"{step.Ref}\" isn't a winget app ID. Find IDs with \"winget search <name>\".",
+                    _ => "An after-install step has nothing chosen, or uses something that has been deleted.",
+                };
             }
         }
         if (s.Setup.Domain is { } domain)

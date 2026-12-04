@@ -1889,11 +1889,7 @@
     $('no-catalog').hidden = data.apps.length > 0;
     const have = new Set(data.apps.map((a) => a.id.toLowerCase()));
     $('cat-suggestions').replaceChildren(...data.suggestions.filter((s) => !have.has(s.id.toLowerCase())).map((s) =>
-      el('button', { type: 'button', title: s.id, onclick: async () => {
-        await api('catalog', { method: 'POST', body: JSON.stringify({ id: s.id, name: s.name, publisher: s.publisher, selfService: false }) });
-        toast(`Added ${s.name}.`, 'ok');
-        loadCatalog();
-      } }, `+ ${s.name}`)));
+      el('button', { type: 'button', title: s.id, onclick: () => { $('lib-q').value = s.name; showLibraryApp(s.id); } }, s.name)));
     $('appjob-apps').replaceChildren(...data.apps.map((a) => el('label', {}, el('input', { type: 'checkbox', value: a.id }), a.name)));
   }
 
@@ -1905,13 +1901,128 @@
     openDrawer($('appjob-form'), 'Install or remove apps');
   }
   $('appjob-open').addEventListener('click', () => openAppJob());
-  $('cat-add').addEventListener('click', () => openDrawer($('catalog-drawer'), 'Add an app'));
+  // ---------- The app library: type a name, see how it installs, add it ----------
+
+  // A search box with a drop-down of matching apps. onPick(app) gets { id, name, version }.
+  function librarySearch(input, list, onPick, status = null) {
+    let timer = null;
+    let seq = 0;
+    let items = [];
+    let active = -1;
+    const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); active = -1; };
+    const choose = (a) => { close(); onPick(a); };
+    const mark = () => [...list.children].forEach((li, n) => li.setAttribute('aria-selected', String(n === active)));
+    const run = async () => {
+      const q = input.value.trim();
+      if (q.length < 2) { close(); return; }
+      const mine = ++seq;
+      if (status) status.textContent = 'Searching…';
+      let data;
+      try { data = await api(`library?q=${encodeURIComponent(q)}`); } catch { return; }
+      if (mine !== seq) return;
+      items = data.results;
+      if (status) status.textContent = data.problem ? `${data.problem} Searching your catalog and the popular apps instead.`
+        : items.length ? `${plural(items.length, 'match', 'matches')}. Pick one to see how it installs.` : `Nothing called "${q}". Try fewer letters, or the maker's name.`;
+      list.replaceChildren(...items.map((a, n) => {
+        const li = el('li', { role: 'option', id: `${list.id}-${n}` },
+          el('span', {}, a.name, a.inCatalog ? el('span', { class: 'meta' }, ' · in your catalog') : null),
+          el('span', { class: 'meta' }, [a.version, a.id].filter(Boolean).join(' · ')));
+        li.addEventListener('mousedown', (e) => { e.preventDefault(); choose(a); });
+        return li;
+      }));
+      list.hidden = items.length === 0;
+      input.setAttribute('aria-expanded', String(!list.hidden));
+      active = -1;
+    };
+    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
+    input.addEventListener('keydown', (e) => {
+      if (list.hidden) return;
+      if (e.key === 'ArrowDown') { active = Math.min(items.length - 1, active + 1); mark(); e.preventDefault(); }
+      else if (e.key === 'ArrowUp') { active = Math.max(0, active - 1); mark(); e.preventDefault(); }
+      else if (e.key === 'Enter' && active >= 0) { choose(items[active]); e.preventDefault(); }
+      else if (e.key === 'Escape') close();
+    });
+    input.addEventListener('blur', () => setTimeout(close, 150));
+  }
+
+  let libraryApp = null;
+  async function showLibraryApp(id) {
+    $('lib-card').hidden = true;
+    $('lib-status').textContent = 'Reading how it installs…';
+    let app;
+    try { app = await api(`library/app?id=${encodeURIComponent(id)}`); } catch (err) { $('lib-status').textContent = err.message; return; }
+    libraryApp = app;
+    $('lib-status').textContent = '';
+    $('lib-title').textContent = `"${app.name} (${app.version})"`;
+    const plan = app.package;
+    $('lib-auto').textContent = plan ? 'can be set up automatically, with its silent install switches.' : "can be added to the app catalog: winget installs it silently.";
+    $('lib-about').textContent = [app.publisher, app.description].filter(Boolean).join(': ');
+    $('lib-download').replaceChildren(plan ? el('a', { href: plan.url, target: '_blank', rel: 'noopener' }, plan.fileName) : document.createTextNode('Handled by winget'));
+    $('lib-type').textContent = plan ? `${plan.installerType.toUpperCase()} (${plan.architecture})` : '–';
+    $('lib-switches').textContent = plan ? (plan.kind === 'msi' ? `/qn /norestart${plan.installArgs ? ` ${plan.installArgs}` : ''}` : plan.installArgs ?? '–') : 'Handled by winget';
+    $('lib-note').textContent = plan ? plan.switchesNote : app.whyNoPackage ?? '';
+    $('lib-package').hidden = !plan;
+    $('lib-catalog').disabled = app.inCatalog;
+    $('lib-catalog').textContent = app.inCatalog ? 'Already in the app catalog' : 'Add to the app catalog';
+    $('lib-groups').replaceChildren(...state.groups.map((g) => el('option', { value: g.id }, g.name)));
+    $('lib-progress').hidden = true;
+    $('lib-progress-text').hidden = true;
+    $('lib-card').hidden = false;
+  }
+
+  function openLibrary(title = 'Add an app') {
+    $('lib-q').value = '';
+    $('lib-card').hidden = true;
+    $('lib-status').textContent = "From winget's public list of about 16,000 Windows apps, updated daily.";
+    openDrawer($('catalog-drawer'), title);
+    setTimeout(() => $('lib-q').focus(), 50);
+  }
+  librarySearch($('lib-q'), $('lib-results'), (a) => { $('lib-q').value = a.name; showLibraryApp(a.id); }, $('lib-status'));
+  $('cat-add').addEventListener('click', () => openLibrary());
+  $('pkg-library').addEventListener('click', () => openLibrary('Create a package from the app library'));
+
+  $('lib-catalog').addEventListener('click', async () => {
+    const a = libraryApp;
+    await api('catalog', { method: 'POST', body: JSON.stringify({ id: a.id, name: a.name, publisher: a.publisher, selfService: $('cat-self').checked }) });
+    toast(`Added ${a.name} to the app catalog. Install it from Install or remove, or as an after-install step.`, 'ok');
+    $('lib-catalog').disabled = true;
+    $('lib-catalog').textContent = 'Already in the app catalog';
+    loadCatalog();
+  });
+
+  $('lib-package').addEventListener('click', async () => {
+    const a = libraryApp;
+    const groupIds = [...$('lib-groups').selectedOptions].map((o) => Number(o.value));
+    $('lib-package').disabled = true;
+    try {
+      let job = await api('library/package', { method: 'POST', body: JSON.stringify({ id: a.id, groupIds }) });
+      $('lib-progress').hidden = false;
+      $('lib-progress-text').hidden = false;
+      while (job.status === 'downloading') {
+        $('lib-progress').max = job.total || 1;
+        $('lib-progress').value = job.total ? job.received : 0;
+        $('lib-progress-text').textContent = `Downloading ${a.name}: ${bytes(job.received)}${job.total ? ` of ${bytes(job.total)}` : ''}`;
+        await new Promise((r) => setTimeout(r, 1000));
+        job = await api(`library/jobs/${job.id}`);
+      }
+      if (job.status === 'done') {
+        $('lib-progress').value = $('lib-progress').max;
+        $('lib-progress-text').textContent = `${a.name} is ready under Packages, with its silent switches set.`;
+        $('lib-progress-text').className = 'small ok';
+        toast(`Created the ${a.name} package.`, 'ok');
+        if (typeof loadPackages === 'function') loadPackages();
+      } else {
+        $('lib-progress-text').textContent = job.message ?? 'It failed.';
+        $('lib-progress-text').className = 'small bad';
+      }
+    } finally { $('lib-package').disabled = false; }
+  });
 
   $('catalog-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     await api('catalog', { method: 'POST', body: JSON.stringify({ id: $('cat-id').value.trim(), name: $('cat-name').value.trim() || null, selfService: $('cat-self').checked }) });
     toast(`Added ${$('cat-name').value.trim() || $('cat-id').value.trim()}.`, 'ok');
-    $('cat-id').value = ''; $('cat-name').value = ''; $('cat-self').checked = false;
+    $('cat-id').value = ''; $('cat-name').value = '';
     loadCatalog();
   });
 
@@ -2190,22 +2301,42 @@
 
   // After-install steps
   const stepKinds = [
-    ['package', 'Install a package'], ['app', 'Install an app'], ['script', 'Run a script'], ['library', 'Run a ready-made script'],
-    ['capability', 'Add a Windows capability'], ['restart', 'Restart'],
+    ['app', 'Install an app'], ['package', 'Install one of your packages'], ['capability', 'Add a Windows extra'],
+    ['bitlocker', 'Turn on BitLocker'], ['library', 'Run a ready-made fix'], ['script', 'Run one of your scripts'], ['restart', 'Restart'],
   ];
-  function stepRow(step = { kind: 'package', ref: null, continueOnError: false }) {
+  // Install an app: type its name, like on the Apps page.
+  function appPicker(id) {
+    const known = imaging.stepChoices.apps.find((a) => a.id.toLowerCase() === (id ?? '').toLowerCase());
+    const ref = el('input', { type: 'hidden', class: 'step-ref', value: id ?? '' });
+    const box = el('input', { type: 'search', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'App', placeholder: 'Type an app name, like Chrome',
+      value: known?.name ?? id ?? '', role: 'combobox', 'aria-expanded': 'false', required: true });
+    const list = el('ul', { class: 'pick-list', role: 'listbox', hidden: true, id: `pick-${Math.random().toString(36).slice(2)}` });
+    box.addEventListener('input', () => { ref.value = ''; });
+    librarySearch(box, list, (a) => { box.value = a.name; ref.value = a.id; });
+    return el('div', { class: 'picker' }, box, list, ref);
+  }
+  function stepRow(step = { kind: 'app', ref: null, continueOnError: false }) {
     const kind = el('select', { class: 'step-kind', 'aria-label': 'Step' }, ...stepKinds.map(([v, t]) => el('option', { value: v }, t)));
     kind.value = step.kind;
     const what = el('span', { class: 'step-what' });
     const fill = () => {
-      const choices = { package: imaging.stepChoices.packages, app: imaging.stepChoices.apps, script: imaging.stepChoices.scripts, library: imaging.stepChoices.library }[kind.value];
-      if (choices) {
+      const same = kind.value === step.kind;
+      const choices = { package: imaging.stepChoices.packages, script: imaging.stepChoices.scripts, library: imaging.stepChoices.library }[kind.value];
+      if (kind.value === 'app') {
+        what.replaceChildren(appPicker(same ? step.ref : null));
+      } else if (kind.value === 'capability') {
+        const caps = imaging.stepChoices.capabilities;
+        const pick = el('select', { class: 'step-ref', 'aria-label': 'Which' }, ...caps.map((c) => el('option', { value: c.name }, c.title)));
+        if (same && step.ref && !caps.some((c) => c.name === step.ref)) pick.append(el('option', { value: step.ref }, step.ref));
+        if (same && step.ref) pick.value = step.ref;
+        what.replaceChildren(pick);
+      } else if (kind.value === 'bitlocker') {
+        what.replaceChildren(el('span', { class: 'muted small' }, 'Encrypts the Windows drive with the TPM; DeviceHaven keeps the recovery key. Pro and above.'));
+      } else if (choices) {
         const pick = el('select', { class: 'step-ref', 'aria-label': 'Which' }, ...choices.map((c) => el('option', { value: c.id }, c.name)));
-        if (!choices.length) pick.append(el('option', { value: '' }, 'None yet'));
+        if (!choices.length) pick.append(el('option', { value: '' }, kind.value === 'package' ? 'No packages yet: make them on the Packages page' : 'None yet'));
         if (step.ref && kind.value === step.kind) pick.value = step.ref;
         what.replaceChildren(pick);
-      } else if (kind.value === 'capability') {
-        what.replaceChildren(el('input', { class: 'step-ref', 'aria-label': 'Capability name', value: kind.value === step.kind ? step.ref ?? '' : '', placeholder: 'OpenSSH.Server~~~~0.0.1.0 or Rsat.*', spellcheck: 'false', required: true }));
       } else what.replaceChildren(el('span', { class: 'muted small' }, 'Asks to restart within 5 minutes; nobody is signed in on a new PC.'));
     };
     kind.addEventListener('change', fill);
@@ -2320,6 +2451,14 @@
     $('if-files').append(fileRow());
   });
   $('if-account-add').addEventListener('click', () => $('if-accounts').append(accountRow()));
+  function linkRow(l = { name: '', url: 'https://' }) {
+    const name = el('input', { class: 'link-name', 'aria-label': 'Shortcut name', value: l.name, maxlength: 60, required: true, placeholder: 'Name on the desktop, like Family help' });
+    const url = el('input', { class: 'link-url', 'aria-label': 'Web address', type: 'url', value: l.url, maxlength: 500, required: true, placeholder: 'https://' });
+    const row = el('div', { class: 'row-line' }, name, url, el('span'),
+      el('button', { type: 'button', class: 'btn small', 'aria-label': 'Remove', onclick: () => row.remove() }, icon('x')));
+    return row;
+  }
+  $('if-link-add').addEventListener('click', () => $('if-links').append(linkRow()));
   $('if-domain').addEventListener('change', () => { $('if-domain-wrap').hidden = !$('if-domain').checked; });
   $('if-rebuild').addEventListener('change', () => {
     if ($('if-rebuild').checked && !$('if-rebuild-pc').options.length) { showNotice('Enrol a Windows PC to build on first.'); $('if-rebuild').checked = false; }
@@ -2362,8 +2501,8 @@
       ? inspection.apps.map((a) => ({ name: a.displayName, title: known.get(a.displayName.toLowerCase()) ?? a.displayName }))
       : imaging.apps.map((a) => ({ name: a.name, title: a.title }));
     $('if-apps-note').textContent = inspection?.apps?.length
-      ? `Ticked apps stay in the image; untick any you don't want. These are the ${inspection.apps.length} apps this edition installs for every user. Greyed-out ones are needed by Windows or DeviceHaven and always stay.`
-      : "Ticked apps stay in the image; untick any you don't want. These are the apps Windows 11 usually installs for every user; after a first build this shows exactly what your edition has.";
+      ? `These are the ${inspection.apps.length} apps this edition installs for every user. Greyed-out ones are needed by Windows or DeviceHaven and always stay.`
+      : 'These are the apps Windows 11 usually installs for every user; after a first build this shows exactly what your edition has.';
     $('if-apps').replaceChildren(...list.map((a) => {
       const box = el('input', { type: 'checkbox', value: a.name });
       box.checked = isKept(a.name) || !removed.some((c) => c.toLowerCase() === a.name.toLowerCase());
@@ -2430,7 +2569,18 @@
     $('if-sup-url').value = look.supportUrl ?? '';
     $('if-sup-hours').value = look.supportHours ?? '';
     $('if-defaults-xml').value = look.defaultAppsXml ?? '';
-    $('if-features-on').value = (s.enableFeatures ?? []).join('\n');
+    // Features: known ones as ticks, anything else in the Advanced box.
+    const featureBoxes = (id, list, chosen) => $(id).replaceChildren(...list.map((f) => {
+      const box = el('input', { type: 'checkbox', value: f.name });
+      box.checked = chosen.some((c) => c.toLowerCase() === f.name.toLowerCase());
+      return el('label', { title: f.name }, box, el('span', {}, f.title, f.description ? el('small', { class: 'muted' }, f.description) : null));
+    }));
+    const isKnown = (list, n) => list.some((f) => f.name.toLowerCase() === n.toLowerCase());
+    featureBoxes('if-feat-on', imaging.featuresOn, s.enableFeatures ?? []);
+    featureBoxes('if-feat-off', imaging.featuresOff, s.disableFeatures ?? []);
+    $('if-features-on').value = (s.enableFeatures ?? []).filter((n) => !isKnown(imaging.featuresOn, n)).join('\n');
+    $('if-media').value = look.mediaApp ?? '';
+    $('if-links').replaceChildren(...(look.desktopLinks ?? []).map((l) => linkRow(l)));
     $('if-files').replaceChildren(...(s.files ?? []).map((f) => fileRow(f)));
     $('if-model-drivers').checked = !!s.modelDrivers;
     $('if-keep').value = String(s.keepBuilds ?? 1);
@@ -2449,7 +2599,7 @@
     $('if-domain-ou').value = domain?.organizationalUnit ?? '';
     $('if-domain-pass').value = '';
     $('if-domain-pass').placeholder = domain && i ? 'Unchanged' : '';
-    $('if-features').value = s.disableFeatures.join('\n');
+    $('if-features').value = s.disableFeatures.filter((n) => !isKnown(imaging.featuresOff, n)).join('\n');
     $('if-registry').value = s.customRegistry.map((v) => `${v.hive}\\${v.path} | ${v.name} | ${v.type} | ${v.value}`).join('\n');
     $('if-admin').value = s.setup.adminName;
     $('if-password').value = '';
@@ -2530,11 +2680,11 @@
         removeApps: [...$('if-apps').querySelectorAll('input:not(:checked):not(:disabled)')].map((b) => b.value),
         tweaks: [...$('if-tweaks').querySelectorAll('input:checked')].map((b) => b.value),
         customRegistry,
-        disableFeatures: $('if-features').value.split('\n').map((l) => l.trim()).filter(Boolean),
+        disableFeatures: [...[...$('if-feat-off').querySelectorAll('input:checked')].map((b) => b.value), ...lines('if-features')],
         driverIds: [...$('if-drivers').querySelectorAll('input:checked')].map((b) => b.value),
         updateIds: [...$('if-updates').querySelectorAll('input:checked')].map((b) => b.value),
         latestUpdate: $('if-latest').checked,
-        enableFeatures: lines('if-features-on'),
+        enableFeatures: [...[...$('if-feat-on').querySelectorAll('input:checked')].map((b) => b.value), ...lines('if-features-on')],
         modelDrivers: $('if-model-drivers').checked,
         keepBuilds: Number($('if-keep').value),
         rebuild: $('if-rebuild').checked ? { builderId: $('if-rebuild-pc').value, daysAfterPatchTuesday: Number($('if-rebuild-days').value) } : null,
@@ -2555,6 +2705,8 @@
           supportPhone: $('if-sup-phone').value.trim() || null,
           supportUrl: $('if-sup-url').value.trim() || null,
           supportHours: $('if-sup-hours').value.trim() || null,
+          mediaApp: $('if-media').value || null,
+          desktopLinks: [...$('if-links').children].map((r) => ({ name: r.querySelector('.link-name').value.trim(), url: r.querySelector('.link-url').value.trim() })),
         },
         setup: {
           adminName: $('if-admin').value.trim(),

@@ -511,6 +511,25 @@ details summary { cursor: pointer; font-weight: 600; color: var(--ink); }
 .app-grid label, .tweak-list label { display: flex; flex-direction: row; align-items: flex-start; gap: 8px; font-weight: 500; color: var(--ink); }
 .app-grid label.kept { opacity: .55; }
 .rows { display: grid; gap: 8px; margin: 6px 0 10px; }
+.tick-rule { margin: 2px 0 10px; padding: 7px 10px; border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent); font-size: .86rem; }
+.tick-rule .tick { font-weight: 700; color: var(--accent); margin-right: 6px; }
+.app-grid.one-col { grid-template-columns: 1fr; }
+.picker { position: relative; }
+.pick-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; margin: 2px 0 0; padding: 4px; list-style: none; max-height: 320px; overflow: auto;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); }
+.pick-list li { padding: 7px 10px; border-radius: 7px; cursor: pointer; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; }
+.pick-list li[aria-selected="true"], .pick-list li:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.pick-list .meta { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+.lib-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 6px 0 12px; background: var(--surface-2); }
+.lib-head { display: flex; gap: 10px; align-items: flex-start; font-size: 1rem; }
+.lib-head .i { flex: none; width: 22px; height: 22px; color: var(--accent); margin-top: 2px; }
+.lib-head p { margin: 0; }
+.lib-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 16px; margin: 12px 0; }
+.lib-facts dt { font-size: .78rem; color: var(--muted); }
+.lib-facts dd { margin: 0; overflow-wrap: anywhere; }
+.lib-choices { margin: 10px 0 6px; padding-left: 18px; }
+.app-grid label small { display: block; font-weight: 400; }
 .rows:empty { display: none; }
 .row-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto auto; gap: 8px; align-items: center; }
 .row-line .check { margin: 0; white-space: nowrap; }

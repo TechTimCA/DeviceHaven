@@ -236,6 +236,13 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
             else File.Copy(download, Path.Combine(target, Path.GetFileName(item.FileName)), overwrite: true);
             File.Delete(download);
         }
+        foreach (var text in _p.TextFiles ?? [])
+        {
+            var folder = Path.GetDirectoryName(text.Path.Replace('/', '\\')) ?? "";
+            if (!ImageRules.IsImageFolder(folder) || Path.GetFileName(text.Path).IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) continue;
+            Directory.CreateDirectory(Path.Combine(mount, folder));
+            await File.WriteAllTextAsync(Path.Combine(mount, folder, Path.GetFileName(text.Path)), text.Content, ct).ConfigureAwait(false);
+        }
         if (_p.StartLayoutJson is { } start)
         {
             var shell = Path.Combine(mount, "Users", "Default", "AppData", "Local", "Microsoft", "Windows", "Shell");

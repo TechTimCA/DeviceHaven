@@ -20,7 +20,8 @@ public static class DeployKinds
     public const string Library = "library";
     public const string Capability = "capability";
     public const string Restart = "restart";
-    public static readonly IReadOnlyList<string> All = [Package, App, Script, Library, Capability, Restart];
+    public const string BitLocker = "bitlocker";
+    public static readonly IReadOnlyList<string> All = [Package, App, Script, Library, Capability, BitLocker, Restart];
 }
 
 /// <summary>A step as the PC works through it: waiting, running, done, failed or skipped.</summary>
@@ -68,10 +69,11 @@ public sealed partial class Store
     public string StepTitle(DeployStep s) => s.Kind switch
     {
         DeployKinds.Package => Guid.TryParse(s.Ref, out var id) && GetPackage(id) is { } p ? $"Install {p.Name}" : "Install a deleted package",
-        DeployKinds.App => GetCatalogApp(s.Ref ?? "") is { } a ? $"Install {a.Name}" : $"Install {s.Ref}",
+        DeployKinds.App => $"Install {AppName(s.Ref ?? "")}",
         DeployKinds.Script => long.TryParse(s.Ref, out var sid) && ListScripts().FirstOrDefault(x => x.Id == sid) is { } sc ? $"Run {sc.Name}" : "Run a deleted script",
         DeployKinds.Library => ScriptLibrary.Find(s.Ref ?? "") is { } l ? $"Run {l.Title}" : $"Run {s.Ref}",
-        DeployKinds.Capability => $"Add Windows capability {s.Ref}",
+        DeployKinds.Capability => $"Add {Imaging.ImageCatalog.Capabilities.FirstOrDefault(c => c.Name == s.Ref)?.Title ?? $"Windows capability {s.Ref}"}",
+        DeployKinds.BitLocker => "Turn on BitLocker",
         DeployKinds.Restart => "Restart",
         _ => s.Kind,
     };
@@ -163,9 +165,11 @@ public sealed partial class Store
         {
             case DeployKinds.Package when Guid.TryParse(step.Ref, out var id) && GetPackage(id) is { } package:
                 return (QueuePackageFor(package, deviceId, actor), null);
-            case DeployKinds.App when GetCatalogApp(step.Ref ?? "") is { } app:
-                var apps = JsonSerializer.Serialize(new AppsPayload([new CatalogApp(app.Id, app.Name)], null), ProtocolJson.Default.AppsPayload);
+            case DeployKinds.App when PackageIds.IsValid(step.Ref):
+                var apps = JsonSerializer.Serialize(new AppsPayload([new CatalogApp(step.Ref!, AppName(step.Ref!))], null), ProtocolJson.Default.AppsPayload);
                 return (CreateCommand(deviceId, CommandKinds.InstallApps, apps, actor), null);
+            case DeployKinds.BitLocker:
+                return ScriptsAllowed(deviceId) == false ? (null, "Scripts are turned off on this PC.") : (RunScript(deviceId, "Turn on BitLocker", BitLockerScript, 600, actor), null);
             case DeployKinds.Script when long.TryParse(step.Ref, out var sid) && ListScripts().FirstOrDefault(x => x.Id == sid) is { } script:
                 return ScriptsAllowed(deviceId) == false ? (null, "Scripts are turned off on this PC.") : (RunScript(deviceId, script.Name, script.Body, script.TimeoutSeconds, actor), null);
             case DeployKinds.Library when ScriptLibrary.Find(step.Ref ?? "") is { } ready:
@@ -179,6 +183,27 @@ public sealed partial class Store
                 return (null, "What this step uses has been deleted.");
         }
     }
+
+    /// <summary>An app's name: from your catalog, the suggested apps, or its winget ID.</summary>
+    public string AppName(string id) =>
+        GetCatalogApp(id)?.Name ?? CatalogSuggestions.Apps.FirstOrDefault(a => a.Id.Equals(id, StringComparison.OrdinalIgnoreCase)).Name ?? id;
+
+    /// <summary>
+    /// BitLocker on the Windows drive with the TPM and a recovery password; the agent sends the recovery
+    /// password to the server as soon as it exists. Encrypts used space only, so it's quick on a new PC.
+    /// </summary>
+    internal const string BitLockerScript = """
+        $ErrorActionPreference = 'Stop'
+        if (-not (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue)) { throw 'BitLocker needs Windows Pro, Enterprise or Education.' }
+        $drive = $env:SystemDrive
+        $volume = Get-BitLockerVolume -MountPoint $drive
+        if ($volume.VolumeStatus -ne 'FullyDecrypted') { "BitLocker is already $($volume.VolumeStatus) on $drive"; return }
+        $tpm = Get-Tpm
+        if (-not $tpm.TpmPresent -or -not $tpm.TpmReady) { throw "This PC's TPM isn't ready, so BitLocker can't use it." }
+        if (-not ($volume.KeyProtector | Where-Object KeyProtectorType -eq 'RecoveryPassword')) { Add-BitLockerKeyProtector -MountPoint $drive -RecoveryPasswordProtector | Out-Null }
+        Enable-BitLocker -MountPoint $drive -TpmProtector -UsedSpaceOnly -SkipHardwareTest | Out-Null
+        "BitLocker is turning on for $drive; DeviceHaven keeps the recovery key."
+        """;
 
     private Guid RunScript(Guid deviceId, string name, string body, int timeout, string actor) =>
         CreateCommand(deviceId, CommandKinds.RunScript,

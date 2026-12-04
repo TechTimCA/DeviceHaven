@@ -42,7 +42,12 @@ public static partial class ImageLayout
         new("outlook-classic", "Outlook (classic)", null, Programs + "Outlook (classic).lnk"),
         new("chrome", "Google Chrome", null, Programs + "Google Chrome.lnk"),
         new("firefox", "Firefox", null, Programs + "Firefox.lnk"),
+        new("acrobat", "Adobe Acrobat Reader", null, Programs + "Adobe Acrobat.lnk"),
+        new("vlc", "VLC media player", null, Programs + @"VideoLAN\VLC media player.lnk"),
     ];
+
+    /// <summary>File types the media choice opens (VLC names its file types VLC.&lt;extension&gt;).</summary>
+    private static readonly string[] MediaTypes = [".mp4", ".mkv", ".avi", ".mov", ".wmv", ".m4v", ".mp3", ".m4a", ".flac", ".wav", ".ogg", ".wma"];
 
     public static readonly IReadOnlyList<KeyboardLayout> Keyboards =
     [
@@ -144,9 +149,10 @@ public static partial class ImageLayout
     /// DISM's default app associations: the browser and PDF choices, plus your own exported list (yours wins
     /// for anything both set). Null when there's nothing to set; an error message when your list isn't valid.
     /// </summary>
-    public static (string? Xml, string? Problem) DefaultApps(string? browser, string? pdf, string? ownXml)
+    public static (string? Xml, string? Problem) DefaultApps(string? browser, string? pdf, string? ownXml, string? media = null)
     {
         var links = new Dictionary<string, (string ProgId, string App)>(StringComparer.OrdinalIgnoreCase);
+        if (media == "vlc") foreach (var type in MediaTypes) links[type] = ("VLC" + type, "VLC media player");
         if (browser is not null && Browsers.TryGetValue(browser, out var b))
             foreach (var (id, progId) in b.Links) links[id] = (progId, b.App);
         if (pdf is not null && PdfApps.TryGetValue(pdf, out var p)) links[".pdf"] = (p.ProgId, p.App);

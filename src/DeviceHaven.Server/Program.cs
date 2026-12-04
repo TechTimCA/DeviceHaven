@@ -85,6 +85,14 @@ builder.Services.AddHttpClient(DeviceHaven.Server.Vulnerabilities.VulnFeeds.Http
 });
 builder.Services.AddSingleton<DeviceHaven.Server.Vulnerabilities.VulnFeeds>();
 builder.Services.AddHttpClient(DeviceHaven.Server.Security.EntraSignIn.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(30));
+builder.Services.AddHttpClient("library", c =>
+{
+    c.Timeout = TimeSpan.FromMinutes(3);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("DeviceHaven");
+});
+builder.Services.AddSingleton(sp => new DeviceHaven.Server.Software.AppLibrary(Path.Combine(dataDirectory, "library"),
+    sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<DeviceHaven.Server.Software.AppLibrary>>()));
 builder.Services.AddSingleton<DeviceHaven.Server.Security.EntraSignIn>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Vulnerabilities.VulnFeeds>());
 builder.Services.AddSingleton(sp => new CertificateProvider(

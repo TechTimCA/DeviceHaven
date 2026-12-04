@@ -837,7 +837,7 @@
       <!-- Apps -->
       <section id="view-apps" class="view" hidden>
         <div class="page-head">
-          <div><h1>Apps</h1><p>Apps from winget you can install on any PC. Self-service apps also appear in the tray menu on every PC.</p></div>
+          <div><h1>Apps</h1><p>Apps you can install on any PC, silently. Type a program's name to add one. Self-service apps also appear in the tray menu on every PC.</p></div>
           <div class="page-actions admin-only">
             <button type="button" class="btn" id="appjob-open"><svg class="i"><use href="#i-download"/></svg>Install or remove</button>
             <button type="button" class="btn primary" id="cat-add"><svg class="i"><use href="#i-plus"/></svg>Add app</button>
@@ -848,18 +848,52 @@
             <thead><tr><th>App</th><th>winget ID</th><th>Publisher</th><th>Self-service</th><th></th></tr></thead>
             <tbody id="catalog"></tbody>
           </table></div>
-          <div id="no-catalog" class="empty-state" hidden><svg class="i"><use href="#i-app-window"/></svg><strong>The catalog is empty</strong><span>Add apps by their winget ID, or pick from the popular list.</span></div>
+          <div id="no-catalog" class="empty-state" hidden><svg class="i"><use href="#i-app-window"/></svg><strong>The catalog is empty</strong><span>Click Add app and type a program's name, like Chrome or 1Password.</span></div>
         </div>
         <div class="dest-form admin-only" id="catalog-drawer" hidden>
-          <form class="dest-form" id="catalog-form">
-            <label>winget ID <input id="cat-id" required maxlength="128" placeholder="e.g. VideoLAN.VLC" spellcheck="false"></label>
-            <label>Name <input id="cat-name" maxlength="100" placeholder="VLC media player"></label>
-            <label class="check"><input type="checkbox" id="cat-self"> Offer it in the tray menu (self-service)</label>
-            <div class="row-actions left"><button class="btn primary" type="submit">Add app</button></div>
-          </form>
+          <div class="picker">
+            <label>Program name <input id="lib-q" type="search" autocomplete="off" spellcheck="false" placeholder="Start typing, like 1Password, Chrome or VLC"
+              role="combobox" aria-autocomplete="list" aria-controls="lib-results" aria-expanded="false"></label>
+            <ul class="pick-list" id="lib-results" role="listbox" hidden></ul>
+          </div>
+          <p class="muted small" id="lib-status">From winget's public list of about 16,000 Windows apps, updated daily.</p>
+
+          <div class="lib-card" id="lib-card" hidden>
+            <div class="lib-head"><svg class="i"><use href="#i-settings"/></svg>
+              <p><strong id="lib-title"></strong> <span id="lib-auto">can be set up automatically, with its silent install switches.</span></p></div>
+            <p class="muted small" id="lib-about"></p>
+            <dl class="lib-facts">
+              <div><dt>Download</dt><dd id="lib-download"></dd></div>
+              <div><dt>Installer</dt><dd id="lib-type"></dd></div>
+              <div><dt>Install switches</dt><dd id="lib-switches"></dd></div>
+            </dl>
+            <p class="muted small" id="lib-note"></p>
+            <label>Install it on PCs in these groups (optional) <select id="lib-groups" multiple size="3"></select>
+              <small>Packages assigned to a group install on every PC in it, now and later.</small></label>
+            <progress id="lib-progress" max="1" value="0" hidden></progress>
+            <p class="small" id="lib-progress-text" hidden></p>
+            <div class="row-actions left">
+              <button type="button" class="btn primary" id="lib-package">Create package automatically</button>
+              <button type="button" class="btn" id="lib-catalog">Add to the app catalog</button>
+            </div>
+            <ul class="muted small lib-choices">
+              <li><strong>Package:</strong> the server downloads this installer, checks it against its fingerprint and keeps it. PCs install exactly this version from your server. Find it under Packages.</li>
+              <li><strong>App catalog:</strong> PCs download and install the newest version themselves, with winget, and it can be offered in the tray menu.</li>
+            </ul>
+            <label class="check"><input type="checkbox" id="cat-self"> Offer it in the tray menu (self-service, catalog only)</label>
+          </div>
+
+          <details class="d-section">
+            <summary>Add by winget ID instead</summary>
+            <form class="dest-form" id="catalog-form">
+              <label>winget ID <input id="cat-id" required maxlength="128" placeholder="e.g. VideoLAN.VLC" spellcheck="false"></label>
+              <label>Name <input id="cat-name" maxlength="100" placeholder="VLC media player"></label>
+              <div class="row-actions left"><button class="btn primary" type="submit">Add app</button></div>
+            </form>
+          </details>
           <div class="d-section">
             <h3>Popular apps</h3>
-            <p class="muted small">Click to add.</p>
+            <p class="muted small">Click one to see how it installs.</p>
             <div class="chips" id="cat-suggestions"></div>
           </div>
         </div>
@@ -1021,20 +1055,24 @@
           </div>
 
           <h3>Apps to include</h3>
+          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked apps <strong>stay</strong> in Windows. Unticked apps are <strong>removed</strong> from the image.</p>
           <p class="muted small" id="if-apps-note"></p>
           <div class="app-grid" id="if-apps"></div>
 
           <h3>Settings</h3>
+          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked settings are <strong>changed</strong> as described. Unticked ones stay the way Windows has them.</p>
           <div id="if-tweaks"></div>
 
           <h3>Windows updates</h3>
+          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked updates are <strong>added</strong> to the image.</p>
           <label class="check"><input type="checkbox" id="if-latest"> <span>Add the newest Windows update <span id="if-latest-kb"></span></span></label>
           <small class="muted" id="if-latest-note">The PC building the image downloads it from Microsoft's Update Catalog, so new PCs start up to date instead of spending their first hour updating. If it can't, the image is built without it and the build log says why.</small>
           <div class="targets" id="if-updates"></div>
           <p class="muted small" id="if-no-updates">To add a particular update yourself, upload it under Windows updates on the Imaging page.</p>
 
           <h3>Start menu and taskbar</h3>
-          <p class="muted small">For every new user. Leave a list empty to keep Windows' own pins. Apps your packages install, like Chrome or Word, are pinned only if they're installed before someone first signs in.</p>
+          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked apps are <strong>pinned</strong> for every new user, in this order. Leave a list empty to keep Windows' own pins.</p>
+          <p class="muted small">Apps your packages or after-install steps install, like Chrome or Word, are pinned only if they're installed before someone first signs in.</p>
           <div class="grid2 tight">
             <div><h4>Pinned to Start</h4><div class="app-grid" id="if-start"></div></div>
             <div><h4>Pinned to the taskbar</h4><div class="app-grid" id="if-taskbar"></div></div>
@@ -1044,7 +1082,10 @@
           <div class="grid3">
             <label>Web browser <select id="if-browser"><option value="">As Windows has it (Edge)</option><option value="edge">Microsoft Edge</option><option value="chrome">Google Chrome</option><option value="firefox">Firefox</option></select>
               <small>Chrome and Firefox must be installed by a package.</small></label>
-            <label>PDF files open in <select id="if-pdf"><option value="">As Windows has it</option><option value="edge">Microsoft Edge</option><option value="acrobat">Adobe Acrobat</option></select></label>
+            <label>PDF files open in <select id="if-pdf"><option value="">As Windows has it</option><option value="edge">Microsoft Edge</option><option value="acrobat">Adobe Acrobat</option></select>
+              <small>Adobe Acrobat must be installed by a package or step.</small></label>
+            <label>Music and videos open in <select id="if-media"><option value="">As Windows has it</option><option value="vlc">VLC media player</option></select>
+              <small>VLC must be installed by a package or step.</small></label>
             <label>Desktop wallpaper <select id="if-wallpaper"></select>
               <small id="if-wallpaper-note">Upload a .jpg or .png under Files for images.</small></label>
           </div>
@@ -1057,24 +1098,37 @@
             <label>Hours <input id="if-sup-hours" maxlength="100" placeholder="Weekdays 9 to 5"></label>
           </div>
 
+          <h3>Windows features</h3>
+          <div class="grid2 tight">
+            <div><h4>Turn on</h4><p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked features are <strong>turned on</strong>.</p><div class="app-grid one-col" id="if-feat-on"></div></div>
+            <div><h4>Turn off</h4><p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked features are <strong>turned off</strong>.</p><div class="app-grid one-col" id="if-feat-off"></div></div>
+          </div>
+
+          <h3>Drivers</h3>
+          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked driver packs are <strong>added</strong> to the image, for every PC.</p>
+          <div class="targets" id="if-drivers"></div>
+          <p class="muted small" id="if-no-drivers">No driver packs yet. Upload them on the Imaging page.</p>
+          <label class="check"><input type="checkbox" id="if-model-drivers"> <span>Also add drivers for each PC's model as it installs
+            <small>Driver packs with models set (Set models on the Imaging page) go on the USB drive and to network installs; only the ones for the PC's model are added.</small></span></label>
+
+          <h3>Shortcuts and files</h3>
+          <h4>Website shortcuts on everyone's desktop</h4>
+          <div class="rows" id="if-links"></div>
+          <button type="button" class="btn small" id="if-link-add"><svg class="i"><use href="#i-plus"/></svg>Add a website shortcut</button>
+          <h4>Files to copy onto every PC</h4>
+          <p class="muted small">Upload them under Files for images first. Pick where each goes; ZIPs are unpacked there.</p>
+          <div class="rows" id="if-files"></div>
+          <button type="button" class="btn small" id="if-file-add"><svg class="i"><use href="#i-plus"/></svg>Add a file</button>
+
           <details class="advanced">
-            <summary>More: drivers, Windows features, files to copy in, your own pins, default apps and registry values</summary>
-            <h4>Drivers</h4>
-            <div class="targets" id="if-drivers"></div>
-            <p class="muted small" id="if-no-drivers">No driver packs yet. Upload them on the Imaging page.</p>
-            <label class="check"><input type="checkbox" id="if-model-drivers"> <span>Also add drivers for each PC's model as it installs
-              <small>Driver packs with models set (Set models on the Imaging page) go on the USB drive and to network installs; only the ones for the PC's model are added.</small></span></label>
+            <summary>Advanced, for experts: your own features, pins, default apps list and registry values</summary>
+            <p class="muted small">Only for things not in the lists above.</p>
             <div class="grid2 tight">
-              <label>Windows features to turn on (one per line, as DISM names them)
-                <textarea id="if-features-on" rows="3" spellcheck="false" placeholder="NetFx3&#10;Microsoft-Windows-Subsystem-Linux&#10;VirtualMachinePlatform"></textarea>
-                <small>NetFx3 (.NET Framework 3.5) comes from the ISO.</small></label>
-              <label>Windows features to turn off
-                <textarea id="if-features" rows="3" spellcheck="false" placeholder="Recall&#10;MicrosoftWindowsPowerShellV2Root"></textarea></label>
+              <label>Other features to turn on (one per line, as DISM names them)
+                <textarea id="if-features-on" rows="2" spellcheck="false"></textarea></label>
+              <label>Other features to turn off
+                <textarea id="if-features" rows="2" spellcheck="false"></textarea></label>
             </div>
-            <h4>Files to copy in</h4>
-            <p class="muted small">Folders are on the Windows drive, written without C:\, like ProgramData\Contoso. ZIPs are unpacked into the folder.</p>
-            <div class="rows" id="if-files"></div>
-            <button type="button" class="btn small" id="if-file-add"><svg class="i"><use href="#i-plus"/></svg>Add a file</button>
             <div class="grid2 tight">
               <label>Your own Start pins (one per line)
                 <textarea id="if-start-own" rows="2" spellcheck="false" placeholder="Contoso.App_abcdefghjkmnp!App&#10;%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs\App.lnk"></textarea>
@@ -1084,7 +1138,7 @@
             </div>
             <label>Other default apps (what Dism /Online /Export-DefaultAppAssociations saves)
               <textarea id="if-defaults-xml" rows="3" spellcheck="false" placeholder="&lt;DefaultAssociations&gt;&#10;  &lt;Association Identifier=&quot;.txt&quot; ProgId=&quot;txtfile&quot; ApplicationName=&quot;Notepad&quot; /&gt;&#10;&lt;/DefaultAssociations&gt;"></textarea>
-              <small>Export it on a PC set up the way you like. It wins over the browser and PDF choices above.</small></label>
+              <small>Export it on a PC set up the way you like. It wins over the choices above.</small></label>
             <label>Your own registry values (one per line: hive\path | name | DWORD or SZ | value)
               <textarea id="if-registry" rows="3" spellcheck="false" placeholder="SOFTWARE\Policies\Contoso | Setting | DWORD | 1&#10;DEFAULTUSER\Software\Contoso | Name | SZ | Value"></textarea>
               <small>Hives: SOFTWARE and SYSTEM (use ControlSet001, not CurrentControlSet) for the PC, DEFAULTUSER for every new user.</small></label>
@@ -1103,6 +1157,7 @@
           </div>
 
           <h3>After Windows installs</h3>
+          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Each step <strong>runs</strong> on every new PC, top to bottom. Use the arrows to change the order.</p>
           <p class="muted small">Steps each new PC works through in order once it enrols, with its progress on the Imaging page. Packages assigned to the PC's group install as well.</p>
           <div class="rows" id="if-steps"></div>
           <button type="button" class="btn small" id="if-step-add"><svg class="i"><use href="#i-plus"/></svg>Add a step</button>
@@ -1122,6 +1177,7 @@
             <label>Product key <input id="if-key" maxlength="29" placeholder="Leave empty: uses the PC's own licence" spellcheck="false"></label>
           </div>
           <h4>More keyboards</h4>
+          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked keyboards are <strong>added</strong> alongside the language's own.</p>
           <div class="app-grid" id="if-keyboards"></div>
           <h4>Other accounts</h4>
           <p class="muted small">Local accounts made on every PC besides the admin account, such as a shared account for the kids.</p>
@@ -1423,7 +1479,9 @@
       <section id="view-packages" class="view" hidden>
         <div class="page-head">
           <div><h1>Packages</h1><p>Your own MSI and EXE installers. PCs download them only from this server and check their fingerprint before running them.</p></div>
-          <div class="page-actions admin-only"><button type="button" class="btn primary" id="pkg-new"><svg class="i"><use href="#i-upload"/></svg>Upload package</button></div>
+          <div class="page-actions admin-only">
+            <button type="button" class="btn" id="pkg-library"><svg class="i"><use href="#i-search"/></svg>From the app library</button>
+            <button type="button" class="btn primary" id="pkg-new"><svg class="i"><use href="#i-upload"/></svg>Upload package</button></div>
         </div>
         <div class="card">
           <div class="table-wrap"><table>

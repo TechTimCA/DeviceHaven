@@ -46,7 +46,12 @@ public sealed record ImageLook(
     string? SupportName = null,                   // shown in Settings, System, About
     string? SupportPhone = null,
     string? SupportUrl = null,
-    string? SupportHours = null);
+    string? SupportHours = null,
+    string? MediaApp = null,                      // vlc: videos and music open in VLC
+    IReadOnlyList<DesktopLink>? DesktopLinks = null);
+
+/// <summary>A shortcut to a website on everyone's desktop.</summary>
+public sealed record DesktopLink(string Name, string Url);
 
 /// <summary>A ZIP of driver folders (.inf files) to add to images.</summary>
 public sealed record DriverPack(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy,
