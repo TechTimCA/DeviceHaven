@@ -111,7 +111,8 @@ public sealed class ShellHost(Func<ShellPayload, CancellationToken, Task<WebSock
                     using var t = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                     await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "ended", t.Token).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is WebSocketException or OperationCanceledException) { }
+                // The console may hang up between the state check and the close; that's the same ending, not an error.
+                catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException or ObjectDisposedException) { }
             }
         }
 
