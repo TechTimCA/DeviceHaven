@@ -30,7 +30,7 @@ public static partial class Access
         new("^/api/admin/(audit|users|api-keys|backup|imaging|automations|schedules|server|enrollment-codes|sign-in)(/.*)?$"),
     ];
 
-    [GeneratedRegex("^/api/admin/devices/[0-9a-fA-F-]{36}/(admin-grant|admin-password/reveal|admin-password/rotate|asset|commands|group|lost|recovery-keys/[^/]+/reveal|remote|shell|tools|update-agent|wake|wipe)$")]
+    [GeneratedRegex("^/api/admin/devices/[0-9a-fA-F-]{36}/(admin-grant|admin-password/reveal|admin-password/rotate|asset|commands|group|lost|name|recovery-keys/[^/]+/reveal|remote|shell|tools|update-agent|wake|wipe)$")]
     private static partial Regex DeviceWork();
 
     [GeneratedRegex("^/api/admin/devices/([0-9a-fA-F-]{36})(/|$)")]

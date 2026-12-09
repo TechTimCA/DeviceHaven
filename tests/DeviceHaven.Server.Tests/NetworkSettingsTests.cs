@@ -29,19 +29,19 @@ public sealed class NetworkSettingsTests : IDisposable
     [Fact]
     public void A_trusted_proxy_passes_on_the_visitors_real_address()
     {
-        var gate = Gate(proxies: "192.168.6.119, 192.168.6.15");
-        var http = Request("192.168.6.119", "203.0.113.9");
+        var gate = Gate(proxies: "192.168.1.119, 192.168.1.15");
+        var http = Request("192.168.1.119", "203.0.113.9");
         gate.UseRealAddress(http);
         Assert.Equal(IPAddress.Parse("203.0.113.9"), http.Connection.RemoteIpAddress);
         Assert.False(gate.ConsoleAllowedFrom(http.Connection.RemoteIpAddress));   // an internet visitor isn't "at home"
 
         // Two proxies in a row (Cloudflare tunnel, then Nginx): the first address that isn't a proxy.
-        http = Request("192.168.6.119", "203.0.113.9, 192.168.6.15");
+        http = Request("192.168.1.119", "203.0.113.9, 192.168.1.15");
         gate.UseRealAddress(http);
         Assert.Equal(IPAddress.Parse("203.0.113.9"), http.Connection.RemoteIpAddress);
 
         // A visitor can't pretend: whatever they put first, the address the proxy added wins.
-        http = Request("192.168.6.119", "192.168.6.50, 198.51.100.7");
+        http = Request("192.168.1.119", "192.168.1.50, 198.51.100.7");
         gate.UseRealAddress(http);
         Assert.Equal(IPAddress.Parse("198.51.100.7"), http.Connection.RemoteIpAddress);
     }
@@ -50,14 +50,14 @@ public sealed class NetworkSettingsTests : IDisposable
     public void The_header_is_ignored_from_anyone_not_trusted_and_their_address_is_suggested()
     {
         var gate = Gate();
-        var http = Request("192.168.6.119", "203.0.113.9");
+        var http = Request("192.168.1.119", "203.0.113.9");
         gate.UseRealAddress(http);
-        Assert.Equal(IPAddress.Parse("192.168.6.119"), http.Connection.RemoteIpAddress);
-        Assert.Equal(["192.168.6.119"], gate.UntrustedProxiesSeen());
+        Assert.Equal(IPAddress.Parse("192.168.1.119"), http.Connection.RemoteIpAddress);
+        Assert.Equal(["192.168.1.119"], gate.UntrustedProxiesSeen());
 
-        gate.Reload(null, "192.168.6.119");
+        gate.Reload(null, "192.168.1.119");
         Assert.Empty(gate.UntrustedProxiesSeen());
-        http = Request("10.9.9.9", "192.168.6.1");     // someone on the LAN faking a header: not a proxy, ignored
+        http = Request("10.9.9.9", "192.168.1.1");     // someone on the LAN faking a header: not a proxy, ignored
         gate.UseRealAddress(http);
         Assert.Equal(IPAddress.Parse("10.9.9.9"), http.Connection.RemoteIpAddress);
     }
@@ -70,15 +70,15 @@ public sealed class NetworkSettingsTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
 
         var ok = await admin.PutAsJsonAsync("/api/admin/server/network",
-            new { homeUrl = "https://192.168.6.225:8443", consoleNetworks = "any", trustedProxies = "192.168.6.119" });
+            new { homeUrl = "https://192.168.1.225:8443", consoleNetworks = "any", trustedProxies = "192.168.1.119" });
         Assert.True(ok.IsSuccessStatusCode, await ok.Content.ReadAsStringAsync());
 
         var options = _factory.Services.GetRequiredService<IOptions<ServerOptions>>().Value;
-        Assert.Equal("https://192.168.6.225:8443", options.ResolvePublicUrl());
+        Assert.Equal("https://192.168.1.225:8443", options.ResolvePublicUrl());
         Assert.True(_factory.Services.GetRequiredService<AccessGate>().ConsoleAllowedFrom(IPAddress.Parse("203.0.113.9")));
 
         var n = await admin.GetFromJsonAsync<JsonElement>("/api/admin/server/network");
-        Assert.Equal("192.168.6.119", n.GetProperty("trustedProxies").GetString());
+        Assert.Equal("192.168.1.119", n.GetProperty("trustedProxies").GetString());
         Assert.Equal(JsonValueKind.Null, n.GetProperty("homeWarning").ValueKind);
 
         using var viewer = _factory.CreateAdminClient(Security.Roles.Viewer);
@@ -89,7 +89,7 @@ public sealed class NetworkSettingsTests : IDisposable
     public void A_bare_name_gets_a_warning()
     {
         Assert.NotNull(NetworkConfig.AddressWarning("https://devicehaven:8443"));
-        Assert.Null(NetworkConfig.AddressWarning("https://192.168.6.225:8443"));
-        Assert.Null(NetworkConfig.AddressWarning("https://devicehaven.masonlab.dev:8444"));
+        Assert.Null(NetworkConfig.AddressWarning("https://192.168.1.225:8443"));
+        Assert.Null(NetworkConfig.AddressWarning("https://devicehaven.example.com:8444"));
     }
 }

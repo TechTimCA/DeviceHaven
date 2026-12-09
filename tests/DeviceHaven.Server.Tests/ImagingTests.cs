@@ -100,7 +100,7 @@ public sealed class ImagingTests : IDisposable
     {
         removeApps = remove ?? new[] { "Clipchamp.Clipchamp", "Microsoft.BingNews" },
         tweaks = new[] { "no-suggested-apps", "taskbar-left" },
-        customRegistry = new[] { new { hive = "SOFTWARE", path = @"Mason\Lab", name = "Owner", type = "SZ", value = "Tim" } },
+        customRegistry = new[] { new { hive = "SOFTWARE", path = @"Example\Lab", name = "Owner", type = "SZ", value = "Tim" } },
         disableFeatures = Array.Empty<string>(),
         driverIds = Array.Empty<Guid>(),
         updateIds = updateIds ?? Array.Empty<Guid>(),
@@ -190,7 +190,7 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal((2, "install.wim", false), (payload.EditionIndex, payload.SourceFile, payload.InspectOnly));
         Assert.Contains("Clipchamp.Clipchamp", payload.RemoveApps);
         Assert.Contains(payload.Registry, v => v is { Hive: "DEFAULTUSER", Name: "TaskbarAl", Value: "0" });
-        Assert.Contains(payload.Registry, v => v is { Hive: "SOFTWARE", Path: @"Mason\Lab", Name: "Owner", Value: "Tim" });
+        Assert.Contains(payload.Registry, v => v is { Hive: "SOFTWARE", Path: @"Example\Lab", Name: "Owner", Value: "Tim" });
         Assert.Equal("0.9.0", payload.Agent!.Version);
 
         // The builder's downloads need its one-time token.
@@ -309,19 +309,19 @@ public sealed class ImagingTests : IDisposable
         object Image(string? ssid, string? password, string security = "wpa2") =>
             new { name = "Laptops", sourceId, editionIndex = 2, settings = Settings(wifiSsid: ssid, wifiSecurity: security), adminPassword = "a long password", wifiPassword = password };
 
-        var none = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image("MasonLab", null));
+        var none = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image("HomeLab", null));
         Assert.Equal(HttpStatusCode.BadRequest, none.StatusCode);
         Assert.Contains("Wi-Fi password", await none.Content.ReadAsStringAsync(), StringComparison.Ordinal);
-        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image("MasonLab", "short"))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image(" MasonLab", "Wifi secret 1"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image("HomeLab", "short"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image(" HomeLab", "Wifi secret 1"))).StatusCode);
 
-        var created = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image("MasonLab", "Wifi secret 1"));
+        var created = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image("HomeLab", "Wifi secret 1"));
         Assert.Equal(HttpStatusCode.OK, created.StatusCode);
         var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         Assert.DoesNotContain("Wifi secret 1", await _admin.GetStringAsync("/api/admin/imaging"), StringComparison.Ordinal);
 
         // Same network: an empty password keeps the saved one. Another network needs its own.
-        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/imaging/images/{id}", Image("MasonLab", null))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/imaging/images/{id}", Image("HomeLab", null))).StatusCode);
         var store = _factory.Services.GetRequiredService<Store>();
         var image = store.GetImage(id)!;
         var dp = _factory.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
@@ -343,7 +343,7 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal(ImageFeatures.Current, image.GetProperty("images")[0].GetProperty("builtFeatures").GetInt32());
         var sourceId = image.GetProperty("images")[0].GetProperty("sourceId").GetGuid();
         Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/imaging/images/{imageId}",
-            new { name = "Network PCs", sourceId, editionIndex = 2, settings = Settings(wifiSsid: "MasonLab"), wifiPassword = "Wifi secret 1" })).StatusCode);
+            new { name = "Network PCs", sourceId, editionIndex = 2, settings = Settings(wifiSsid: "HomeLab"), wifiPassword = "Wifi secret 1" })).StatusCode);
 
         using var zip = new ZipArchive(new MemoryStream(await _admin.GetByteArrayAsync($"/api/admin/imaging/images/{imageId}/usb")));
         var names = zip.Entries.Select(e => e.FullName).ToList();
@@ -360,7 +360,7 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal("Network PCs", plan.ImageName);
         Assert.Contains("ENROLLCODE=", plan.AnswerFile, StringComparison.Ordinal);
         Assert.DoesNotContain("WillWipeDisk", plan.AnswerFile, StringComparison.Ordinal);
-        Assert.Contains("<name>MasonLab</name>", plan.WifiProfile, StringComparison.Ordinal);
+        Assert.Contains("<name>HomeLab</name>", plan.WifiProfile, StringComparison.Ordinal);
         Assert.Contains("Wifi secret 1", plan.WifiProfile, StringComparison.Ordinal);
         Assert.Contains("DeviceHaven installer", await _admin.GetStringAsync("/api/admin/audit"), StringComparison.Ordinal);
     }
@@ -370,7 +370,7 @@ public sealed class ImagingTests : IDisposable
     {
         var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
         var imageId = (await (await _admin.PostAsJsonAsync("/api/admin/imaging/images",
-            new { name = "Old", sourceId, editionIndex = 2, settings = Settings(wifiSsid: "MasonLab"), adminPassword = "a long password", wifiPassword = "Wifi secret 1" }))
+            new { name = "Old", sourceId, editionIndex = 2, settings = Settings(wifiSsid: "HomeLab"), adminPassword = "a long password", wifiPassword = "Wifi secret 1" }))
             .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var pc = await EnrollAsync();
         await _admin.PostAsJsonAsync($"/api/admin/imaging/images/{imageId}/build", new { deviceId = pc.DeviceId });
@@ -387,7 +387,7 @@ public sealed class ImagingTests : IDisposable
         Assert.DoesNotContain("WillWipeDisk", answer, StringComparison.Ordinal);    // setup asks which disk
         Assert.DoesNotContain("InstallTo", answer, StringComparison.Ordinal);
         using var wifi = new StreamReader(zip.GetEntry("sources/$OEM$/$$/Setup/DeviceHaven/wifi.xml")!.Open());
-        Assert.Contains("<name>MasonLab</name>", await wifi.ReadToEndAsync(), StringComparison.Ordinal);
+        Assert.Contains("<name>HomeLab</name>", await wifi.ReadToEndAsync(), StringComparison.Ordinal);
         Assert.DoesNotContain("WillWipeDisk", await _admin.GetStringAsync($"/api/admin/imaging/images/{imageId}/autounattend.xml"), StringComparison.Ordinal);
     }
 
@@ -469,7 +469,7 @@ public sealed class ImagingTests : IDisposable
     [Fact]
     public async Task Pins_default_apps_files_features_and_accounts_go_into_the_build_and_answer_file()
     {
-        var picture = await UploadAsync("/api/admin/imaging/files?fileName=Mason%20Lab.png", [0x89, 0x50, 0x4E, 0x47, 1, 2, 3]);
+        var picture = await UploadAsync("/api/admin/imaging/files?fileName=Home%20Lab.png", [0x89, 0x50, 0x4E, 0x47, 1, 2, 3]);
         var pictureId = (await picture.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var configZip = new MemoryStream();
         using (var z = new ZipArchive(configZip, ZipArchiveMode.Create, leaveOpen: true))
@@ -494,9 +494,9 @@ public sealed class ImagingTests : IDisposable
             taskbarPins = new[] { "explorer", "outlook", "chrome" },
             browser = "chrome", pdfApp = "acrobat",
             defaultAppsXml = "<DefaultAssociations><Association Identifier=\".pdf\" ProgId=\"MSEdgePDF\" ApplicationName=\"Microsoft Edge\" /></DefaultAssociations>",
-            wallpaperFileId = pictureId, supportName = "MasonLab IT", supportUrl = "https://masonlab.dev",
+            wallpaperFileId = pictureId, supportName = "HomeLab IT", supportUrl = "https://example.com",
         };
-        var files = new[] { new { fileId = zipId, folder = @"ProgramData\MasonLab" } };
+        var files = new[] { new { fileId = zipId, folder = @"ProgramData\HomeLab" } };
         var kids = new[] { new { name = "Kids", admin = false } };
 
         // What's refused.
@@ -534,8 +534,8 @@ public sealed class ImagingTests : IDisposable
         using (var sxsZip = new ZipArchive(new MemoryStream(sxs))) Assert.Equal("microsoft-windows-netfx3-ondemand-package.cab", Assert.Single(sxsZip.Entries).FullName);
 
         Assert.Equal(2, payload.Files!.Count);
-        Assert.Contains(payload.Files, f => f is { FileName: "config.zip", Folder: @"ProgramData\MasonLab", Unzip: true });
-        Assert.Contains(payload.Files, f => f is { FileName: "Mason Lab.png", Folder: @"Windows\Web\Wallpaper\DeviceHaven", Unzip: false });
+        Assert.Contains(payload.Files, f => f is { FileName: "config.zip", Folder: @"ProgramData\HomeLab", Unzip: true });
+        Assert.Contains(payload.Files, f => f is { FileName: "Home Lab.png", Folder: @"Windows\Web\Wallpaper\DeviceHaven", Unzip: false });
         var got = await (await _admin.SendAsync(AsBuilder(HttpMethod.Get, $"/api/agent/imaging/{imageId}/files/{zipId}", pc, payload.Token))).Content.ReadAsByteArrayAsync();
         Assert.Equal(configZip.ToArray(), got);
 
@@ -553,7 +553,7 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal("Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows", (string?)taskbarPins[1].Attribute("AppUserModelID"));
         Assert.EndsWith("Google Chrome.lnk", (string?)taskbarPins[2].Attribute("DesktopApplicationLinkPath"), StringComparison.Ordinal);
         Assert.Contains(payload.Registry, v => v is { Name: "LayoutXMLPath", Value: @"C:\Windows\OEM\TaskbarLayoutModification.xml" });
-        Assert.Contains(payload.Registry, v => v is { Path: @"Microsoft\Windows\CurrentVersion\OEMInformation", Name: "Manufacturer", Value: "MasonLab IT" });
+        Assert.Contains(payload.Registry, v => v is { Path: @"Microsoft\Windows\CurrentVersion\OEMInformation", Name: "Manufacturer", Value: "HomeLab IT" });
         var apps = XDocument.Parse(payload.DefaultAppsXml!).Root!.Elements().ToDictionary(e => (string)e.Attribute("Identifier")!, e => (string)e.Attribute("ProgId")!);
         Assert.Equal(("ChromeHTML", "MSEdgePDF"), (apps["https"], apps[".pdf"]));   // your own list wins over the PDF choice
 
@@ -562,7 +562,7 @@ public sealed class ImagingTests : IDisposable
         Assert.Contains("<ComputerName>*</ComputerName>", answer, StringComparison.Ordinal);
         Assert.Contains("<InputLocale>en-US;1009:00011009</InputLocale>", answer, StringComparison.Ordinal);
         Assert.Contains("<Name>Kids</Name>", answer, StringComparison.Ordinal);
-        Assert.Contains(@"<DesktopBackground>%WINDIR%\Web\Wallpaper\DeviceHaven\Mason Lab.png</DesktopBackground>", answer, StringComparison.Ordinal);
+        Assert.Contains(@"<DesktopBackground>%WINDIR%\Web\Wallpaper\DeviceHaven\Home Lab.png</DesktopBackground>", answer, StringComparison.Ordinal);
         XDocument.Parse(answer);
     }
 
@@ -677,7 +677,7 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(new[] { new { kind = "package", @ref = Guid.NewGuid().ToString() } }))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(new[] { new { kind = "capability", @ref = "bad name!" } }))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images",
-            Body(Array.Empty<object>(), new { name = "corp.masonlab.dev", username = "joiner" }))).StatusCode);   // no password
+            Body(Array.Empty<object>(), new { name = "corp.example.com", username = "joiner" }))).StatusCode);   // no password
         var steps = new object[]
         {
             new { kind = "library", @ref = library.Id },
@@ -685,7 +685,7 @@ public sealed class ImagingTests : IDisposable
             new { kind = "restart" },
         };
         var created = await _admin.PostAsJsonAsync("/api/admin/imaging/images",
-            Body(steps, new { name = "corp.masonlab.dev", username = "joiner", organizationalUnit = "OU=PCs,DC=corp,DC=masonlab,DC=dev" }, "Join secret 1"));
+            Body(steps, new { name = "corp.example.com", username = "joiner", organizationalUnit = "OU=PCs,DC=corp,DC=example,DC=com" }, "Join secret 1"));
         Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
         var imageId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var store = _factory.Services.GetRequiredService<Store>();
@@ -694,8 +694,8 @@ public sealed class ImagingTests : IDisposable
         // The answer file joins the domain; its code is tied to the image, so a PC enrolling with it starts the steps.
         var answer = Endpoints.ImagingEndpoints.AnswerFile(store.GetImage(imageId)!, store.GetSource(sourceId)!, store, dp,
             _factory.Services.GetRequiredService<Security.CertificateProvider>(), _factory.Services.GetRequiredService<ServerAddresses>()).Xml;
-        Assert.Contains("<JoinDomain>corp.masonlab.dev</JoinDomain>", answer, StringComparison.Ordinal);
-        Assert.Contains("<MachineObjectOU>OU=PCs,DC=corp,DC=masonlab,DC=dev</MachineObjectOU>", answer, StringComparison.Ordinal);
+        Assert.Contains("<JoinDomain>corp.example.com</JoinDomain>", answer, StringComparison.Ordinal);
+        Assert.Contains("<MachineObjectOU>OU=PCs,DC=corp,DC=example,DC=com</MachineObjectOU>", answer, StringComparison.Ordinal);
         Assert.Contains("<Password>Join secret 1</Password>", answer, StringComparison.Ordinal);
         Assert.DoesNotContain("Join secret 1", await _admin.GetStringAsync($"/api/admin/imaging/images/{imageId}/autounattend.xml"), StringComparison.Ordinal);
         var code = System.Text.RegularExpressions.Regex.Match(answer, "ENROLLCODE=\"([^\"]+)\"").Groups[1].Value;
@@ -940,7 +940,7 @@ public sealed class ImagingTests : IDisposable
 
         // Any winget app, even one not in the catalog; BitLocker; VLC for media; a website shortcut; new settings.
         var created = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(
-            new { mediaApp = "vlc", desktopLinks = new[] { new { name = "Family help", url = "https://help.masonlab.dev" } } },
+            new { mediaApp = "vlc", desktopLinks = new[] { new { name = "Family help", url = "https://help.example.com" } } },
             new object[] { new { kind = "app", @ref = "VideoLAN.VLC" }, new { kind = "bitlocker" } },
             ["end-task", "edge-no-first-run", "lan-update-sharing"]));
         Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
@@ -953,7 +953,7 @@ public sealed class ImagingTests : IDisposable
         await _admin.PostAsJsonAsync($"/api/admin/imaging/images/{imageId}/build", new { deviceId = pc.DeviceId });
         var (_, payload) = await TakeBuildAsync(pc);
         var link = Assert.Single(payload.TextFiles!);
-        Assert.Equal((@"Users\Public\Desktop\Family help.url", "[InternetShortcut]\r\nURL=https://help.masonlab.dev\r\n"), (link.Path, link.Content));
+        Assert.Equal((@"Users\Public\Desktop\Family help.url", "[InternetShortcut]\r\nURL=https://help.example.com\r\n"), (link.Path, link.Content));
         Assert.Contains("ProgId=\"VLC.mp4\"", payload.DefaultAppsXml, StringComparison.Ordinal);
         Assert.Contains(payload.Registry, v => v is { Name: "TaskbarEndTask", Value: "1" });
         Assert.Contains(payload.Registry, v => v is { Name: "HideFirstRunExperience", Value: "1" });

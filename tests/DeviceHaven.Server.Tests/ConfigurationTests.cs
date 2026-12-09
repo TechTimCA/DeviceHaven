@@ -109,6 +109,32 @@ public sealed class ConfigurationTests : IDisposable
     }
 
     [Fact]
+    public async Task A_new_server_asks_how_it_is_reached_once()
+    {
+        Assert.False((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/setup/server")).GetProperty("done").GetBoolean());
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PutAsync("/api/admin/setup/server", null)).StatusCode);
+        Assert.True((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/setup/server")).GetProperty("done").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_pc_can_be_given_a_name_and_go_back_to_its_computer_name()
+    {
+        var a = await EnrollAsync("DESKTOP-ABC123");
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PutAsJsonAsync($"/api/admin/devices/{a}/name", new { name = "  Dad's laptop " })).StatusCode);
+        var d = (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/devices/{a}")).GetProperty("device");
+        Assert.Equal("Dad's laptop", d.GetProperty("displayName").GetString());
+        Assert.Equal("DESKTOP-ABC123", d.GetProperty("hostname").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PutAsJsonAsync($"/api/admin/devices/{a}/name", new { name = new string('x', 65) })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _admin.PutAsJsonAsync($"/api/admin/devices/{Guid.NewGuid()}/name", new { name = "x" })).StatusCode);
+        using var viewer = _factory.CreateAdminClient(Security.Roles.Viewer);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PutAsJsonAsync($"/api/admin/devices/{a}/name", new { name = "x" })).StatusCode);
+
+        await _admin.PutAsJsonAsync($"/api/admin/devices/{a}/name", new { name = "" });
+        d = (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/devices/{a}")).GetProperty("device");
+        Assert.Equal(JsonValueKind.Null, d.GetProperty("displayName").ValueKind);
+    }
+
+    [Fact]
     public async Task Choosing_devicehaven_before_any_pc_enrols_still_covers_new_pcs()
     {
         await _admin.PutAsJsonAsync("/api/admin/setup/updates-choice", new { choice = "devicehaven" });

@@ -30,14 +30,14 @@ Open the **Shell** of your Proxmox node (in the web UI, click the node, then **S
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/TechTimCA/DeviceHaven/main/installer/Linux/proxmox-devicehaven.sh)"
 ```
 
-It asks for the container ID, name, address (give it a fixed one, like `192.168.6.80/24`), bridge,
+It asks for the container ID, name, address (give it a fixed one, like `192.168.1.50/24`), bridge,
 VLAN, storage and time zone, then makes a Debian 13 unprivileged container (1 core, 1 GB, 8 GB disk,
 starts with the host, automatic security updates), downloads the newest DeviceHaven Server, checks
 its SHA-256 and installs it. At the end it shows the console address, the one-time setup code and the
 certificate fingerprint. Then carry on at step 3 below.
 
 Run the same command again later to upgrade the server in that container. `--help` lists options
-for running it without questions (`--yes --ip 192.168.6.80/24 --gateway 192.168.6.1`).
+for running it without questions (`--yes --ip 192.168.1.50/24 --gateway 192.168.1.1`).
 
 Prefer to do it by hand? Steps 1 and 2:
 
@@ -52,7 +52,7 @@ In Proxmox, choose **Create CT**:
 | Disk | 8 GB |
 | CPU | 1 core |
 | Memory | 1024 MB, swap 512 MB |
-| Network | A fixed address on your main LAN, for example `192.168.6.80/24`, gateway your router |
+| Network | A fixed address on your main LAN, for example `192.168.1.50/24`, gateway your router |
 
 Start it, open its **Console**, and sign in as root.
 
@@ -74,7 +74,7 @@ certificate and settings are kept.
 
 ## 3. Create your admin account
 
-1. On a PC at home, open `https://192.168.6.80:8443` (your container's address).
+1. On a PC at home, open `https://192.168.1.50:8443` (your container's address).
    Your browser will warn about the certificate the first time, because the
    server made its own. That's expected: continue to the site.
 2. In the container, get the one-time setup code:
@@ -111,7 +111,7 @@ On a UniFi gateway (UDM Pro): **Settings > Routing > Port Forwarding**
 |---|---|
 | Name | DeviceHaven agents |
 | WAN port | 8444 |
-| Forward IP | your container, e.g. `192.168.6.80` |
+| Forward IP | your container, e.g. `192.168.1.50` |
 | Forward port | 8444 |
 | Protocol | TCP |
 | Source | Any |
@@ -173,7 +173,7 @@ To install Windows on PCs over the network instead of from a USB stick:
 2. On the UDM Pro, open **Settings → Networks**, choose the network your PCs are on, and under **DHCP Service Management** turn on **Network Boot**. Set the server to the container's IP address and the file name to `bootmgfw.efi`.
 3. Start the PC and choose network boot (often F12). It shows a code; approve it in the console, pick the disk, and it installs.
 
-The container's time zone sets when scheduled jobs run: `timedatectl set-timezone America/Edmonton`.
+The container's time zone sets when scheduled jobs run: `timedatectl set-timezone UTC`.
 Network installs use TFTP on UDP port 69 on your own network only. Don't forward it on the router.
 
 ## Useful commands (in the container)

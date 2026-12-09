@@ -26,7 +26,8 @@ public sealed record DeviceSummary(
     bool Live = false,
     DateTimeOffset? LostAt = null,
     string? LostMessage = null,
-    DateTimeOffset? WipeRequestedAt = null);
+    DateTimeOffset? WipeRequestedAt = null,
+    string? DisplayName = null);
 
 public sealed record DeviceDetail(DeviceSummary Device, InventorySnapshot? Inventory, DateTimeOffset? InventoryAt);
 
@@ -225,7 +226,7 @@ public sealed partial class Store
     {
         using var c = _db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = $"SELECT {SummaryColumns} FROM devices ORDER BY hostname COLLATE NOCASE";
+        cmd.CommandText = $"SELECT {SummaryColumns} FROM devices ORDER BY COALESCE(display_name, hostname) COLLATE NOCASE";
         using var r = cmd.ExecuteReader();
         var list = new List<DeviceSummary>();
         while (r.Read())
@@ -245,8 +246,8 @@ public sealed partial class Store
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;
         var summary = ReadSummary(r);
-        var inventory = r.IsDBNull(16) ? null : JsonSerializer.Deserialize(r.GetString(16), ProtocolJson.Default.InventorySnapshot);
-        return new DeviceDetail(summary, inventory, ParseDate(r, 17));
+        var inventory = r.IsDBNull(17) ? null : JsonSerializer.Deserialize(r.GetString(17), ProtocolJson.Default.InventorySnapshot);
+        return new DeviceDetail(summary, inventory, ParseDate(r, 18));
     }
 
     public bool RevokeDevice(Guid id)
@@ -261,14 +262,25 @@ public sealed partial class Store
     private const string SummaryColumns =
         "id, hostname, os_name, os_version, agent_version, enrolled_at, last_seen, last_ip, revoked, primary_ip, " +
         "COALESCE(group_id, 1), (SELECT g.name FROM device_groups g WHERE g.id = COALESCE(devices.group_id, 1)), caps_scripts, " +
-        "lost_at, lost_message, wipe_requested_at";
+        "lost_at, lost_message, wipe_requested_at, display_name";
 
     private static DeviceSummary ReadSummary(SqliteDataReader r) => new(
         Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4),
         ParseDate(r, 5)!.Value, ParseDate(r, 6), r.IsDBNull(7) ? null : r.GetString(7), r.GetInt64(8) != 0,
         r.IsDBNull(9) ? null : r.GetString(9), r.GetInt64(10), r.IsDBNull(11) ? null : r.GetString(11),
         r.IsDBNull(12) ? null : r.GetInt64(12) != 0, false,
-        ParseDate(r, 13), r.IsDBNull(14) ? null : r.GetString(14), ParseDate(r, 15));
+        ParseDate(r, 13), r.IsDBNull(14) ? null : r.GetString(14), ParseDate(r, 15), r.IsDBNull(16) ? null : r.GetString(16));
+
+    /// <summary>Sets the friendly name shown in the console (null or blank goes back to the computer name).</summary>
+    public bool SetDisplayName(Guid id, string? name)
+    {
+        using var c = _db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE devices SET display_name = $n WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id.ToString());
+        cmd.Parameters.AddWithValue("$n", string.IsNullOrWhiteSpace(name) ? DBNull.Value : name.Trim());
+        return cmd.ExecuteNonQuery() == 1;
+    }
 
     // ---------- Lost and reset ----------
 

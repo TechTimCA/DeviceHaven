@@ -112,6 +112,22 @@ public static class ConfigurationEndpoints
         admin.MapPost("/updates/control", (Store store) => Results.Ok(new { devices = TakeOverUpdates(store) }));
 
         // A one-time question for admins: who installs Windows updates? (null until answered)
+        // First run: a new server asks how it should be reached before anything else. A server whose addresses
+        // were already set counts as set up, so upgrading doesn't ask again.
+        admin.MapGet("/setup/server", (Store store) =>
+        {
+            var n = store.GetNetworkSettings();
+            var done = store.GetSettingJson(ServerSetupKey) is not null || n.HomeUrl is not null || n.ConsoleNetworks is not null
+                || n.TrustedProxies is not null || store.GetInternetUrl() is not null || store.ListDevices().Count > 0;
+            return new { done };
+        });
+        admin.MapPut("/setup/server", (Store store) =>
+        {
+            store.SetSettingJson(ServerSetupKey, "done");
+            store.Audit(AdminEndpoints.Actor, "setup.server_done", null, null);
+            return Results.NoContent();
+        });
+
         admin.MapGet("/setup/updates-choice", (Store store) => new { choice = store.GetSettingJson(UpdatesChoiceKey) });
         admin.MapPut("/setup/updates-choice", (UpdatesChoiceRequest request, Store store) =>
         {
@@ -133,6 +149,7 @@ public static class ConfigurationEndpoints
 
     public sealed record UpdatesChoiceRequest(string? Choice);
     private const string UpdatesChoiceKey = "setup.updates_choice";
+    private const string ServerSetupKey = "setup.server";
 
     /// <summary>
     /// Deploys Windows Update control to the groups of every PC where Windows still installs updates on its own

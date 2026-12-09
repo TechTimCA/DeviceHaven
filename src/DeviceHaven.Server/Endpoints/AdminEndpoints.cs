@@ -37,6 +37,7 @@ public sealed record Me(string Name, string Role, IReadOnlyList<long>? Groups = 
 public sealed record GroupRequest(string? Name, UpdatePolicy? Policy);
 public sealed record CertificateInspectRequest(string? Store, string? File);
 public sealed record DeviceGroupRequest(long GroupId);
+public sealed record DeviceNameRequest(string? Name);
 public sealed record DestinationRequest(string? Name, string? Kind, DestinationConfig? Config);
 public sealed record DestinationUpdate(bool Enabled);
 public sealed record CatalogAddRequest(string? Id, string? Name, string? Publisher, bool SelfService);
@@ -296,7 +297,7 @@ public static class AdminEndpoints
             if (!string.IsNullOrWhiteSpace(request.HomeUrl))
             {
                 var (url, error) = ServerAddresses.Validate(request.HomeUrl);
-                if (error is not null) return AgentEndpoints.Error(400, "invalid_url", "Enter the home address like https://192.168.6.225:8443");
+                if (error is not null) return AgentEndpoints.Error(400, "invalid_url", "Enter the home address like https://192.168.1.225:8443");
                 home = url;
             }
             if (AccessGate.Problem(request.ConsoleNetworks, allowWords: true) is { } c) return AgentEndpoints.Error(400, "invalid_networks", c);
@@ -792,6 +793,16 @@ public static class AdminEndpoints
             if (group is null || !store.SetDeviceGroup(id, request.GroupId)) return Results.NotFound();
             store.Audit(Actor, "device.group_changed", id.ToString(), group.Name);
             if (before != request.GroupId) automation.Fire(AutomationTriggers.JoinedGroup, id, request.GroupId);
+            return Results.NoContent();
+        });
+
+        admin.MapPut("/devices/{id:guid}/name", (Guid id, DeviceNameRequest request, Store store) =>
+        {
+            var name = request.Name?.Trim();
+            if (name is { Length: > 64 }) return AgentEndpoints.Error(400, "name_too_long", "Keep the name to 64 characters or fewer.");
+            if (name is not null && name.Any(char.IsControl)) return AgentEndpoints.Error(400, "invalid_name", "The name can't contain line breaks or control characters.");
+            if (!store.SetDisplayName(id, name)) return Results.NotFound();
+            store.Audit(Actor, "device.renamed", id.ToString(), string.IsNullOrEmpty(name) ? "(computer name)" : name);
             return Results.NoContent();
         });
 

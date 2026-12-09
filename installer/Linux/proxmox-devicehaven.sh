@@ -5,9 +5,9 @@
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/TechTimCA/DeviceHaven/main/installer/Linux/proxmox-devicehaven.sh)"
 #
 # It asks a few questions (Enter keeps the default shown), or takes them as options:
-#   --id 130  --hostname devicehaven  --ip 192.168.6.80/24 --gateway 192.168.6.1  (or --ip dhcp)
+#   --id 130  --hostname devicehaven  --ip 192.168.1.50/24 --gateway 192.168.1.1  (or --ip dhcp)
 #   --bridge vmbr0  --vlan 6  --storage local-lvm  --template-storage local
-#   --disk 8  --cores 1  --memory 1024  --swap 512  --timezone America/Edmonton
+#   --disk 8  --cores 1  --memory 1024  --swap 512  --timezone UTC
 #   --version 0.10.53 (default: newest)  --yes (no questions)
 #
 # Run it again and it finds the container (by its name) and upgrades the server to the newest version, without asking.
@@ -31,9 +31,9 @@ usage() {
   cat <<'HELP'
 DeviceHaven Server on Proxmox: makes a Debian LXC container and installs the server in it.
 Run on the Proxmox host as root. Enter keeps each default; or give options:
-  --id 130  --hostname devicehaven  --ip 192.168.6.80/24 --gateway 192.168.6.1  (or --ip dhcp)
+  --id 130  --hostname devicehaven  --ip 192.168.1.50/24 --gateway 192.168.1.1  (or --ip dhcp)
   --bridge vmbr0  --vlan 6  --storage local-lvm  --template-storage local
-  --disk 8  --cores 1  --memory 1024  --swap 512  --timezone America/Edmonton
+  --disk 8  --cores 1  --memory 1024  --swap 512  --timezone UTC
   --version 0.10.53 (default: newest)  --yes (no questions)
 Run again to upgrade the server in the container it made (no questions).
 HELP
@@ -149,13 +149,13 @@ pct status "$CT_ID" >/dev/null 2>&1 && die "Container $CT_ID already exists. Pic
 HOSTNAME_CT=$(ask "Container name" "$HOSTNAME_CT")
 IP=$(ask "IP address with /prefix (or dhcp). A fixed address is best: PCs and the router's port forward point at it" "$IP")
 if [ "$IP" != dhcp ]; then
-  [[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || die "Write the address like 192.168.6.80/24"
+  [[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || die "Write the address like 192.168.1.50/24"
   GATEWAY=$(ask "Gateway (your router)" "${GATEWAY:-$(ip route | awk '/^default/ {print $3; exit}')}")
 fi
 BRIDGE=$(ask "Network bridge" "$BRIDGE")
 VLAN=$(ask "VLAN tag (empty for none)" "$VLAN")
 STORAGE=$(ask "Storage for the container" "$STORAGE")
-TIMEZONE=$(ask "Time zone (scheduled jobs and backups run in it)" "${TIMEZONE:-$(timedatectl show -p Timezone --value 2>/dev/null || echo America/Edmonton)}")
+TIMEZONE=$(ask "Time zone (scheduled jobs and backups run in it)" "${TIMEZONE:-$(timedatectl show -p Timezone --value 2>/dev/null || echo UTC)}")
 
 pvesm status | awk 'NR > 1 {print $1}' | grep -qx "$STORAGE" || die "No storage called '$STORAGE'. Have: $(pvesm status | awk 'NR > 1 {printf "%s ", $1}')"
 ip link show "$BRIDGE" >/dev/null 2>&1 || die "No network bridge called '$BRIDGE'."

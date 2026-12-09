@@ -25,7 +25,7 @@ public sealed class AdminRightsTests : IDisposable
     private static readonly AdminMember ItGroup = new("S-1-5-21-9-8-7-1105", @"OFFICE\IT Admins");
     private static readonly AdminMember Sam = new("S-1-5-21-1-2-3-1001", @"PC1\sam");
     private static readonly AdminMember EntraRole = new("S-1-12-1-111-222-333-444", "");
-    private static readonly AdminMember EntraUser = new("S-1-12-1-555-666-777-888", @"AzureAD\TimMason");
+    private static readonly AdminMember EntraUser = new("S-1-12-1-555-666-777-888", @"AzureAD\JaneDoe");
     private static readonly AdminMember Laps = new("S-1-5-21-1-2-3-1002", @"PC1\DHAdmin");
 
     [Fact]
@@ -39,9 +39,9 @@ public sealed class AdminRightsTests : IDisposable
         Assert.Equal([Sam, EntraUser], remove);
 
         // A temporary grant keeps sam until it ends; a bare name matches the account on any PC.
-        (remove, _) = AdminRules.Decide(members, new AdminRightsSetting(["timmason"], KeepEntraRoles: false), [new TempAdmin(@"PC1\sam", now.AddHours(1))], now);
+        (remove, _) = AdminRules.Decide(members, new AdminRightsSetting(["janedoe"], KeepEntraRoles: false), [new TempAdmin(@"PC1\sam", now.AddHours(1))], now);
         Assert.Equal([ItGroup, EntraRole, Laps], remove);
-        (remove, _) = AdminRules.Decide(members, new AdminRightsSetting(["timmason"], KeepEntraRoles: false), [new TempAdmin(@"PC1\sam", now.AddHours(-1))], now);
+        (remove, _) = AdminRules.Decide(members, new AdminRightsSetting(["janedoe"], KeepEntraRoles: false), [new TempAdmin(@"PC1\sam", now.AddHours(-1))], now);
         Assert.Contains(Sam, remove);
 
         // Nobody DeviceHaven can vouch for would be left: remove nothing, and say so.

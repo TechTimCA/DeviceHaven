@@ -46,8 +46,8 @@ public sealed class InternetAccessTests : IDisposable
         JsonContent.Create(new CheckInRequest("0.4.0", DateTimeOffset.UtcNow, null, null), ProtocolJson.Default.CheckInRequest);
 
     [Theory]
-    [InlineData("192.168.6.20/24", "192.168.6.200", true)]
-    [InlineData("192.168.6.0/24", "192.168.7.1", false)]
+    [InlineData("192.168.1.20/24", "192.168.1.200", true)]
+    [InlineData("192.168.1.0/24", "192.168.2.1", false)]
     [InlineData("100.64.0.0/10", "100.114.23.45", true)]
     [InlineData("100.64.0.0/10", "100.128.0.1", false)]
     [InlineData("fc00::/7", "fd12:3456::1", true)]
@@ -67,7 +67,7 @@ public sealed class InternetAccessTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Post, "/api/auth/login", PublicIp, 8444,
             JsonContent.Create(new { username = "tim", password = "x" }))).StatusCode);
         // Even from inside the house, the agent port never shows the console.
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, "/api/admin/devices", "192.168.6.20", 8444)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, "/api/admin/devices", "192.168.1.20", 8444)).StatusCode);
 
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, "/api/health", PublicIp, 8444)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Post, "/api/agent/checkin", PublicIp, 8444, CheckIn(), "bad.token")).StatusCode);
@@ -79,9 +79,9 @@ public sealed class InternetAccessTests : IDisposable
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(HttpMethod.Get, "/", PublicIp)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(HttpMethod.Get, "/api/auth/status", PublicIp)).StatusCode);
 
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, "/api/auth/status", "192.168.6.20")).StatusCode);   // home LAN
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, "/api/auth/status", "192.168.1.20")).StatusCode);   // home LAN
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, "/api/auth/status", "100.101.5.7")).StatusCode);    // Tailscale
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, "/api/auth/status", "192.168.7.3")).StatusCode);    // WireGuard on the UDM
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, "/api/auth/status", "192.168.2.3")).StatusCode);    // WireGuard on the UDM
 
         // Agents may still check in on the console port from anywhere.
         Assert.Equal(HttpStatusCode.Unauthorized, (await SendAsync(HttpMethod.Post, "/api/agent/checkin", PublicIp, null, CheckIn(), "bad.token")).StatusCode);
@@ -161,7 +161,7 @@ public sealed class InternetAccessTests : IDisposable
         async Task<HttpResponseMessage> Setup(string? setupCode)
         {
             using var message = new HttpRequestMessage(HttpMethod.Post, "/api/auth/setup") { Content = Body(setupCode) };
-            message.Headers.Add(TestServerFactory.RemoteIpHeader, "192.168.6.20");
+            message.Headers.Add(TestServerFactory.RemoteIpHeader, "192.168.1.20");
             message.Headers.Add(AuthEndpoints.CsrfHeader, "1");
             using var client = _factory.CreateClient(new() { BaseAddress = new Uri("https://localhost") });
             return await client.SendAsync(message);

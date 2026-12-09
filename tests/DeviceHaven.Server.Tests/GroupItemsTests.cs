@@ -27,7 +27,7 @@ public sealed class GroupItemsTests : IDisposable
     private static string CertificateBase64(out string thumbprint, bool pem = false, bool withKey = false)
     {
         using var rsa = RSA.Create(2048);
-        var request = new CertificateRequest("CN=MasonLab Root CA, O=MasonLab", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var request = new CertificateRequest("CN=Example Root CA, O=Example", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
         using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
         thumbprint = cert.Thumbprint;
@@ -47,7 +47,7 @@ public sealed class GroupItemsTests : IDisposable
     {
         var der = await InspectAsync(CertificateBase64(out var thumbprint));
         Assert.Equal(thumbprint, der.GetProperty("thumbprint").GetString());
-        Assert.Equal("MasonLab Root CA", der.GetProperty("subject").GetString());
+        Assert.Equal("Example Root CA", der.GetProperty("subject").GetString());
         Assert.Equal("Root", der.GetProperty("store").GetString());
 
         var pem = await InspectAsync(CertificateBase64(out var pemThumbprint, pem: true), "CA");
@@ -71,7 +71,7 @@ public sealed class GroupItemsTests : IDisposable
         var policy = new
         {
             printers = new object[] { new { name = "Office", address = "192.168.1.40" }, new { name = "Front desk", address = @"\\printsrv\FrontDesk" }, new { name = "Bad\\name", address = "x" } },
-            wifi = new object[] { new { ssid = "MasonLab", security = "wpa2", password = secret }, new { ssid = "Guest", security = "open" } },
+            wifi = new object[] { new { ssid = "HomeWiFi", security = "wpa2", password = secret }, new { ssid = "Guest", security = "open" } },
             certificates = new[] { cert },
         };
         var response = await _admin.PutAsJsonAsync("/api/admin/groups/1", new { name = "Everyone", policy });
@@ -101,11 +101,11 @@ public sealed class GroupItemsTests : IDisposable
         var store = _factory.Services.GetService(typeof(Store)) as Store;
         var wifi = _factory.Services.GetService(typeof(Security.WifiSecrets)) as Security.WifiSecrets;
         var sent = PolicyCatalog.Resolve(store!.ListGroups().First(g => g.Id == 1).Policy, wifi!.Open);
-        Assert.Equal(secret, sent.Wifi!.Single(w => w.Ssid == "MasonLab").Password);
+        Assert.Equal(secret, sent.Wifi!.Single(w => w.Ssid == "HomeWiFi").Password);
         Assert.Null(sent.Wifi!.Single(w => w.Ssid == "Guest").Password);
         Assert.Equal(thumbprint, Assert.Single(sent.Certificates!).Thumbprint);
 
-        var keep = new { wifi = new object[] { new { ssid = "MasonLab", security = "wpa2" } }, certificates = new[] { cert } };
+        var keep = new { wifi = new object[] { new { ssid = "HomeWiFi", security = "wpa2" } }, certificates = new[] { cert } };
         Assert.Equal(HttpStatusCode.NoContent, (await _admin.PutAsJsonAsync("/api/admin/groups/1", new { name = "Everyone", policy = keep })).StatusCode);
         var again = PolicyCatalog.Resolve(store.ListGroups().First(g => g.Id == 1).Policy, wifi.Open);
         Assert.Equal(secret, Assert.Single(again.Wifi!).Password);
@@ -235,9 +235,9 @@ public sealed class GroupItemsTests : IDisposable
         Assert.Equal(before.Hash, PolicyCatalog.Resolve(plain with { Printers = [] }).Hash);
 
         // A new password (a new encrypted copy) is a change; the same stored copy isn't.
-        var a = PolicyCatalog.Resolve(plain with { Wifi = [new WifiNetwork("MasonLab", Secret: "one")] });
-        Assert.Equal(a.Hash, PolicyCatalog.Resolve(plain with { Wifi = [new WifiNetwork("MasonLab", Secret: "one")] }).Hash);
-        Assert.NotEqual(a.Hash, PolicyCatalog.Resolve(plain with { Wifi = [new WifiNetwork("MasonLab", Secret: "two")] }).Hash);
+        var a = PolicyCatalog.Resolve(plain with { Wifi = [new WifiNetwork("HomeWiFi", Secret: "one")] });
+        Assert.Equal(a.Hash, PolicyCatalog.Resolve(plain with { Wifi = [new WifiNetwork("HomeWiFi", Secret: "one")] }).Hash);
+        Assert.NotEqual(a.Hash, PolicyCatalog.Resolve(plain with { Wifi = [new WifiNetwork("HomeWiFi", Secret: "two")] }).Hash);
         Assert.Null(a.Wifi);   // without the key, no passwords go anywhere
     }
 

@@ -24,7 +24,18 @@
       toast(message, 'error');
       throw new Error(message);
     }
-    return res.status === 204 ? null : res.json();
+    const body = res.status === 204 ? null : await res.json();
+    // A PC's custom name, where one is set, is shown everywhere in place of its computer name.
+    if (path === 'devices' && Array.isArray(body)) body.forEach(named);
+    else if (/^devices\/[0-9a-f-]{36}$/i.test(path) && body?.device) named(body.device);
+    return body;
+  }
+
+  function named(d) {
+    if (!d || d.computerName !== undefined) return d;
+    d.computerName = d.hostname;
+    if (d.displayName) d.hostname = d.displayName;
+    return d;
   }
 
   function el(tag, props = {}, ...children) {
@@ -342,7 +353,7 @@
     const box = $('gsearch-results');
     if (!t) { box.hidden = true; return; }
     const devices = state.devices.filter((d) => !d.revoked &&
-      `${d.hostname} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${d.osName} ${assetText(d.id)}`.toLowerCase().includes(t)).slice(0, 8);
+      `${d.hostname} ${d.computerName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${d.osName} ${assetText(d.id)}`.toLowerCase().includes(t)).slice(0, 8);
     const pages = Object.entries(titles).filter(([k, v]) => k !== 'device' && v.toLowerCase().includes(t)).slice(0, 4);
     box.replaceChildren(
       ...(devices.length ? [el('div', { class: 'pop-label' }, 'Devices'), ...devices.map((d) => el('a', { class: 'pop-item', href: `#device/${d.id}`, role: 'option' },
@@ -469,9 +480,41 @@
   // ---------- Overview ----------
 
   // One-time question: who installs Windows updates? Admins only, until answered.
+  async function loadServerSetup() {
+    const form = $('server-setup');
+    if (!isFullAdmin()) { form.hidden = true; return false; }
+    const r = await api('setup/server').catch(() => null);
+    form.hidden = !r || r.done;
+    if (form.hidden) return false;
+    const n = await api('server/network').catch(() => null);
+    if (!$('ss-home').value) $('ss-home').value = n?.homeUrl ?? n?.effectiveHomeUrl ?? '';
+    if (!$('ss-proxies').value && n?.proxiesSeen?.length) $('ss-proxies').value = n.proxiesSeen.join(', ');
+    return true;
+  }
+  $('server-setup').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const anywhere = $('ss-console').value === 'any';
+    if (anywhere && !await ask('Open the console from anywhere?',
+      'Anyone who can reach this server can then see the sign-in page. They still need a password and two-step code.', { ok: 'Open from anywhere' })) return;
+    await api('server/network', { method: 'PUT', body: JSON.stringify({
+      homeUrl: $('ss-home').value.trim() || null, consoleNetworks: anywhere ? 'any' : null, trustedProxies: $('ss-proxies').value.trim() || null }) });
+    await api('server/internet-address', { method: 'PUT', body: JSON.stringify({ url: $('ss-internet').value.trim() || null }) });
+    await api('setup/server', { method: 'PUT' });
+    state.server = await api('server');
+    $('server-setup').hidden = true;
+    toast('Saved. Next: how Windows updates should be handled.', 'ok');
+    loadUpdatesChoice();
+  });
+  $('ss-skip').addEventListener('click', async () => {
+    await api('setup/server', { method: 'PUT' });
+    $('server-setup').hidden = true;
+    toast('You can set addresses any time under Agent settings.', 'ok');
+    loadUpdatesChoice();
+  });
+
   async function loadUpdatesChoice() {
     const box = $('updates-choice');
-    if (!isFullAdmin()) { box.hidden = true; return; }
+    if (!isFullAdmin() || !$('server-setup').hidden) { box.hidden = true; return; }
     const r = await api('setup/updates-choice').catch(() => null);
     box.hidden = !r || r.choice != null;
   }
@@ -486,7 +529,7 @@
   }
 
   async function loadOverview() {
-    loadUpdatesChoice();
+    loadServerSetup().then(() => loadUpdatesChoice());
     renderOverview();
     if (!isFullAdmin()) return;
     try { renderActivity(await api('audit?take=7')); } catch { /* shown elsewhere */ }
@@ -705,7 +748,7 @@
       (deviceFilter === 'all' || (deviceFilter === 'online' && isOnline(d)) || (deviceFilter === 'offline' && !isOnline(d)) || (deviceFilter === 'attention' && attention(d))) &&
       (!g || String(d.groupId) === g) &&
       (!tag || (assetOf(d.id)?.tags ?? []).includes(tag)) &&
-      (!term || `${d.hostname} ${d.osName} ${d.groupName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${assetText(d.id)} ${shown.map((c) => c.text(d)).join(' ')}`.toLowerCase().includes(term)));
+      (!term || `${d.hostname} ${d.computerName ?? ''} ${d.osName} ${d.groupName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${assetText(d.id)} ${shown.map((c) => c.text(d)).join(' ')}`.toLowerCase().includes(term)));
     const col = columnByKey.get(deviceLayout.sort.key) ?? columnByKey.get('name');
     return { active, rows: rows.sort(compareBy(col, deviceLayout.sort.dir)) };
   }
@@ -5485,6 +5528,17 @@
     toast(`Asked ${plural(r.devices, 'PC')} for a ${what}. Results show here when they report back.`, 'ok');
   }
 
+  async function renameDevice(d) {
+    const name = await askText(`Name for ${d.computerName}`,
+      'Shown in the console instead of the computer name, for example "Dad\'s laptop". Windows keeps its own name. Leave empty to show the computer name.',
+      d.displayName ?? '');
+    if (name === null) return;
+    await api(`devices/${d.id}/name`, { method: 'PUT', body: JSON.stringify({ name: name || null }) });
+    state.devices = await api('devices');
+    toast(name ? `Renamed to ${name}.` : `Showing ${d.computerName} again.`, 'ok');
+    show(location.hash.slice(1));
+  }
+
   function defenderMenu(id, hostname) {
     return moreMenu([
       { label: 'Quick scan', icon: 'scan-search', onclick: () => defenderAction('quick', [id]) },
@@ -5641,6 +5695,7 @@
       scoreRing(sec?.score ?? null),
       el('div', {},
         el('div', { class: 'dev-title' }, el('h1', {}, d.hostname),
+          d.displayName && d.computerName !== d.hostname ? el('span', { class: 'muted', title: 'Computer name' }, d.computerName) : null,
           el('span', { class: `status ${on ? 'ok' : 'off'}` }, on ? 'Online' : 'Offline'),
           d.live ? el('span', { class: 'pill live', title: 'Live connection: jobs start within seconds' }, 'Live') : null,
           outdated(d) ? el('span', { class: 'pill' }, 'Agent update available') : null,
@@ -5671,6 +5726,7 @@
             toast(`${d.hostname} will update its agent at its next check-in.`, 'ok');
           } } : null,
           admin ? { label: 'Move to group', icon: 'layers', onclick: () => groupMenu(b, [d.id]) } : null,
+          admin ? { label: 'Rename', icon: 'pencil', onclick: () => renameDevice(d) } : null,
           admin ? '-' : null,
           admin ? { label: 'Give admin rights for a while', icon: 'shield', onclick: () => openGrant(d, inv) } : null,
           admin ? { label: d.lostAt ? 'Lost mode is on' : 'Lost or stolen', icon: 'lock', onclick: () => openLost(d, sec) } : null,

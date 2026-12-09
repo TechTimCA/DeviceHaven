@@ -252,6 +252,28 @@
           <div><h1>Overview</h1><p>How your PCs are doing right now.</p></div>
           <div class="page-actions"><a href="#add" class="btn primary admin-only"><svg class="i"><use href="#i-plus"/></svg>Add devices</a></div>
         </div>
+        <form class="card pad setup-question" id="server-setup" hidden>
+          <div><h2>Set up your server</h2>
+            <p class="muted">A few questions so PCs can find this server and only you can open the console. Everything here can be changed later under Agent settings.</p></div>
+          <label>1. The address PCs use at home and over your VPN
+            <input id="ss-home" spellcheck="false" autocomplete="off">
+            <span class="hint">Filled in with this server's own address. Change it if you gave the server a DNS name.</span></label>
+          <label>2. PCs at other homes (optional)
+            <input id="ss-internet" placeholder="https://devicehaven.example.com:8444" spellcheck="false" autocomplete="off">
+            <span class="hint">Only if PCs report in over the internet through a port forward or tunnel. Leave empty if every PC is at home or on your VPN.</span></label>
+          <label>3. Who can open this console
+            <select id="ss-console">
+              <option value="local">Only from my home network, Tailscale and VPN (recommended)</option>
+              <option value="any">From anywhere (still needs a password and two-step code)</option>
+            </select></label>
+          <label>4. Proxies in front of this server (optional)
+            <input id="ss-proxies" placeholder="For example 192.168.1.20" spellcheck="false" autocomplete="off">
+            <span class="hint">If you open the console through Nginx Proxy Manager or a Cloudflare tunnel, enter the address of that machine. Leave empty if you don't.</span></label>
+          <div class="row-actions left">
+            <button type="submit" class="btn primary">Save and continue</button>
+            <button type="button" class="btn" id="ss-skip">Skip for now</button>
+          </div>
+        </form>
         <div class="card pad setup-question" id="updates-choice" hidden>
           <div><h2>Who should install Windows updates?</h2>
             <p class="muted">Out of the box, Windows downloads and installs updates on its own schedule, whatever you approve here. You can let DeviceHaven decide instead.</p></div>
@@ -1115,7 +1137,7 @@
           <h4>Support details</h4>
           <p class="muted small">Shown in Settings, System, About, so people know who to call.</p>
           <div class="grid3">
-            <label>Company or name <input id="if-sup-name" maxlength="100" placeholder="MasonLab IT"></label>
+            <label>Company or name <input id="if-sup-name" maxlength="100" placeholder="Example Family IT"></label>
             <label>Phone <input id="if-sup-phone" maxlength="100"></label>
             <label>Website <input id="if-sup-url" maxlength="300" placeholder="https://"></label>
             <label>Hours <input id="if-sup-hours" maxlength="100" placeholder="Weekdays 9 to 5"></label>
@@ -1860,10 +1882,10 @@
                 </select>
               </label>
               <label id="sa-console-custom-wrap" hidden>Networks
-                <input id="sa-console-custom" placeholder="192.168.6.0/24, 100.64.0.0/10" spellcheck="false" autocomplete="off">
+                <input id="sa-console-custom" placeholder="192.168.1.0/24, 100.64.0.0/10" spellcheck="false" autocomplete="off">
               </label>
               <label>Trusted proxies
-                <input id="sa-proxies" placeholder="For example 192.168.6.119" spellcheck="false" autocomplete="off">
+                <input id="sa-proxies" placeholder="For example 192.168.1.20" spellcheck="false" autocomplete="off">
                 <small>If you reach the console through a Cloudflare tunnel or Nginx Proxy Manager, enter their addresses. DeviceHaven then sees each visitor's real address for sign-in limits, the rule above and the audit log. Leave empty if you don't use one.</small>
               </label>
               <div id="sa-proxy-hint" class="callout info" hidden></div>

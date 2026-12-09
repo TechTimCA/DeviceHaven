@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 
 namespace DeviceHaven.Server;
 
-/// <summary>An address range like 192.168.6.0/24 or fd00::/8.</summary>
+/// <summary>An address range like 192.168.1.0/24 or fd00::/8.</summary>
 public sealed record IpRange(IPAddress Network, int PrefixLength)
 {
     public static bool TryParse(string text, out IpRange? range)
@@ -109,7 +109,7 @@ public sealed class AccessGate
         foreach (var t in Split(text))
         {
             if (allowWords && (t.Equals("local", StringComparison.OrdinalIgnoreCase) || t.Equals("any", StringComparison.OrdinalIgnoreCase))) continue;
-            if (!IpRange.TryParse(t, out _)) return $"'{t}' isn't an address or range like 192.168.6.0/24.";
+            if (!IpRange.TryParse(t, out _)) return $"'{t}' isn't an address or range like 192.168.1.0/24.";
         }
         return null;
     }

@@ -341,11 +341,11 @@ public sealed class SecurityTests : IDisposable
         Assert.Null(PolicyCatalog.Normalize("lock-idle=999"));                                   // out of range
         Assert.Null(PolicyCatalog.Normalize("edge-homepage=not a url"));
         Assert.Null(PolicyCatalog.Normalize("made-up"));
-        var resolved = PolicyCatalog.Resolve(new Data.UpdatePolicy(Settings: ["lock-idle=10", "wu-active-hours=7|23", "edge-homepage=https://masonlab.dev"]));
+        var resolved = PolicyCatalog.Resolve(new Data.UpdatePolicy(Settings: ["lock-idle=10", "wu-active-hours=7|23", "edge-homepage=https://example.com"]));
         Assert.Contains(resolved.Values, v => v.Name == "InactivityTimeoutSecs" && v.Value == "600");
         Assert.Contains(resolved.Values, v => v.Name == "ActiveHoursStart" && v.Value == "7");
         Assert.Contains(resolved.Values, v => v.Name == "ActiveHoursEnd" && v.Value == "23");
-        Assert.Contains(resolved.Values, v => v.Path.EndsWith("RestoreOnStartupURLs") && v.Value == "https://masonlab.dev");
+        Assert.Contains(resolved.Values, v => v.Path.EndsWith("RestoreOnStartupURLs") && v.Value == "https://example.com");
         Assert.True(PolicyCatalog.Find("lock-idle")!.Locked);
         Assert.False(PolicyCatalog.Find("taskbar-left")!.Locked);
     }

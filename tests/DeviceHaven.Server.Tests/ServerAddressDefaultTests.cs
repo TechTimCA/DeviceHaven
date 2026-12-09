@@ -17,6 +17,6 @@ public sealed class ServerAddressDefaultTests
     [Fact]
     public void A_set_address_is_used_as_it_is()
     {
-        Assert.Equal("https://192.168.6.225:8443", new ServerOptions { PublicUrl = "https://192.168.6.225:8443/" }.ResolvePublicUrl());
+        Assert.Equal("https://192.168.1.225:8443", new ServerOptions { PublicUrl = "https://192.168.1.225:8443/" }.ResolvePublicUrl());
     }
 }
