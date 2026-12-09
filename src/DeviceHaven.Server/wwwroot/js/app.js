@@ -2444,7 +2444,9 @@
     $('net-image').replaceChildren(...(n.bootableImages.length
       ? n.bootableImages.map((i) => el('option', { value: i.id }, i.name))
       : [el('option', { value: '' }, 'Build an image first; it shows here when the build is done')]));
-    if (n.settings.bootImageId) $('net-image').value = n.settings.bootImageId;
+    // A saved choice can point at an image that was since deleted or rebuilt: then show the first one, not a blank box.
+    if (n.bootableImages.some((i) => i.id === n.settings.bootImageId)) $('net-image').value = n.settings.bootImageId;
+    else if (n.bootableImages.length) $('net-image').value = n.bootableImages[0].id;
     $('net-image').disabled = n.bootableImages.length === 0;
     $('net-ip').textContent = n.addresses.join(' or ') || 'this server\'s address';
     $('net-state').textContent = n.problem ? `Not running: ${n.problem}`
