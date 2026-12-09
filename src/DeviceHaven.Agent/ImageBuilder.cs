@@ -481,6 +481,7 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
             ["SYSTEM"] = Path.Combine(mount, "Windows", "System32", "config", "SYSTEM"),
             ["DEFAULTUSER"] = Path.Combine(mount, "Users", "Default", "NTUSER.DAT"),
         };
+        var skipped = new List<string>();
         foreach (var group in values.GroupBy(v => v.Hive))
         {
             var file = hives[group.Key];
@@ -498,13 +499,15 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
                     {
                         await RunCheckedAsync(Reg, args, $"setting {v.Path}\\{v.Name}", ct).ConfigureAwait(false);
                     }
-                    catch (BuildException ex) when (ex.Message.Contains("Access is denied", StringComparison.OrdinalIgnoreCase))
+                    catch (BuildException ex)
                     {
                         // Some Windows builds ship keys even SYSTEM can't write to; the Restore privilege can.
+                        // If that fails too, one setting isn't worth losing the whole build: skip it and say so.
                         try { OfflineRegistry.Write($@"DH_{group.Key}\{v.Path}", v.Name, v.Type == "DWORD", v.Value); }
-                        catch (Exception inner) when (inner is IOException or FormatException or OverflowException)
+                        catch (Exception inner) when (inner is IOException or FormatException or OverflowException or ArgumentException)
                         {
-                            throw new BuildException($"setting {v.Path}\\{v.Name} failed: Windows refused it ({inner.Message}). Untick that setting to build without it.");
+                            skipped.Add($"{v.Path}\\{v.Name}");
+                            await ProgressAsync("Writing settings", 60, $"Skipped {v.Path}\\{v.Name}: Windows refused it ({ex.Message}; {inner.Message}).", ct).ConfigureAwait(false);
                         }
                     }
                 }
@@ -520,7 +523,13 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
                 }
             }
         }
-        if (values.Count > 0) await ProgressAsync("Writing settings", 63, $"Wrote {values.Count} registry value(s).", ct).ConfigureAwait(false);
+        if (values.Count > 0)
+        {
+            var note = skipped.Count == 0
+                ? $"Wrote {values.Count} registry value(s)."
+                : $"Wrote {values.Count - skipped.Count} of {values.Count} registry value(s). Windows refused, so the image is built without: {string.Join(", ", skipped)}.";
+            await ProgressAsync("Writing settings", 63, note, ct).ConfigureAwait(false);
+        }
     }
 
     // ---------- Running tools ----------
