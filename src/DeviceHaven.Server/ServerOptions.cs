@@ -46,6 +46,13 @@ public sealed class ServerOptions
     /// </summary>
     public string? PublicUrl { get; set; }
 
+    /// <summary>
+    /// Proxies in front of this server (a Cloudflare tunnel, Nginx Proxy Manager), as addresses or ranges. Requests
+    /// from them carry the visitor's real address in X-Forwarded-For, which sign-in limits, the console network rule
+    /// and the audit log then use. Empty: no proxy is trusted and the header is ignored. Can also be set in the console.
+    /// </summary>
+    public string? TrustedProxies { get; set; }
+
     /// <summary>Enrolment attempts allowed per IP address per minute.</summary>
     public int EnrollPerMinute { get; set; } = 10;
 

@@ -276,6 +276,48 @@ public static class AdminEndpoints
             return Results.Ok(new { internetUrl = url });
         });
 
+        // Network settings: the address PCs use at home, where the console opens from, and trusted proxies.
+        admin.MapGet("/server/network", (HttpContext http, NetworkConfig network, AccessGate gate, IOptions<ServerOptions> options) =>
+        {
+            var saved = network.Saved;
+            var home = options.Value.ResolvePublicUrl();
+            return Results.Ok(new
+            {
+                homeUrl = saved.HomeUrl, consoleNetworks = saved.ConsoleNetworks, trustedProxies = saved.TrustedProxies,
+                effectiveHomeUrl = home, homeWarning = NetworkConfig.AddressWarning(home),
+                effective = network.Effective, consoleNetworksText = gate.ConsoleNetworksText,
+                proxiesSeen = gate.UntrustedProxiesSeen(), yourAddress = http.Connection.RemoteIpAddress?.ToString(),
+            });
+        });
+
+        admin.MapPut("/server/network", (NetworkSettings request, HttpContext http, NetworkConfig network, AccessGate gate, Store store) =>
+        {
+            string? home = null;
+            if (!string.IsNullOrWhiteSpace(request.HomeUrl))
+            {
+                var (url, error) = ServerAddresses.Validate(request.HomeUrl);
+                if (error is not null) return AgentEndpoints.Error(400, "invalid_url", "Enter the home address like https://192.168.6.225:8443");
+                home = url;
+            }
+            if (AccessGate.Problem(request.ConsoleNetworks, allowWords: true) is { } c) return AgentEndpoints.Error(400, "invalid_networks", c);
+            if (AccessGate.Problem(request.TrustedProxies, allowWords: false) is { } p) return AgentEndpoints.Error(400, "invalid_proxies", p);
+            var settings = new NetworkSettings(home, Trim(request.ConsoleNetworks), Trim(request.TrustedProxies));
+
+            // Never lock yourself out: the console must still open from where you are now.
+            var probe = new AccessGate(Options.Create(new ServerOptions { ConsoleNetworks = settings.ConsoleNetworks ?? network.Effective.ConsoleNetworks }),
+                TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<AccessGate>.Instance);
+            if (http.Connection.RemoteIpAddress is { } me && !probe.ConsoleAllowedFrom(me))
+                return AgentEndpoints.Error(400, "lockout", $"That would stop the console opening from where you are now ({me}). Include your own network.");
+
+            store.SaveNetworkSettings(settings);
+            network.Apply();
+            store.Audit(Actor, "server.network_changed", null,
+                $"Home address: {settings.HomeUrl ?? "(default)"}; console from: {settings.ConsoleNetworks ?? "(default)"}; trusted proxies: {settings.TrustedProxies ?? "(none)"}");
+            return Results.Ok(new { saved = true });
+
+            static string? Trim(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+        });
+
         admin.MapPost("/enrollment-codes", (CreateEnrollmentCodeRequest request, Store store,
             CertificateProvider certs, IOptions<ServerOptions> options, ServerAddresses addresses) =>
         {

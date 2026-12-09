@@ -58,6 +58,7 @@ builder.Services.AddSingleton<AlertMonitor>();
 builder.Services.AddSingleton<AutomationEngine>();
 builder.Services.AddSingleton<LiveHub>();
 builder.Services.AddSingleton<AccessGate>();
+builder.Services.AddSingleton<NetworkConfig>();
 builder.Services.AddSingleton<WakeService>();
 builder.Services.AddSingleton<DeviceHaven.Server.Imaging.BootHelper>();
 builder.Services.AddSingleton<DeviceHaven.Server.Imaging.NetworkBoot>();
@@ -154,6 +155,7 @@ app.Lifetime.ApplicationStopping.Register(() => app.Services.GetRequiredService<
 
 app.Services.GetRequiredService<Database>().Migrate();
 app.Services.GetRequiredService<Store>().MoveGroupSettingsToConfigurations();   // 0.12: once
+app.Services.GetRequiredService<NetworkConfig>().Apply();   // the console's network settings, over server.json
 if (restoredFrom is not null)
 {
     var restoredStore = app.Services.GetRequiredService<Store>();
@@ -180,6 +182,7 @@ app.Use(async (context, next) =>
 app.Use(async (context, next) =>
 {
     var gate = context.RequestServices.GetRequiredService<AccessGate>();
+    gate.UseRealAddress(context);   // behind a trusted proxy: the visitor's own address, for everything after this
     if (gate.Check(context) is { } status)
     {
         context.Response.StatusCode = status;

@@ -1827,14 +1827,32 @@
           <div class="settings-row">
             <div><h2>Server addresses</h2><p>PCs at other homes report in through your router. Forward the agent port to this server, point a DNS name at your home, and enter it here. PCs get both addresses and use whichever works.</p></div>
             <form class="card pad" id="address-form">
-              <div class="kv"><span>Home address</span><code id="sa-home"></code></div>
+              <label>Home address
+                <input id="sa-home-url" placeholder="" spellcheck="false" autocomplete="off">
+                <small>What PCs use to reach this server on your network and through your VPN. Leave empty to use this server's IP address (shown above as the placeholder).</small>
+              </label>
+              <div id="sa-home-warn" class="callout warn" hidden></div>
               <div class="kv"><span>Agent-only port</span><code id="sa-port"></code></div>
-              <div class="kv"><span>Console opens from</span><span id="sa-console"></span></div>
+              <label>Console opens from
+                <select id="sa-console-mode">
+                  <option value="local">Your home network, Tailscale and VPN only</option>
+                  <option value="any">Anywhere (sign-in and two-step code still needed)</option>
+                  <option value="custom">Only these networks…</option>
+                </select>
+              </label>
+              <label id="sa-console-custom-wrap" hidden>Networks
+                <input id="sa-console-custom" placeholder="192.168.6.0/24, 100.64.0.0/10" spellcheck="false" autocomplete="off">
+              </label>
+              <label>Trusted proxies
+                <input id="sa-proxies" placeholder="For example 192.168.6.119" spellcheck="false" autocomplete="off">
+                <small>If you reach the console through a Cloudflare tunnel or Nginx Proxy Manager, enter their addresses. DeviceHaven then sees each visitor's real address for sign-in limits, the rule above and the audit log. Leave empty if you don't use one.</small>
+              </label>
+              <div id="sa-proxy-hint" class="callout info" hidden></div>
               <label>Internet address
                 <input id="sa-internet" placeholder="https://devicehaven.example.com:8444" spellcheck="false" autocomplete="off">
                 <small>Use the agent-only port. The console and sign-in page aren't reachable on it, so only agents are exposed to the internet. Leave empty for home only.</small>
               </label>
-              <div class="row-actions left"><button type="submit" class="btn primary admin-only">Save address</button><span id="sa-saved" class="ok" hidden>Saved. PCs pick it up at their next check-in.</span></div>
+              <div class="row-actions left"><button type="submit" class="btn primary admin-only">Save</button><span id="sa-saved" class="ok" hidden>Saved. PCs pick it up at their next check-in.</span></div>
             </form>
           </div>
           <div class="settings-row">

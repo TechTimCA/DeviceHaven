@@ -5947,12 +5947,47 @@
     loadAgentUpdates();
   });
 
+  // Network settings: home address, where the console opens from, trusted proxies.
+  async function loadNetwork() {
+    const n = await api('server/network').catch(() => null);
+    if (!n) return;
+    state.network = n;
+    $('sa-home-url').value = n.homeUrl ?? '';
+    $('sa-home-url').placeholder = n.homeUrl ? '' : n.effectiveHomeUrl;
+    $('sa-home-warn').hidden = !n.homeWarning;
+    $('sa-home-warn').textContent = n.homeWarning ?? '';
+    const cn = (n.consoleNetworks ?? n.effective?.consoleNetworks ?? '').trim().toLowerCase();
+    $('sa-console-mode').value = !cn || cn === 'local' ? 'local' : cn === 'any' ? 'any' : 'custom';
+    $('sa-console-custom').value = $('sa-console-mode').value === 'custom' ? (n.consoleNetworks ?? n.effective?.consoleNetworks ?? '') : '';
+    $('sa-console-custom-wrap').hidden = $('sa-console-mode').value !== 'custom';
+    $('sa-proxies').value = n.trustedProxies ?? '';
+    const seen = n.proxiesSeen ?? [];
+    $('sa-proxy-hint').hidden = seen.length === 0;
+    if (seen.length) {
+      $('sa-proxy-hint').replaceChildren(icon('info', 'sm'), el('span', { class: 'callout-text' },
+        `Requests reach this server through a proxy at ${seen.join(', ')}. If that's your Cloudflare tunnel or Nginx Proxy Manager, trust it so DeviceHaven sees visitors' real addresses.`),
+        isFullAdmin() ? el('button', { type: 'button', class: 'btn small', onclick: () => {
+          const now = $('sa-proxies').value.split(/[\s,;]+/).filter(Boolean);
+          $('sa-proxies').value = [...new Set([...now, ...seen])].join(', ');
+        } }, 'Add to trusted') : null);
+    }
+    for (const id of ['sa-home-url', 'sa-console-mode', 'sa-console-custom', 'sa-proxies']) $(id).disabled = !isFullAdmin();
+  }
+  $('sa-console-mode').addEventListener('change', () => { $('sa-console-custom-wrap').hidden = $('sa-console-mode').value !== 'custom'; });
+
   $('address-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const mode = $('sa-console-mode').value;
+    const consoleNetworks = mode === 'custom' ? $('sa-console-custom').value.trim() || null : mode === 'any' ? 'any' : null;
+    if (mode === 'any' && !$('sa-proxies').value.trim() && !await ask('Open the console from anywhere?',
+      'Anyone who can reach this server can then see the sign-in page. They still need a password and two-step code.', { ok: 'Open from anywhere' })) return;
+    await api('server/network', { method: 'PUT', body: JSON.stringify({
+      homeUrl: $('sa-home-url').value.trim() || null, consoleNetworks, trustedProxies: $('sa-proxies').value.trim() || null }) });
     const r = await api('server/internet-address', { method: 'PUT', body: JSON.stringify({ url: $('sa-internet').value.trim() || null }) });
     $('sa-internet').value = r.internetUrl ?? '';
     state.server = await api('server');
-    toast('Saved. PCs pick up the new address at their next check-in.', 'ok');
+    await loadNetwork();
+    toast('Saved. PCs pick up new addresses at their next check-in.', 'ok');
   });
 
   $('copy-cmd').addEventListener('click', () => copyText($('r-cmd').textContent, 'Install command'));
@@ -5968,9 +6003,8 @@
     $('set-restart').value = state.settings.restartDeadlineHours;
     $('set-tray').checked = state.settings.showTrayIcon;
     if (state.server) {
-      $('sa-home').textContent = state.server.serverUrl;
       $('sa-port').textContent = state.server.agentPort ? String(state.server.agentPort) : 'Off';
-      $('sa-console').textContent = state.server.consoleNetworks === 'anywhere' ? 'Anywhere' : 'Your home network, Tailscale and VPN only';
+      loadNetwork();
       $('sa-internet').value = state.server.internetUrl ?? '';
       $('sa-internet').disabled = !isFullAdmin();
     }
