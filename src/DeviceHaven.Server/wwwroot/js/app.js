@@ -6054,7 +6054,7 @@
   });
 
   // Network settings: home address, where the console opens from, trusted proxies.
-  async function loadNetwork() {
+  async function loadServerAddresses() {
     const n = await api('server/network').catch(() => null);
     if (!n) return;
     state.network = n;
@@ -6092,7 +6092,7 @@
     const r = await api('server/internet-address', { method: 'PUT', body: JSON.stringify({ url: $('sa-internet').value.trim() || null }) });
     $('sa-internet').value = r.internetUrl ?? '';
     state.server = await api('server');
-    await loadNetwork();
+    await loadServerAddresses();
     toast('Saved. PCs pick up new addresses at their next check-in.', 'ok');
   });
 
@@ -6110,7 +6110,7 @@
     $('set-tray').checked = state.settings.showTrayIcon;
     if (state.server) {
       $('sa-port').textContent = state.server.agentPort ? String(state.server.agentPort) : 'Off';
-      loadNetwork();
+      loadServerAddresses();
       $('sa-internet').value = state.server.internetUrl ?? '';
       $('sa-internet').disabled = !isFullAdmin();
     }
