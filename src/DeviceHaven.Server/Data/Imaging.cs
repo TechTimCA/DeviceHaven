@@ -165,6 +165,10 @@ public sealed partial class Store
             ("$path", s.InstallPath), ("$isize", s.InstallSize), ("$isha", s.InstallSha256),
             ("$editions", JsonSerializer.Serialize(s.Editions.ToList(), ImagingJson.Default.ListWindowsEdition)), ("$now", Now), ("$by", Clip(s.AddedBy, 128)));
 
+    public void SetSourceBoot(Guid id, SourceBoot boot) =>
+        Execute("UPDATE imaging_sources SET boot = $boot WHERE id = $id",
+            ("$id", id.ToString()), ("$boot", JsonSerializer.Serialize(boot, ImagingJson.Default.SourceBoot)));
+
     public IReadOnlyList<WindowsSource> ListSources()
     {
         using var c = Db.Open();

@@ -2443,7 +2443,7 @@
     // Empty until an image has been built (its build makes the network boot files): say so in the box itself.
     $('net-image').replaceChildren(...(n.bootableImages.length
       ? n.bootableImages.map((i) => el('option', { value: i.id }, i.name))
-      : [el('option', { value: '' }, 'Build an image first; it shows here when the build is done')]));
+      : [el('option', { value: '' }, n.bootProblem ? 'No image has network boot files yet (see below)' : 'Build an image first; it shows here when the build is done')]));
     // A saved choice can point at an image that was since deleted or rebuilt: then show the first one, not a blank box.
     if (n.bootableImages.some((i) => i.id === n.settings.bootImageId)) $('net-image').value = n.settings.bootImageId;
     else if (n.bootableImages.length) $('net-image').value = n.bootableImages[0].id;
@@ -2451,8 +2451,8 @@
     $('net-ip').textContent = n.addresses.join(' or ') || 'this server\'s address';
     $('net-state').textContent = n.problem ? `Not running: ${n.problem}`
       : n.running ? `Running: answering on UDP port ${n.port}.`
-      : n.bootableImages.length ? 'Off.' : 'Build an image first: its build also makes the network boot files.';
-    $('net-state').className = `small ${n.problem ? 'warn' : n.running ? 'ok' : 'muted'}`;
+      : n.bootableImages.length ? 'Off.' : n.bootProblem ?? 'Build an image first: its build also makes the network boot files.';
+    $('net-state').className = `small ${n.problem || (n.bootProblem && !n.bootableImages.length) ? 'warn' : n.running ? 'ok' : 'muted'}`;
     const images = imaging?.images.filter((i) => i.builtVersion > 0) ?? [];
     $('net-sessions').replaceChildren(...n.sessions.map((sess) => {
       const h = sess.hello;

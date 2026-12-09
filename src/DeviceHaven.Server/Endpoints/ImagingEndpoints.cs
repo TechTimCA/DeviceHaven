@@ -439,9 +439,20 @@ public static partial class ImagingEndpoints
 
     // ---------- Network installs ----------
 
+    /// <summary>Why no image can start PCs from the network, or null when one can (or none is built yet).</summary>
+    internal static string? BootProblem(Store store, BootHelper helper)
+    {
+        var images = store.ListImages();
+        if (images.Any(i => i.Files.Any(f => f.Name == "boot.wim"))) return null;
+        if (helper.Current is null) return "This server doesn't have the network install program (DeviceHaven.Boot.exe). Reinstall or upgrade the server.";
+        var built = images.Where(i => i.BuiltVersion > 0).ToList();
+        if (built.Count == 0) return null;
+        return $"{string.Join(", ", built.Select(i => i.Name))} was built without network boot files. Click Build again: this version of the server adds them.";
+    }
+
     public static void MapNetworkBootAdmin(RouteGroupBuilder admin)
     {
-        admin.MapGet("/imaging/network", (NetworkBoot boot, Store store) => new
+        admin.MapGet("/imaging/network", (NetworkBoot boot, Store store, BootHelper helper) => new
         {
             settings = boot.Settings,
             running = boot.TftpRunning,
@@ -450,6 +461,7 @@ public static partial class ImagingEndpoints
             addresses = NetworkBoot.LocalAddresses(),
             sessions = boot.Sessions(),
             bootableImages = store.ListImages().Where(i => i.Files.Any(f => f.Name == "boot.wim") && i.Files.Any(f => f.Name == "bcd")).Select(i => new { i.Id, i.Name }),
+            bootProblem = BootProblem(store, helper),
         });
 
         admin.MapPut("/imaging/network", async (NetworkBootRequest request, NetworkBoot boot, Store store) =>
@@ -615,6 +627,22 @@ public static partial class ImagingEndpoints
         return Results.Ok(store.GetImage(imageId));
     }
 
+    /// <summary>The ISO's Windows PE and boot configuration, or null when it has none.</summary>
+    internal static SourceBoot? ReadBoot(WindowsMedia media)
+    {
+        if (!media.CanNetworkBoot) return null;
+        int bootIndex;
+        string bootSha, bcdSha;
+        using (var bootWim = media.Open(WindowsMedia.BootWim))
+        {
+            bootIndex = WimInfo.BootIndex(bootWim);
+            bootWim.Position = 0;
+            bootSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bootWim));
+        }
+        using (var bcd = media.Open(WindowsMedia.EfiBcd)) bcdSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bcd));
+        return new SourceBoot(media.Length(WindowsMedia.BootWim), bootSha, bootIndex, media.Length(WindowsMedia.EfiBcd), bcdSha);
+    }
+
     /// <summary>Sends an image to a PC to build (or just look inside). Null when sent; otherwise the reason it wasn't.</summary>
     internal static IResult? StartBuild(OsImage image, ImageBuildRequest request, string actor, Store store, AgentPackage agent, ImagingFiles files,
         BootHelper helper, CertificateProvider certs, ServerAddresses addresses)
@@ -622,6 +650,23 @@ public static partial class ImagingEndpoints
         var id = image.Id;
         if (image.Status is "building" or "inspecting") return AgentEndpoints.Error(409, "busy", "It's already being built.");
         if (store.GetSource(image.SourceId) is not { } source) return AgentEndpoints.Error(409, "no_source", "Its Windows ISO has been deleted.");
+        // An ISO added before network installs existed never had its Windows PE recorded: read it now, once.
+        if (!request.Inspect && source.Boot is null && source.CapturedFrom is null && helper.Current is not null && File.Exists(files.SourcePath(source.Id)))
+        {
+            try
+            {
+                using var media = new WindowsMedia(files.SourcePath(source.Id));
+                if (ReadBoot(media) is { } found)
+                {
+                    store.SetSourceBoot(source.Id, found);
+                    source = source with { Boot = found };
+                }
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or NotSupportedException or ArgumentException or InvalidOperationException)
+            {
+                // Built without network boot, as before; the Network installs card says why.
+            }
+        }
         var builder = store.ListDevices().FirstOrDefault(d => d.Id == request.DeviceId && !d.Revoked);
         if (builder is null || !builder.OsName.Contains("Windows", StringComparison.OrdinalIgnoreCase))
             return AgentEndpoints.Error(400, "builder", "Choose a Windows PC with the agent to build on.");

@@ -1044,6 +1044,9 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, on.StatusCode);
         var status = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network");
         Assert.True(status.GetProperty("running").GetBoolean());
+        Assert.Equal(imageId.ToString(), status.GetProperty("bootableImages")[0].GetProperty("id").GetString());
+        Assert.False(string.IsNullOrEmpty(status.GetProperty("bootableImages")[0].GetProperty("name").GetString()));
+        Assert.Equal(JsonValueKind.Null, status.GetProperty("bootProblem").ValueKind);
         var port = status.GetProperty("port").GetInt32();
 
         // TFTP: Microsoft's boot manager from the ISO, the builder's boot configuration and Windows PE. Never the install image.
