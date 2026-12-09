@@ -319,6 +319,9 @@ table.compact td:first-child { padding-left: 0; }
 .callout.warn { background: var(--warn-soft); color: color-mix(in srgb, var(--warn) 85%, var(--ink)); }
 .callout.ok { background: var(--ok-soft); color: var(--ok); }
 .callout.bad { background: var(--bad-soft); color: var(--bad); }
+.page-callout { margin: 0 0 16px; align-items: center; }
+.page-callout .callout-text { flex: 1; }
+.page-callout[hidden] { display: none; }
 .result-ok { color: var(--ok); }
 .result-bad { color: var(--bad); }
 .warn-check { color: var(--warn); font-weight: 560; }

@@ -103,12 +103,68 @@ public static class ConfigurationEndpoints
             return Results.NoContent();
         });
 
+        // PCs where Windows still downloads and installs updates by itself, so approvals here don't decide what installs.
+        admin.MapGet("/updates/control", (Store store) =>
+            new { selfInstalling = SelfInstalling(store).Select(d => new { d.Id, d.Hostname, Group = d.GroupName ?? "Everyone" }).ToList() });
+
+        // "Make DeviceHaven the only one": deploys Windows Update control to the groups of those PCs (adding them to an
+        // existing Windows Update control configuration if there is one). PCs left out of it on purpose stay left out.
+        admin.MapPost("/updates/control", (Store store) =>
+        {
+            var pcs = SelfInstalling(store);
+            if (pcs.Count == 0) return Results.Ok(new { devices = 0 });
+            var groups = pcs.Select(d => d.GroupId).Distinct().Where(Store.GroupInScope)
+                .Select(g => g.ToString(CultureInfo.InvariantCulture)).ToList();
+            var existing = store.ListConfigurations().FirstOrDefault(c => c.Type == ConfigurationTypes.WindowsUpdate && !c.Paused);
+            if (existing is null)
+            {
+                var targets = groups.Select(g => new ConfigurationTarget(TargetKinds.Group, g)).ToList();
+                store.SaveConfiguration(null, new ConfigurationSave("All PCs: Windows Update control", ConfigurationTypes.WindowsUpdate,
+                    new UpdatePolicy(WindowsManaged: true), targets,
+                    "Windows doesn't install updates on its own; only updates approved in DeviceHaven install."), AdminEndpoints.Actor!);
+            }
+            else
+            {
+                var have = existing.Targets.Where(t => t.Kind == TargetKinds.Group && !t.Exclude).Select(t => t.Id).ToHashSet();
+                var targets = existing.Targets
+                    .Concat(groups.Where(g => !have.Contains(g)).Select(g => new ConfigurationTarget(TargetKinds.Group, g))).ToList();
+                store.SaveConfiguration(existing.Id, new ConfigurationSave(existing.Name, existing.Type, existing.Settings, targets,
+                    existing.Description, existing.Paused, existing.Priority), AdminEndpoints.Actor!);
+            }
+            store.Audit(AdminEndpoints.Actor, "updates.control_taken", null,
+                $"Only DeviceHaven installs Windows updates on {pcs.Count} more PC{(pcs.Count == 1 ? "" : "s")}");
+            return Results.Ok(new { devices = pcs.Count });
+        });
+
         admin.MapDelete("/configurations/{id:long}", (long id, Store store) =>
         {
             if (store.GetConfiguration(id) is not { } c || !store.DeleteConfiguration(id)) return Results.NotFound();
             store.Audit(AdminEndpoints.Actor, "configuration.deleted", c.Name, "Its settings come off the PCs it was deployed to");
             return Results.NoContent();
         });
+    }
+
+    /// <summary>
+    /// PCs where Windows still installs updates on its own: no Windows Update control reaches them. A PC that a
+    /// Windows Update control configuration leaves out on purpose isn't counted.
+    /// </summary>
+    internal static List<DeviceSummary> SelfInstalling(Store store)
+    {
+        var controls = store.ListConfigurations().Where(c => c.Type == ConfigurationTypes.WindowsUpdate && !c.Paused).ToList();
+        var groupsManaged = store.ListGroups().Where(g => g.Policy.WindowsManaged).Select(g => g.Id).ToHashSet();
+        var needSmart = controls.Any(c => c.Targets.Any(t => t.Kind == TargetKinds.Smart));
+        var list = new List<DeviceSummary>();
+        foreach (var d in store.ListDevices().Where(d => !d.Revoked && Store.InScope(d.Id)))
+        {
+            if (groupsManaged.Contains(d.GroupId)) continue;
+            var smart = needSmart ? store.SmartGroupsOf(d.Id) : null;
+            if (controls.Any(c => Store.Targets(c, d.Id, d.GroupId, smart))) continue;
+            // Left out on purpose: the same configuration, with only its exclusions turned into inclusions, would reach it.
+            if (controls.Any(c => Store.Targets(c with { Targets = c.Targets.Where(t => t.Exclude).Select(t => t with { Exclude = false }).ToList() },
+                    d.Id, d.GroupId, smart))) continue;
+            list.Add(d);
+        }
+        return list;
     }
 
     private static IResult Save(long? id, ConfigurationRequest r, Store store, WifiSecrets wifi)

@@ -371,9 +371,10 @@
       <!-- Updates -->
       <section id="view-updates" class="view" hidden>
         <div class="page-head">
-          <div><h1>Updates</h1><p>Nothing installs until you or a <a href="#groups">group rule</a> approves it. Approved updates install at each PC's next check-in, or in its group's maintenance window.</p></div>
+          <div><h1>Updates</h1><p>DeviceHaven installs an update once you or a <a href="#groups">group rule</a> approves it, at each PC's next check-in or in its group's maintenance window. On PCs with Windows Update control, nothing else installs updates.</p></div>
           <div class="page-actions admin-only"><button type="button" class="btn" id="scan-all"><svg class="i"><use href="#i-scan-search"/></svg>Scan all PCs now</button></div>
         </div>
+        <div id="updates-self-installing" class="callout warn page-callout" hidden></div>
         <div class="card">
           <div class="card-head"><div><h2>App updates</h2><p class="muted small">From winget</p></div>
             <button type="button" class="btn small primary admin-only" id="approve-all-apps" hidden>Approve all app updates</button></div>

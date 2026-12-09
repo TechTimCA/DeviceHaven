@@ -1021,7 +1021,27 @@
     loadUpdates();
   }
 
+  // PCs where Windows still installs updates by itself: approving here doesn't decide what installs on them.
+  async function loadUpdateControl() {
+    const box = $('updates-self-installing');
+    const r = await api('updates/control').catch(() => null);
+    const pcs = r?.selfInstalling ?? [];
+    box.hidden = pcs.length === 0;
+    if (!pcs.length) return;
+    const names = pcs.slice(0, 5).map((d) => d.hostname).join(', ') + (pcs.length > 5 ? ` and ${pcs.length - 5} more` : '');
+    box.replaceChildren(icon('circle-alert', 'sm'),
+      el('span', { class: 'callout-text' }, el('strong', {}, `Windows still installs updates by itself on ${plural(pcs.length, 'PC')}`),
+        ` (${names}). Approvals here don't stop it. Turn on Windows Update control so only updates you approve install, and the update buttons in Windows Settings are switched off.`),
+      isFullAdmin() ? el('button', { type: 'button', class: 'btn small primary', onclick: async () => {
+        if (!await ask('Only install approved updates?', `Windows stops installing updates by itself on ${plural(pcs.length, 'PC')}, and the update buttons in Settings are switched off. From then on only updates you approve here, or a group rule approves, install. Defender's virus definitions keep updating.`, { ok: 'Turn on' })) return;
+        const res = await api('updates/control', { method: 'POST' });
+        toast(`Windows Update control is on for ${plural(res.devices, 'PC')}. Each PC picks it up at its next check-in.`, 'ok');
+        loadUpdateControl();
+      } }, 'Turn on Windows Update control') : null);
+  }
+
   async function loadUpdates() {
+    loadUpdateControl();
     state.updates = await api('updates');
     const apps = state.updates.filter((u) => u.kind === 'app');
     const wins = state.updates.filter((u) => u.kind === 'windows');

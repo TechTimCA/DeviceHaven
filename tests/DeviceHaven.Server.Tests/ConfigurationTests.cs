@@ -47,6 +47,52 @@ public sealed class ConfigurationTests : IDisposable
     private UpdatePolicy Effective(Guid id) => Store.GetDeviceGroup(id).Policy;
 
     [Fact]
+    public async Task Updates_page_lists_pcs_where_windows_installs_updates_itself_and_takes_them_over()
+    {
+        var a = await EnrollAsync("SELF-A");
+        var b = await EnrollAsync("SELF-B");
+        var c = await EnrollAsync("SELF-C");
+        var lab = (await (await _admin.PostAsJsonAsync("/api/admin/groups", new { name = "Lab" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        await _admin.PutAsJsonAsync($"/api/admin/devices/{b}/group", new { groupId = lab });
+
+        async Task<List<string>> SelfInstalling() =>
+            (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/updates/control")).GetProperty("selfInstalling")
+                .EnumerateArray().Select(d => d.GetProperty("hostname").GetString()!).Order().ToList();
+
+        Assert.Equal(["SELF-A", "SELF-B", "SELF-C"], await SelfInstalling());
+
+        // A Windows Update control already aimed at PC-A only, leaving PC-C out on purpose.
+        var control = await CreateAsync(new
+        {
+            name = "Updates", type = "windows-update", settings = new { },
+            targets = new object[] { new { kind = "device", id = a.ToString() }, new { kind = "device", id = c.ToString(), exclude = true } },
+        });
+        Assert.Equal(["SELF-B"], await SelfInstalling());
+
+        using (var viewer = _factory.CreateAdminClient(Security.Roles.Viewer))
+            Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsync("/api/admin/updates/control", null)).StatusCode);
+
+        var took = await _admin.PostAsync("/api/admin/updates/control", null);
+        Assert.Equal(1, (await took.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("devices").GetInt32());
+        Assert.Empty(await SelfInstalling());
+        Assert.True(Effective(b).WindowsManaged);
+        Assert.False(Effective(c).WindowsManaged);   // still left out, as chosen
+        Assert.Single(Store.ListConfigurations(), x => x.Type == ConfigurationTypes.WindowsUpdate);
+        Assert.Contains(Store.GetConfiguration(control)!.Targets, t => t.Kind == TargetKinds.Group && t.Id == lab.ToString() && !t.Exclude);
+    }
+
+    [Fact]
+    public async Task Taking_over_updates_with_no_control_yet_creates_one_for_every_group()
+    {
+        var a = await EnrollAsync("NEW-A");
+        Assert.False(Effective(a).WindowsManaged);
+        await _admin.PostAsync("/api/admin/updates/control", null);
+        var config = Assert.Single(Store.ListConfigurations(), x => x.Type == ConfigurationTypes.WindowsUpdate);
+        Assert.Contains(config.Targets, t => t.Kind == TargetKinds.Group && t.Id == "1");
+        Assert.True(Effective(a).WindowsManaged);
+    }
+
+    [Fact]
     public async Task Picked_pcs_can_be_added_to_or_left_out_of_a_configuration()
     {
         var a = await EnrollAsync("PICK-A");
