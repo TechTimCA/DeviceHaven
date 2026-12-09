@@ -6,6 +6,9 @@ using Microsoft.Data.Sqlite;
 
 namespace DeviceHaven.Server.Data;
 
+/// <summary>An enrolment code as the console lists it: never the code itself.</summary>
+public sealed record EnrollmentCodeInfo(string Id, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt, string? Note, int MaxUses, int Uses, DateTimeOffset? LastUsedAt, string? LastUsedBy);
+
 public sealed record DeviceSummary(
     Guid Id,
     string Hostname,
@@ -69,6 +72,40 @@ public sealed partial class Store
         cmd.Parameters.AddWithValue("$n", (object?)note ?? DBNull.Value);
         cmd.ExecuteNonQuery();
         return (code, expires);
+    }
+
+    /// <summary>
+    /// Codes made in the last two weeks (not the ones imaging makes), with how many PCs used each. A code that's
+    /// still unused usually means a PC was given the agent but can't reach this server.
+    /// </summary>
+    public IReadOnlyList<EnrollmentCodeInfo> ListEnrollmentCodes()
+    {
+        using var c = _db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT code_hash, created_at, expires_at, note, max_uses, uses, used_at, used_by FROM enrollment_codes
+            WHERE image_id IS NULL AND created_at >= $since ORDER BY created_at DESC LIMIT 100
+            """;
+        cmd.Parameters.AddWithValue("$since", _time.GetUtcNow().AddDays(-14).ToString("O", CultureInfo.InvariantCulture));
+        using var r = cmd.ExecuteReader();
+        var list = new List<EnrollmentCodeInfo>();
+        static DateTimeOffset At(string s) => DateTimeOffset.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        while (r.Read())
+            list.Add(new EnrollmentCodeInfo(r.GetString(0)[..16], At(r.GetString(1)), At(r.GetString(2)), r.IsDBNull(3) ? null : r.GetString(3),
+                r.GetInt32(4), r.GetInt32(5), r.IsDBNull(6) ? null : At(r.GetString(6)), r.IsDBNull(7) ? null : r.GetString(7)));
+        return list;
+    }
+
+    /// <summary>Stops a code working (by the id the list gives).</summary>
+    public bool CancelEnrollmentCode(string id)
+    {
+        if (id.Length != 16 || !id.All(Uri.IsHexDigit)) return false;
+        using var c = _db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE enrollment_codes SET expires_at = $now WHERE substr(code_hash, 1, 16) = $id AND expires_at > $now";
+        cmd.Parameters.AddWithValue("$id", id.ToUpperInvariant());
+        cmd.Parameters.AddWithValue("$now", Now);
+        return cmd.ExecuteNonQuery() > 0;
     }
 
     /// <summary>

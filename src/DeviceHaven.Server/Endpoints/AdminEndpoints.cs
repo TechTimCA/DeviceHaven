@@ -318,6 +318,15 @@ public static class AdminEndpoints
             static string? Trim(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
         });
 
+        admin.MapGet("/enrollment-codes", (Store store) => store.ListEnrollmentCodes());
+
+        admin.MapDelete("/enrollment-codes/{id}", (string id, Store store) =>
+        {
+            if (!store.CancelEnrollmentCode(id)) return Results.NotFound();
+            store.Audit(Actor, "enrollment_code.cancelled", id);
+            return Results.NoContent();
+        });
+
         admin.MapPost("/enrollment-codes", (CreateEnrollmentCodeRequest request, Store store,
             CertificateProvider certs, IOptions<ServerOptions> options, ServerAddresses addresses) =>
         {

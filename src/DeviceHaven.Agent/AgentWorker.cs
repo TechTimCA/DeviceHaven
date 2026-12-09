@@ -110,6 +110,8 @@ public sealed class AgentWorker : BackgroundService
                 failures++;
                 wait = Backoff(failures);
                 _log.LogWarning(ex, "Check-in failed ({Failures} in a row). Next try in {Wait}.", failures, wait);
+                var problem = ConnectionProblems.Describe(ex, _store.LoadConfig().ServerUrl);
+                try { _store.Update(s => s.ConnectionProblem = problem); } catch (IOException) { }
             }
 
             try
@@ -267,6 +269,7 @@ public sealed class AgentWorker : BackgroundService
             if (inventory is not null) s.ForceInventory = false;
             s.Settings = response.Settings.Normalize();
             s.LastCheckInAt = DateTimeOffset.UtcNow;
+            s.ConnectionProblem = null;
             if (sendUpdates) s.AcceptedUpdatesHash = request.UpdatesHash;
             if (response.UpdatesRequested) s.AcceptedUpdatesHash = null;   // send the full list next time
             s.LastEscrowHash = escrowHash;

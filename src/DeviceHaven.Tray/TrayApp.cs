@@ -527,6 +527,7 @@ internal sealed unsafe class TrayApp
               $"This PC: {s.DeviceName}\n" +
               $"Server: {s.ServerUrl ?? "not set"}\n" +
               $"Last check-in: {(s.LastCheckIn is { } l ? Ago(l) : "never")}\n" +
+              (s.ConnectionProblem is { } problem ? $"\nWhy it can't connect: {problem}\n\n" : "") +
               (s.Restart is { Initiated: false } r ? $"Restart needed by {Local(r.Deadline)}\n" : "") +
               "\nRecent notifications:\n" +
               (s.Notifications.Count == 0

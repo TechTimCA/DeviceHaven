@@ -50,7 +50,8 @@ public sealed record TrayStatus(
     IReadOnlyList<CatalogApp>? SelfService = null,
     IReadOnlyList<string>? AppsInProgress = null,
     bool Updating = false,
-    TrayRemoteRequest? RemoteRequest = null);
+    TrayRemoteRequest? RemoteRequest = null,
+    string? ConnectionProblem = null);
 
 public sealed record TrayReply(bool Ok, string? Message, TrayStatus? Status);
 

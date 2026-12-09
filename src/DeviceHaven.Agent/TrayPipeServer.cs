@@ -145,6 +145,7 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             state.SelfService,
             state.AppsInProgress.ToList(),
             state.AgentUpdating,
-            state.RemoteRequest);
+            state.RemoteRequest,
+            connected ? null : state.ConnectionProblem);
     }
 }

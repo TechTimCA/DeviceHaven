@@ -311,6 +311,7 @@
     if (view === 'audit') loadAudit();
     if (view === 'settings') { fillSettings(); loadAgentUpdates().catch(() => {}); }
     if (view === 'updates') loadUpdates();
+    if (view === 'add') loadCodes();
     if (view === 'people') loadPeople();
     if (view === 'groups') loadGroups();
     if (view === 'alerts') loadAlerts();
@@ -5923,7 +5924,36 @@
     $('code-result').hidden = false;
     $('code-wait').hidden = true;
     toast('Code created. Copy the install command now: the code can\'t be shown again.', 'ok');
+    loadCodes();
   });
+
+  // Codes handed out recently, and whether a PC ever used them.
+  async function loadCodes() {
+    const codes = await api('enrollment-codes').catch(() => []);
+    $('codes-card').hidden = codes.length === 0;
+    const now = Date.now();
+    $('codes').replaceChildren(...codes.map((c) => {
+      const expired = new Date(c.expiresAt).getTime() <= now;
+      const unused = c.uses === 0;
+      const status = c.uses >= c.maxUses ? el('span', { class: 'pill ok' }, 'Used')
+        : unused && expired ? el('span', { class: 'pill failed', title: 'No PC enrolled with this code before it expired. If you installed the agent with it, that PC couldn\'t reach the server.' }, 'Expired, never used')
+        : expired ? el('span', { class: 'pill paused' }, 'Expired')
+        : unused && now - new Date(c.createdAt).getTime() > 30 * 60_000
+          ? el('span', { class: 'pill warn', title: 'Made over 30 minutes ago and no PC has used it yet. If you already installed the agent with it, that PC can\'t reach the server.' }, 'Not used yet')
+          : el('span', { class: 'pill' }, 'Waiting');
+      return el('tr', {},
+        el('td', { class: 'name' }, c.note || 'No note'),
+        el('td', {}, ago(c.createdAt)),
+        el('td', { title: c.lastUsedBy ? `Last used by ${c.lastUsedBy}` : '' }, `${c.uses} of ${c.maxUses}${c.lastUsedBy ? ` (${c.lastUsedBy})` : ''}`),
+        el('td', {}, status),
+        el('td', { class: 'actions-cell' }, expired || c.uses >= c.maxUses ? null : el('button', { type: 'button', class: 'btn small', onclick: async () => {
+          if (!await ask('Cancel this code?', 'PCs that haven\'t enrolled with it yet won\'t be able to.', { ok: 'Cancel code', danger: true })) return;
+          await api(`enrollment-codes/${c.id}`, { method: 'DELETE' });
+          toast('Code cancelled.', 'ok');
+          loadCodes();
+        } }, 'Cancel')));
+    }));
+  }
 
   async function copyText(text, what) {
     try { await navigator.clipboard.writeText(text); toast(`${what} copied.`, 'ok'); }

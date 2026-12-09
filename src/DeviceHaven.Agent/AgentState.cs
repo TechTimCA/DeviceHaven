@@ -49,6 +49,9 @@ public sealed class AgentStateData
     public bool ForceDefender { get; set; }
     public DateTimeOffset? LastCheckInAt { get; set; }
 
+    /// <summary>Why the last check-in failed, in plain words for the tray; cleared when one works.</summary>
+    public string? ConnectionProblem { get; set; }
+
     /// <summary>Results of finished commands, kept until the server has them.</summary>
     public List<CommandResult> PendingResults { get; set; } = [];
 

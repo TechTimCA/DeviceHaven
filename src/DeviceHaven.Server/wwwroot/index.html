@@ -450,6 +450,14 @@
             <p class="muted small">Run <strong>DeviceHaven-Agent.msi</strong> on the PC and enter the server address, fingerprint and code when asked.</p>
           </div>
         </div>
+        <div class="card" id="codes-card" hidden>
+          <div class="card-head"><div><h2>Codes from the last two weeks</h2>
+            <p class="muted small">A code no PC has used usually means the agent was installed but can't reach this server. On that PC, hover over the DeviceHaven icon by the clock to see why.</p></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Note</th><th>Made</th><th>Used</th><th>Status</th><th></th></tr></thead>
+            <tbody id="codes"></tbody>
+          </table></div>
+        </div>
       </section>
 
       <!-- Groups -->
