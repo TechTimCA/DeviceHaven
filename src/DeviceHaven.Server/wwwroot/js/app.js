@@ -3465,6 +3465,24 @@
     });
   }
 
+  async function openReimage(d) {
+    if (!imaging) imaging = await api('imaging');
+    const images = imaging.images.filter((i) => i.builtVersion > 0);
+    if (!images.length) { showNotice('Build an image first on the Imaging page.'); return; }
+    const net = await api('imaging/network').catch(() => null);
+    if (!net?.settings.enabled) { showNotice('Turn on Network installs on the Imaging page first: the PC installs the image from the network.'); return; }
+    const pick = el('select', {}, ...images.map((i) => el('option', { value: i.id }, i.name)));
+    const warn = el('select', {}, ...[[0, 'None: restart now'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']]
+      .map(([v, t]) => el('option', { value: v, selected: v === 5 }, t)));
+    confirmByName(d, `Install an image on ${d.hostname}`, [
+      'The PC restarts from the network and installs the image with nobody at it. Everything on it is erased: files, apps and settings.',
+      'It keeps its name and group, and replaces this entry in the console when it enrols again. It must be plugged in by cable on a network that starts PCs from this server, and start in UEFI mode.',
+    ], 'Erase and install', async (confirm) => {
+      await api(`devices/${d.id}/reimage`, { method: 'POST', body: JSON.stringify({ imageId: pick.value, confirm, warningMinutes: Number(warn.value) }) });
+      toast(`${d.hostname} restarts from the network ${isOnline(d) ? 'shortly' : 'when it next checks in'} and installs ${pick.selectedOptions[0].textContent}. Follow it under Network installs on the Imaging page.`, 'ok');
+    }, el('div', {}, el('label', {}, 'Image', pick), el('label', {}, 'Warning for the person using it', warn)));
+  }
+
   async function openCapture(d) {
     if (!imaging) imaging = await api('imaging');
     const isos = imaging.sources.filter((s) => !s.capturedFrom);
@@ -4444,7 +4462,7 @@
 
   async function openRestart(ids = null) {
     await pcCheckboxes('restart-targets', ids);
-    openDrawer($('restart-form'), ids?.length === 1 ? `Restart ${hostOf(ids[0])}` : 'Ask PCs to restart');
+    openDrawer($('restart-form'), ids?.length === 1 ? `Restart ${hostOf(ids[0])}` : 'Restart PCs');
   }
 
   $('message-form').addEventListener('submit', async (e) => {
@@ -4462,10 +4480,25 @@
     e.preventDefault();
     const deviceIds = chosenDevices('restart-targets');
     if (deviceIds && deviceIds.length === 0) { showNotice('Pick at least one PC.'); return; }
+    const force = $('restart-how').value === 'force';
+    const warn = Number($('restart-warn').value);
+    if (force && !await ask(`Force ${deviceIds?.length === 1 ? hostOf(deviceIds[0]) : deviceIds ? plural(deviceIds.length, 'PC') : 'every PC'} to restart?`,
+      warn === 0 ? 'It restarts straight away. Anything unsaved is lost.' : `It restarts ${warn === 60 ? 'in an hour' : `in ${plural(warn, 'minute')}`} whatever the user does. Anything unsaved is lost.`,
+      { ok: 'Force restart', danger: true })) return;
     const r = await api('commands/broadcast', { method: 'POST', body: JSON.stringify({
-      kind: 'restart.request', deadlineMinutes: Number($('restart-within').value), message: $('restart-reason').value.trim() || null, deviceIds }) });
+      kind: 'restart.request', deadlineMinutes: Number($('restart-within').value), forceInMinutes: force ? warn : null,
+      message: $('restart-reason').value.trim() || null, deviceIds }) });
     closeDrawer();
-    toast(`Restart requested on ${plural(r.devices, 'PC')}.`, 'ok');
+    toast(force ? `Forced restart sent to ${plural(r.devices, 'PC')}. Online PCs restart ${warn === 0 ? 'now' : 'after the warning'}; others when they next check in.`
+      : `Restart requested on ${plural(r.devices, 'PC')}.`, 'ok');
+  });
+  $('restart-how').addEventListener('change', () => {
+    const force = $('restart-how').value === 'force';
+    $('restart-ask-note').hidden = force;
+    $('restart-within-wrap').hidden = force;
+    $('restart-force-note').hidden = !force;
+    $('restart-warn-wrap').hidden = !force;
+    $('restart-form').querySelector('button[type=submit]').textContent = force ? 'Force restart' : 'Request restart';
   });
 
   // ---------- Device details ----------
@@ -5717,7 +5750,7 @@
         admin ? el('button', { type: 'button', class: 'btn', onclick: () => scanDevice(d) }, icon('scan-search'), 'Scan now') : null,
         moreMenu((b) => [
           admin ? { label: 'Send message', icon: 'message-square', onclick: () => openMessage([d.id]) } : null,
-          admin ? { label: 'Request restart', icon: 'rotate-ccw', onclick: () => openRestart([d.id]) } : null,
+          admin ? { label: 'Restart', icon: 'rotate-ccw', onclick: () => openRestart([d.id]) } : null,
           admin ? { label: 'Install an app', icon: 'download', onclick: () => openAppJob([d.id]) } : null,
           admin ? { label: 'Open PowerShell', icon: 'square-terminal', onclick: () => openLive(d, 'term') } : null,
           admin ? { label: 'Browse files', icon: 'hard-drive', onclick: () => openLive(d, 'files') } : null,
@@ -5733,6 +5766,7 @@
           admin ? { label: 'Give admin rights for a while', icon: 'shield', onclick: () => openGrant(d, inv) } : null,
           admin ? { label: d.lostAt ? 'Lost mode is on' : 'Lost or stolen', icon: 'lock', onclick: () => openLost(d, sec) } : null,
           admin && isWindowsPc(d) ? { label: 'Reinstall Windows, keeping files', icon: 'rotate-ccw', onclick: () => openRefresh(d) } : null,
+          admin && isWindowsPc(d) ? { label: 'Install an image (erases the PC)', icon: 'disc-3', onclick: () => openReimage(d) } : null,
           admin && isWindowsPc(d) ? { label: 'Capture for an image', icon: 'disc-3', onclick: () => openCapture(d) } : null,
           admin ? { label: 'Remove device', icon: 'trash-2', danger: true, onclick: () => removeDevice(d) } : null,
           !admin ? { label: 'Read-only access', disabled: true } : null,

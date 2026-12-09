@@ -2070,8 +2070,24 @@
           <div class="row-actions left"><button type="submit" class="btn primary"><svg class="i"><use href="#i-send"/></svg>Send message</button><span id="msg-sent" class="ok" hidden></span></div>
         </form>
         <form class="dest-form" id="restart-form">
-          <p class="muted small">Users get a notice with Restart now or Later. At the deadline the PC restarts by itself, after a 10-minute warning.</p>
-          <label>Restart deadline
+          <label>How
+            <select id="restart-how">
+              <option value="ask" selected>Ask the user (they can choose Later until the deadline)</option>
+              <option value="force">Force a restart</option>
+            </select>
+          </label>
+          <p class="muted small" id="restart-ask-note">Users get a notice with Restart now or Later. At the deadline the PC restarts by itself, after a 10-minute warning.</p>
+          <p class="muted small warn" id="restart-force-note" hidden>The PC restarts after the warning whatever the user is doing. Unsaved work is lost.</p>
+          <label id="restart-warn-wrap" hidden>Warning before it restarts
+            <select id="restart-warn">
+              <option value="0">None: restart now</option>
+              <option value="1">1 minute</option>
+              <option value="5" selected>5 minutes</option>
+              <option value="15">15 minutes</option>
+              <option value="60">1 hour</option>
+            </select>
+          </label>
+          <label id="restart-within-wrap">Restart deadline
             <select id="restart-within">
               <option value="30">30 minutes</option>
               <option value="120">2 hours</option>

@@ -16,6 +16,9 @@ public interface ISystemActions
 
     /// <summary>Whether anyone is signed in (locked or not).</summary>
     bool SomeoneSignedIn { get; }
+
+    /// <summary>Makes the next start-up (only) use the network entry. Null when set; otherwise why not.</summary>
+    string? StartFromNetworkOnce();
 }
 
 public sealed class SystemActions(ILogger<SystemActions> log) : ISystemActions
@@ -46,5 +49,30 @@ public sealed class SystemActions(ILogger<SystemActions> log) : ISystemActions
         psi.ArgumentList.Add(reason);
         using var p = Process.Start(psi);
         log.LogInformation("{What} scheduled in {Seconds} seconds", what == "/s" ? "Shutdown" : "Restart", seconds);
+    }
+
+    public string? StartFromNetworkOnce()
+    {
+        if (!OperatingSystem.IsWindows()) return "Starting from the network needs Windows.";
+        var bcdedit = Path.Combine(Environment.SystemDirectory, "bcdedit.exe");
+        var (code, output) = Bcdedit(bcdedit, "/enum", "firmware");
+        if (code != 0) return $"This PC's start-up list couldn't be read ({output.Trim()}). Older PCs in BIOS (legacy) mode can't be started from the network this way: start it with F12.";
+        var entries = DeviceHaven.Shared.FirmwareBoot.Parse(output);
+        if (DeviceHaven.Shared.FirmwareBoot.NetworkEntry(entries) is not { } network)
+            return "This PC has no network start-up option. Turn on network boot (PXE) in its UEFI settings, or start it from the network with F12.";
+        (code, output) = Bcdedit(bcdedit, "/set", "{fwbootmgr}", "bootsequence", network.Id);
+        if (code != 0) return $"Couldn't set the next start-up to the network: {output.Trim()}";
+        log.LogInformation("Next start-up set to {Entry}", network.Description);
+        return null;
+    }
+
+    private static (int Code, string Output) Bcdedit(string file, params string[] args)
+    {
+        var psi = new ProcessStartInfo(file) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi)!;
+        var output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+        p.WaitForExit(30_000);
+        return (p.ExitCode, output);
     }
 }

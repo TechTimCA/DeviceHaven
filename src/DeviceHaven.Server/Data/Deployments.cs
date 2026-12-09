@@ -37,7 +37,7 @@ public sealed record SetupRun(Guid DeviceId, string Hostname, Guid ImageId, stri
 /// installing it needs nobody to type anything.
 /// </summary>
 public sealed record PrestagedPc(Guid Id, string? Serial, string? Mac, string? Name, long? GroupId, Guid? ImageId, string? Note,
-    DateTimeOffset CreatedAt, Guid? UsedBy, DateTimeOffset? UsedAt);
+    DateTimeOffset CreatedAt, Guid? UsedBy, DateTimeOffset? UsedAt, Guid? Replaces = null);
 
 /// <summary>A reference PC being captured: prepared (Sysprep), then started from the network to send its Windows in.</summary>
 public sealed record CaptureJob(Guid Id, Guid DeviceId, string Hostname, string? Serial, string? Mac, Guid BaseSourceId, string Status, string? Message,
@@ -293,9 +293,9 @@ public sealed partial class Store
         new string((mac ?? "").Where(char.IsAsciiHexDigit).Select(char.ToUpperInvariant).ToArray()) is { Length: 12 } m ? m : null;
 
     public void SavePrestaged(PrestagedPc pc) => Execute("""
-        INSERT OR REPLACE INTO prestaged_pcs (id, serial, mac, name, group_id, image_id, note, created_at, used_by, used_at)
-        VALUES ($id, $s, $m, $n, $g, $i, $note, $at, $by, $used)
-        """, ("$id", pc.Id.ToString()), ("$s", (object?)CleanSerial(pc.Serial) ?? DBNull.Value), ("$m", (object?)CleanMac(pc.Mac) ?? DBNull.Value),
+        INSERT OR REPLACE INTO prestaged_pcs (id, serial, mac, name, group_id, image_id, note, created_at, used_by, used_at, replaces)
+        VALUES ($id, $s, $m, $n, $g, $i, $note, $at, $by, $used, $rep)
+        """, ("$rep", (object?)pc.Replaces?.ToString() ?? DBNull.Value), ("$id", pc.Id.ToString()), ("$s", (object?)CleanSerial(pc.Serial) ?? DBNull.Value), ("$m", (object?)CleanMac(pc.Mac) ?? DBNull.Value),
         ("$n", (object?)pc.Name ?? DBNull.Value), ("$g", (object?)pc.GroupId ?? DBNull.Value), ("$i", (object?)pc.ImageId?.ToString() ?? DBNull.Value),
         ("$note", (object?)Clip(pc.Note, 200) ?? DBNull.Value), ("$at", pc.CreatedAt.ToString("O", CultureInfo.InvariantCulture)),
         ("$by", (object?)pc.UsedBy?.ToString() ?? DBNull.Value), ("$used", (object?)pc.UsedAt?.ToString("O", CultureInfo.InvariantCulture) ?? DBNull.Value));
@@ -304,13 +304,14 @@ public sealed partial class Store
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, serial, mac, name, group_id, image_id, note, created_at, used_by, used_at FROM prestaged_pcs ORDER BY created_at DESC";
+        cmd.CommandText = "SELECT id, serial, mac, name, group_id, image_id, note, created_at, used_by, used_at, replaces FROM prestaged_pcs ORDER BY created_at DESC";
         using var r = cmd.ExecuteReader();
         var list = new List<PrestagedPc>();
         while (r.Read())
             list.Add(new PrestagedPc(Guid.Parse(r.GetString(0)), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
                 r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetInt64(4), r.IsDBNull(5) ? null : Guid.Parse(r.GetString(5)),
-                r.IsDBNull(6) ? null : r.GetString(6), ParseDate(r, 7)!.Value, r.IsDBNull(8) ? null : Guid.Parse(r.GetString(8)), ParseDate(r, 9)));
+                r.IsDBNull(6) ? null : r.GetString(6), ParseDate(r, 7)!.Value, r.IsDBNull(8) ? null : Guid.Parse(r.GetString(8)), ParseDate(r, 9),
+                r.IsDBNull(10) ? null : Guid.Parse(r.GetString(10))));
         return list;
     }
 
@@ -322,7 +323,9 @@ public sealed partial class Store
         var all = ListPrestaged();
         var s = CleanSerial(serial);
         var m = macs.Select(CleanMac).OfType<string>().ToHashSet();
-        return all.FirstOrDefault(p => s is not null && p.Serial == s) ?? all.FirstOrDefault(p => p.Mac is not null && m.Contains(p.Mac));
+        // A reinstall pushed from the console wins over an older pre-staged entry for the same PC.
+        var ordered = all.OrderByDescending(p => p.Replaces is not null).ToList();
+        return ordered.FirstOrDefault(p => s is not null && p.Serial == s) ?? ordered.FirstOrDefault(p => p.Mac is not null && m.Contains(p.Mac));
     }
 
     /// <summary>
@@ -331,11 +334,23 @@ public sealed partial class Store
     /// </summary>
     public void ApplyPrestaged(Guid deviceId, InventorySnapshot inventory, IEnumerable<string> macs)
     {
-        if (FindPrestaged(inventory.SerialNumber, macs) is not { } pc || pc.UsedBy == deviceId) return;
+        if (FindPrestaged(inventory.SerialNumber, macs) is not { } pc || pc.UsedBy == deviceId || pc.Replaces == deviceId) return;
         if (GetSetupRun(deviceId) is null && !EnrolledFromImage(deviceId)) return;
         if (pc.GroupId is { } group && ListGroups().Any(g => g.Id == group)) SetDeviceGroup(deviceId, group);
-        SavePrestaged(pc with { UsedBy = deviceId, UsedAt = Time.GetUtcNow() });
         Audit("image setup", "imaging.prestaged_matched", inventory.Hostname, pc.Serial ?? pc.Mac);
+        // A reinstall pushed from the console: the new entry takes the old one's place, and the one-off entry goes.
+        if (pc.Replaces is { } old && old != deviceId)
+        {
+            if (GetDevice(old)?.Device is { } before)
+            {
+                if (before.DisplayName is { } shown) SetDisplayName(deviceId, shown);
+                RevokeDevice(old);
+                Audit("image setup", "device.reinstalled", inventory.Hostname, $"replaces the entry from {before.EnrolledAt:yyyy-MM-dd}");
+            }
+            DeletePrestaged(pc.Id);
+            return;
+        }
+        SavePrestaged(pc with { UsedBy = deviceId, UsedAt = Time.GetUtcNow() });
     }
 
     /// <summary>Whether this PC enrolled with a code made for an image (and so was just installed).</summary>

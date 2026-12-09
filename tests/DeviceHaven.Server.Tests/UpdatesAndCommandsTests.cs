@@ -74,6 +74,18 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task A_forced_restart_carries_its_warning_and_old_agents_still_restart_soon()
+    {
+        using var admin = _factory.CreateAdminClient();
+        var bad = await admin.PostAsJsonAsync("/api/admin/commands/broadcast", new { kind = "restart.request", forceInMinutes = 90 });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        var (payload, error) = DeviceHaven.Server.Endpoints.AdminEndpoints.BuildPayload(CommandKinds.RequestRestart, null, null, 240, 0);
+        Assert.Null(error);
+        var restart = System.Text.Json.JsonSerializer.Deserialize(payload!, ProtocolJson.Default.RestartPayload)!;
+        Assert.Equal((0, 5), (restart.ForceInMinutes, restart.DeadlineMinutes));
+    }
+
     internal sealed class FakeSystem : ISystemActions
     {
         public List<TimeSpan> Restarts { get; } = [];
@@ -82,6 +94,9 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         public List<TimeSpan> Shutdowns { get; } = [];
         public bool SomeoneSignedIn { get; set; }
         public void Shutdown(TimeSpan delay, string message) => Shutdowns.Add(delay);
+        public string? NetworkProblem { get; set; }
+        public int NetworkStarts { get; private set; }
+        public string? StartFromNetworkOnce() { if (NetworkProblem is null) NetworkStarts++; return NetworkProblem; }
     }
 
     internal sealed class Collector : IInventoryCollector

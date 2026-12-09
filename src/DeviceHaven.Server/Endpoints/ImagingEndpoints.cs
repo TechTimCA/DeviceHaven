@@ -17,6 +17,7 @@ public sealed record DriverPackRequest(string? Name, IReadOnlyList<string>? Mode
 
 public sealed record CaptureRequest(Guid SourceId, string? Confirm);
 
+public sealed record ReimageRequest(Guid ImageId, string? Confirm, int WarningMinutes = 5);
 public sealed record PrestageRequest(string? Serial, string? Mac, string? Name, long? GroupId, Guid? ImageId, string? Note);
 public sealed record ImageBuildRequest(Guid DeviceId, bool Inspect = false);
 
@@ -452,6 +453,41 @@ public static partial class ImagingEndpoints
 
     public static void MapNetworkBootAdmin(RouteGroupBuilder admin)
     {
+        // Install an image on a PC that's already here: it starts from the network once and installs with nobody
+        // at it, keeping its name and group. The new install replaces the old entry when it enrols.
+        admin.MapPost("/devices/{id:guid}/reimage", (Guid id, ReimageRequest request, Store store, NetworkBoot boot, ImagingFiles files) =>
+        {
+            if (store.GetDevice(id) is not { Device: { Revoked: false } device } detail) return Results.NotFound();
+            if (!string.Equals(request.Confirm?.Trim(), device.Hostname, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(request.Confirm?.Trim(), device.DisplayName, StringComparison.OrdinalIgnoreCase))
+                return AgentEndpoints.Error(400, "confirm", $"Type the PC's name, {device.DisplayName ?? device.Hostname}, to confirm.");
+            if (!device.OsName.Contains("Windows", StringComparison.OrdinalIgnoreCase)) return AgentEndpoints.Error(409, "windows", "Only Windows PCs can be reinstalled this way.");
+            if (device.ScriptsAllowed == false)
+                return AgentEndpoints.Error(409, "scripts_off", "This PC was installed with remote scripts turned off, so it won't reinstall itself remotely.");
+            if (request.WarningMinutes is < 0 or > 60) return AgentEndpoints.Error(400, "warning", "The warning must be between 0 and 60 minutes.");
+            if (store.GetImage(request.ImageId) is not { } image) return AgentEndpoints.Error(400, "image", "Choose an image.");
+            if (image.BuiltVersion == 0 || !File.Exists(Path.Combine(files.BuiltDir(image.Id), "install.wim")))
+                return AgentEndpoints.Error(409, "not_built", $"Build {image.Name} first.");
+            if (!boot.Settings.Enabled || boot.Settings.BootImageId is null)
+                return AgentEndpoints.Error(409, "network_off", "Turn on Network installs on the Imaging page first: the PC installs the image from the network.");
+            // Placeholder serials ("To be filled by O.E.M.") are shared by many PCs: match those by network address only.
+            var serial = Store.CleanSerial(detail.Inventory?.SerialNumber) is { } sn && !Regex.IsMatch(sn, "OEM|DEFAULT|TOBEFILLED|SERIALNUMBER|^0+$|^NONE$") ? sn : null;
+            var mac = (detail.Inventory?.Networks ?? []).Select(n => Store.CleanMac(n.MacAddress)).FirstOrDefault(m => m is not null);
+            if (serial is null && mac is null)
+                return AgentEndpoints.Error(409, "unknown_pc", "The PC hasn't reported its serial number or network address yet. Scan it, then try again.");
+
+            // One entry per PC: a pushed reinstall takes the place of any pre-staged entry for it.
+            foreach (var old in store.ListPrestaged().Where(p => (serial is not null && p.Serial == serial) || (mac is not null && p.Mac == mac)))
+                store.DeletePrestaged(old.Id);
+            store.SavePrestaged(new PrestagedPc(Guid.NewGuid(), serial, mac, device.Hostname, device.GroupId, image.Id,
+                $"Reinstall of {device.DisplayName ?? device.Hostname}", store.Time.GetUtcNow(), null, null, Replaces: id));
+            store.CreateCommand(id, CommandKinds.Reimage,
+                JsonSerializer.Serialize(new ReimagePayload(request.WarningMinutes, null), ProtocolJson.Default.ReimagePayload), AdminEndpoints.Actor!,
+                expiresAt: store.Time.GetUtcNow().AddDays(7));
+            store.Audit(AdminEndpoints.Actor, "device.reimage_requested", device.Hostname, $"install {image.Name}, erasing the PC");
+            return Results.NoContent();
+        });
+
         admin.MapGet("/imaging/network", (NetworkBoot boot, Store store, BootHelper helper) => new
         {
             settings = boot.Settings,

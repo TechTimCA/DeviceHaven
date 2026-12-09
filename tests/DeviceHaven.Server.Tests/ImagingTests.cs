@@ -995,6 +995,55 @@ public sealed class ImagingTests : IDisposable
     }
 
     [Fact]
+    public async Task An_image_pushed_to_a_pc_starts_it_from_the_network_and_installs_without_waiting()
+    {
+        var (imageId, _, _, _) = await BuiltWithNetworkBootAsync();
+        var pc = await EnrollAsync("OLD-PC");
+        // The PC reports its serial number and network address.
+        using (var m = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+        {
+            Content = JsonContent.Create(new CheckInRequest("0.9.0", DateTimeOffset.UtcNow, "h", ServerSecurityTests.SampleInventory()), ProtocolJson.Default.CheckInRequest),
+        })
+        {
+            m.Headers.Authorization = new("Bearer", pc.Token);
+            (await _admin.SendAsync(m)).EnsureSuccessStatusCode();
+        }
+        var body = new { imageId, confirm = "office-pc-01", warningMinutes = 5 };
+        Assert.Equal(HttpStatusCode.Conflict, (await _admin.PostAsJsonAsync($"/api/admin/devices/{pc.DeviceId}/reimage", body)).StatusCode);   // network installs are off
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = true, bootImageId = imageId });
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync($"/api/admin/devices/{pc.DeviceId}/reimage", body with { confirm = "nope" })).StatusCode);
+        using (var viewer = _factory.CreateAdminClient(Security.Roles.Viewer))
+            Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync($"/api/admin/devices/{pc.DeviceId}/reimage", body)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsJsonAsync($"/api/admin/devices/{pc.DeviceId}/reimage", body)).StatusCode);
+
+        var job = Assert.Single(await TakeCommandsAsync(pc), c => c.Kind == CommandKinds.Reimage);
+        Assert.Equal(5, JsonSerializer.Deserialize(job.PayloadJson!, ProtocolJson.Default.ReimagePayload)!.WarningMinutes);
+
+        // Started from the network, it's recognised and approved straight away, keeping its name.
+        var hello = await (await _admin.PostAsJsonAsync("/api/boot/hello", new BootHello("Dell Inc.", "OptiPlex 7020", "ABC1234", ["A4-BB-6D-12-34-56"], [new BootDisk(0, "SSD", 512_000_000_000)])))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.BootHelloResponse);
+        using var plan = new HttpRequestMessage(HttpMethod.Get, $"/api/boot/{hello!.SessionId}");
+        plan.Headers.Add("X-Boot-Token", hello.Token);
+        var p = await (await _admin.SendAsync(plan)).Content.ReadFromJsonAsync(ProtocolJson.Default.BootPlan);
+        Assert.Equal(BootStatus.Approved, p!.Status);
+        Assert.Contains("<ComputerName>OFFICE-PC-01</ComputerName>", p.AnswerFile, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_network_entry_is_found_in_the_pcs_start_up_list()
+    {
+        const string output = "Firmware Boot Manager\r\n---------------------\r\nidentifier              {fwbootmgr}\r\ndisplayorder            {bootmgr}\r\n\r\n" +
+            "Windows Boot Manager\r\n--------------------\r\nidentifier              {bootmgr}\r\ndescription             Windows Boot Manager\r\n\r\n" +
+            "Firmware Application (101fffff)\r\n-------------------------------\r\nidentifier              {0c8b1c4a-1111-11ef-9c2b-806e6f6e6963}\r\ndescription             UEFI: PXE IPv6 Intel(R) Ethernet\r\n\r\n" +
+            "Firmware Application (101fffff)\r\n-------------------------------\r\nidentifier              {0c8b1c4b-1111-11ef-9c2b-806e6f6e6963}\r\ndescription             UEFI: PXE IPv4 Intel(R) Ethernet\r\n\r\n" +
+            "Firmware Application (101fffff)\r\n-------------------------------\r\nidentifier              {0c8b1c4c-1111-11ef-9c2b-806e6f6e6963}\r\ndescription             UEFI: Samsung SSD 980\r\n";
+        var entries = FirmwareBoot.Parse(output);
+        Assert.Equal(4, entries.Count);
+        Assert.Equal("{0c8b1c4b-1111-11ef-9c2b-806e6f6e6963}", FirmwareBoot.NetworkEntry(entries)!.Id);
+        Assert.Null(FirmwareBoot.NetworkEntry([new FirmwareBoot.Entry("{a}", "Windows Boot Manager"), new FirmwareBoot.Entry("{b}", "UEFI: USB Drive")]));
+    }
+
+    [Fact]
     public void Dism_output_is_read_into_apps()
     {
         var text = "Deployment Image Servicing and Management tool\r\n\r\nDisplayName : Clipchamp.Clipchamp\r\nVersion : 3.1.1\r\nPackageName : Clipchamp.Clipchamp_3.1.1_neutral_~_yxz26nhyzhsrt\r\n\r\nDisplayName : Microsoft.BingNews\r\nPackageName : Microsoft.BingNews_4.1_x64__8wekyb3d8bbwe\r\n\r\nThe operation completed successfully.\r\n";

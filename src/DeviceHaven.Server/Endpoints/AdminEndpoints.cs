@@ -17,9 +17,9 @@ public sealed record EnrollmentCodeResponse(
     string? InternetUrl = null,
     string? InternetInstallCommand = null);
 
-public sealed record DeviceCommandRequest(string Kind, string? Title, string? Message, int? DeadlineMinutes);
+public sealed record DeviceCommandRequest(string Kind, string? Title, string? Message, int? DeadlineMinutes, int? ForceInMinutes = null);
 
-public sealed record BroadcastRequest(string Kind, string? Title, string? Message, int? DeadlineMinutes, IReadOnlyList<Guid>? DeviceIds);
+public sealed record BroadcastRequest(string Kind, string? Title, string? Message, int? DeadlineMinutes, IReadOnlyList<Guid>? DeviceIds, int? ForceInMinutes = null);
 
 public sealed record ApproveRequest(IReadOnlyList<ApprovalItem> Items);
 
@@ -641,22 +641,22 @@ public static class AdminEndpoints
         admin.MapPost("/devices/{id:guid}/commands", (Guid id, DeviceCommandRequest request, Store store) =>
         {
             if (store.GetDevice(id) is not { Device.Revoked: false }) return Results.NotFound();
-            var (payload, error) = BuildPayload(request.Kind, request.Title, request.Message, request.DeadlineMinutes);
+            var (payload, error) = BuildPayload(request.Kind, request.Title, request.Message, request.DeadlineMinutes, request.ForceInMinutes);
             if (error is not null) return AgentEndpoints.Error(StatusCodes.Status400BadRequest, "invalid_command", error);
             var commandId = store.CreateCommand(id, request.Kind, payload, Actor);
-            store.Audit(Actor, $"command.{request.Kind}", id.ToString(), Describe(request.Kind, request.Title, request.Message, request.DeadlineMinutes));
+            store.Audit(Actor, $"command.{request.Kind}", id.ToString(), Describe(request.Kind, request.Title, request.Message, request.DeadlineMinutes, request.ForceInMinutes));
             return Results.Ok(new { id = commandId });
         });
 
         // The same, for several PCs or all of them.
         admin.MapPost("/commands/broadcast", (BroadcastRequest request, Store store) =>
         {
-            var (payload, error) = BuildPayload(request.Kind, request.Title, request.Message, request.DeadlineMinutes);
+            var (payload, error) = BuildPayload(request.Kind, request.Title, request.Message, request.DeadlineMinutes, request.ForceInMinutes);
             if (error is not null) return AgentEndpoints.Error(StatusCodes.Status400BadRequest, "invalid_command", error);
             var targets = store.ListDevices().Where(d => !d.Revoked)
                 .Where(d => request.DeviceIds is not { Count: > 0 } || request.DeviceIds.Contains(d.Id)).ToList();
             foreach (var device in targets) store.CreateCommand(device.Id, request.Kind, payload, Actor);
-            store.Audit(Actor, $"command.{request.Kind}", $"{targets.Count} device(s)", Describe(request.Kind, request.Title, request.Message, request.DeadlineMinutes));
+            store.Audit(Actor, $"command.{request.Kind}", $"{targets.Count} device(s)", Describe(request.Kind, request.Title, request.Message, request.DeadlineMinutes, request.ForceInMinutes));
             return Results.Ok(new { devices = targets.Count });
         });
 
@@ -975,7 +975,7 @@ public static class AdminEndpoints
         return null;
     }
 
-    internal static (string? Payload, string? Error) BuildPayload(string kind, string? title, string? message, int? deadlineMinutes)
+    internal static (string? Payload, string? Error) BuildPayload(string kind, string? title, string? message, int? deadlineMinutes, int? forceInMinutes = null)
     {
         switch (kind)
         {
@@ -990,19 +990,21 @@ public static class AdminEndpoints
                 if (t.Length > 80) return (null, "Titles can be up to 80 characters.");
                 return (System.Text.Json.JsonSerializer.Serialize(new NotifyPayload(t, message.Trim()), ProtocolJson.Default.NotifyPayload), null);
             case CommandKinds.RequestRestart:
-                var minutes = deadlineMinutes ?? 240;
+                if (forceInMinutes is < 0 or > 60) return (null, "A forced restart's warning must be between 0 and 60 minutes.");
+                var minutes = forceInMinutes is { } f ? Math.Max(5, f) : deadlineMinutes ?? 240;
                 if (minutes is < 5 or > 10_080) return (null, "The restart deadline must be between 5 minutes and 7 days.");
                 var reason = string.IsNullOrWhiteSpace(message) ? null : message.Trim();
                 if (reason is { Length: > 200 }) return (null, "The reason can be up to 200 characters.");
-                return (System.Text.Json.JsonSerializer.Serialize(new RestartPayload(minutes, reason), ProtocolJson.Default.RestartPayload), null);
+                return (System.Text.Json.JsonSerializer.Serialize(new RestartPayload(minutes, reason, forceInMinutes), ProtocolJson.Default.RestartPayload), null);
             default:
                 return (null, $"'{kind}' can't be sent this way.");
         }
     }
 
-    private static string Describe(string kind, string? title, string? message, int? deadlineMinutes) => kind switch
+    private static string Describe(string kind, string? title, string? message, int? deadlineMinutes, int? forceInMinutes = null) => kind switch
     {
         CommandKinds.Notify => $"{title ?? "Message from IT"}: {message}",
+        CommandKinds.RequestRestart when forceInMinutes is { } f => $"Forced restart {(f == 0 ? "now" : $"in {f} minutes")}{(message is null ? "" : $": {message}")}",
         CommandKinds.RequestRestart => $"Restart within {deadlineMinutes ?? 240} minutes{(message is null ? "" : $": {message}")}",
         _ => "",
     };

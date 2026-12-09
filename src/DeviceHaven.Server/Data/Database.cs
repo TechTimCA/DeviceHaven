@@ -595,6 +595,7 @@ public sealed class Database
                 );
                 """;
             updates.ExecuteNonQuery();
+            AddColumnIfMissing(connection, "prestaged_pcs", "replaces", "TEXT");   // reinstalls pushed from the console
         }
 
         // Version 0.13: settings a PC found changed and put back.

@@ -139,6 +139,12 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             case CommandKinds.RequestRestart:
             {
                 var payload = Parse(command, ProtocolJson.Default.RestartPayload);
+                if (payload.ForceInMinutes is { } force && system is not null)
+                {
+                    var warn = Math.Clamp(force, 0, 60);
+                    system.Restart(TimeSpan.FromMinutes(warn), Clip(payload.Reason ?? "Your IT admin is restarting this PC. Save your work.", 500));
+                    return new CommandResult(command.Id, true, warn == 0 ? "Restarting now" : $"Restarting in {warn} minutes", now);
+                }
                 var minutes = Math.Clamp(payload.DeadlineMinutes, 5, 10_080);
                 RequestRestart(TimeSpan.FromMinutes(minutes), payload.Reason ?? "Your IT admin asked for a restart.");
                 return new CommandResult(command.Id, true, $"Restart requested within {minutes} minutes", now);
@@ -393,6 +399,18 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                     return new CommandResult(command.Id, false, "This PC was installed with remote scripts turned off, so it won't reset itself remotely.", now);
                 var (ok, result) = lost.StartWipe();
                 return new CommandResult(command.Id, ok, result, now);
+            }
+
+            case CommandKinds.Reimage:
+            {
+                if (system is null || !OperatingSystem.IsWindows()) return new CommandResult(command.Id, false, "Reinstalling needs Windows.", now);
+                if (!store.LoadConfig().ScriptsAllowed)
+                    return new CommandResult(command.Id, false, "This PC was installed with remote scripts turned off, so it won't reinstall itself remotely.", now);
+                var payload = Parse(command, ProtocolJson.Default.ReimagePayload);
+                if (system.StartFromNetworkOnce() is { } problem) return new CommandResult(command.Id, false, problem, now);
+                var warn = Math.Clamp(payload.WarningMinutes, 0, 60);
+                system.Restart(TimeSpan.FromMinutes(warn), Clip(payload.Message ?? "Your IT admin is reinstalling Windows on this PC. Save your work: everything on it will be erased.", 500));
+                return new CommandResult(command.Id, true, warn == 0 ? "Restarting from the network now" : $"Restarting from the network in {warn} minutes", now);
             }
 
             case CommandKinds.Refresh:

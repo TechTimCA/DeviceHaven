@@ -123,13 +123,14 @@ public static class CommandKinds
     public const string Refresh = "device.refresh";   // reinstall Windows keeping people's files; the agent puts itself back and enrols again
     public const string Shutdown = "power.shutdown";
     public const string AdminGrant = "admin.grant";   // make an account a local administrator for a while
-    public const string VendorUpdates = "drivers.vendor";   // driver, BIOS and firmware updates with the maker's tool (Dell, HP, Lenovo)
+    public const string VendorUpdates = "drivers.vendor";
+    public const string Reimage = "device.reimage";   // start from the network once and restart, to install an image pushed from the console   // driver, BIOS and firmware updates with the maker's tool (Dell, HP, Lenovo)
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Refresh, Shutdown, AdminGrant, VendorUpdates,
+        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Refresh, Shutdown, AdminGrant, VendorUpdates, Reimage,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
@@ -154,8 +155,11 @@ public sealed record NotifyPayload(string Title, string Message);
 /// Reinstall Windows from the PC's own recovery copy, keeping people's files (Reset this PC, keep my files).
 /// The agent installer and a fresh enrolment code are kept in C:\Recovery\OEM so the agent puts itself back.
 /// </summary>
+public sealed record ReimagePayload(int WarningMinutes, string? Message);
 public sealed record RefreshPayload(string ServerUrl, string Fingerprint, string EnrollCode, string AgentVersion, long AgentSize, string AgentSha256);
-public sealed record RestartPayload(int DeadlineMinutes, string? Reason);
+/// <summary>A restart. With ForceInMinutes the PC restarts after that warning whatever the user says (0 = now);
+/// agents too old to know it treat it as a request with DeadlineMinutes, so they still restart soon.</summary>
+public sealed record RestartPayload(int DeadlineMinutes, string? Reason, int? ForceInMinutes = null);
 public sealed record AppsPayload(IReadOnlyList<CatalogApp> Apps, string? RequestedBy = null);
 public sealed record ScriptPayload(string Name, string Body, int TimeoutSeconds = 300);
 public sealed record ProcessPayload(int Pid, string? Name);
@@ -444,6 +448,7 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(ShutdownPayload))]
 [JsonSerializable(typeof(AdminGrantPayload))]
 [JsonSerializable(typeof(RefreshPayload))]
+[JsonSerializable(typeof(ReimagePayload))]
 [JsonSerializable(typeof(CaptureDone))]
 [JsonSerializable(typeof(DriverUpdatePayload))]
 public sealed partial class ProtocolJson : JsonSerializerContext;
