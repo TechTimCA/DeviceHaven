@@ -80,8 +80,38 @@ public sealed class ServerOptions
         return dir;
     }
 
+    /// <summary>
+    /// The address PCs are told to use. With none set, it's this server's own IPv4 address on the network,
+    /// not its computer name: a bare name like "devicehaven" only works where the local DNS knows it, so PCs
+    /// connecting through a VPN or from another network couldn't find the server.
+    /// </summary>
     public string ResolvePublicUrl() =>
         string.IsNullOrWhiteSpace(PublicUrl)
-            ? $"https://{Environment.MachineName.ToLowerInvariant()}:{Port}"
+            ? $"https://{LocalAddress() ?? Environment.MachineName.ToLowerInvariant()}:{Port}"
             : PublicUrl.TrimEnd('/');
+
+    /// <summary>The server's main IPv4 address: the one on the network with a gateway, private ranges first.</summary>
+    internal static string? LocalAddress()
+    {
+        try
+        {
+            var candidates = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up
+                    && n.NetworkInterfaceType is not (System.Net.NetworkInformation.NetworkInterfaceType.Loopback
+                        or System.Net.NetworkInformation.NetworkInterfaceType.Tunnel))
+                .Select(n => (Props: n.GetIPProperties(), Name: n.Name))
+                .Where(n => !n.Name.StartsWith("docker", StringComparison.OrdinalIgnoreCase) && !n.Name.StartsWith("br-", StringComparison.Ordinal)
+                    && !n.Name.StartsWith("veth", StringComparison.Ordinal) && !n.Name.StartsWith("tailscale", StringComparison.OrdinalIgnoreCase))
+                .SelectMany(n => n.Props.UnicastAddresses
+                    .Where(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+                        && !System.Net.IPAddress.IsLoopback(a.Address) && !a.Address.ToString().StartsWith("169.254.", StringComparison.Ordinal))
+                    .Select(a => (Address: a.Address, HasGateway: n.Props.GatewayAddresses.Any(g =>
+                        g.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !g.Address.Equals(System.Net.IPAddress.Any)))))
+                .OrderByDescending(a => a.HasGateway)
+                .ThenByDescending(a => DeviceHaven.Shared.WakeOnLan.IsPrivate(a.Address))
+                .ToList();
+            return candidates.Count > 0 ? candidates[0].Address.ToString() : null;
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException) { return null; }
+    }
 }
