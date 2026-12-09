@@ -468,7 +468,25 @@
 
   // ---------- Overview ----------
 
+  // One-time question: who installs Windows updates? Admins only, until answered.
+  async function loadUpdatesChoice() {
+    const box = $('updates-choice');
+    if (!isFullAdmin()) { box.hidden = true; return; }
+    const r = await api('setup/updates-choice').catch(() => null);
+    box.hidden = !r || r.choice != null;
+  }
+  for (const b of document.querySelectorAll('#updates-choice [data-choice]')) {
+    b.addEventListener('click', async () => {
+      const r = await api('setup/updates-choice', { method: 'PUT', body: JSON.stringify({ choice: b.dataset.choice }) });
+      $('updates-choice').hidden = true;
+      toast(b.dataset.choice === 'devicehaven'
+        ? `Only DeviceHaven installs Windows updates now${r.devices ? ` (${plural(r.devices, 'PC')} pick it up at their next check-in)` : ''}.`
+        : 'Windows keeps installing updates by itself.', 'ok');
+    });
+  }
+
   async function loadOverview() {
+    loadUpdatesChoice();
     renderOverview();
     if (!isFullAdmin()) return;
     try { renderActivity(await api('audit?take=7')); } catch { /* shown elsewhere */ }

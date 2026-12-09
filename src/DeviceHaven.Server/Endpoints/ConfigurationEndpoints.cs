@@ -109,31 +109,18 @@ public static class ConfigurationEndpoints
 
         // "Make DeviceHaven the only one": deploys Windows Update control to the groups of those PCs (adding them to an
         // existing Windows Update control configuration if there is one). PCs left out of it on purpose stay left out.
-        admin.MapPost("/updates/control", (Store store) =>
+        admin.MapPost("/updates/control", (Store store) => Results.Ok(new { devices = TakeOverUpdates(store) }));
+
+        // A one-time question for admins: who installs Windows updates? (null until answered)
+        admin.MapGet("/setup/updates-choice", (Store store) => new { choice = store.GetSettingJson(UpdatesChoiceKey) });
+        admin.MapPut("/setup/updates-choice", (UpdatesChoiceRequest request, Store store) =>
         {
-            var pcs = SelfInstalling(store);
-            if (pcs.Count == 0) return Results.Ok(new { devices = 0 });
-            var groups = pcs.Select(d => d.GroupId).Distinct().Where(Store.GroupInScope)
-                .Select(g => g.ToString(CultureInfo.InvariantCulture)).ToList();
-            var existing = store.ListConfigurations().FirstOrDefault(c => c.Type == ConfigurationTypes.WindowsUpdate && !c.Paused);
-            if (existing is null)
-            {
-                var targets = groups.Select(g => new ConfigurationTarget(TargetKinds.Group, g)).ToList();
-                store.SaveConfiguration(null, new ConfigurationSave("All PCs: Windows Update control", ConfigurationTypes.WindowsUpdate,
-                    new UpdatePolicy(WindowsManaged: true), targets,
-                    "Windows doesn't install updates on its own; only updates approved in DeviceHaven install."), AdminEndpoints.Actor!);
-            }
-            else
-            {
-                var have = existing.Targets.Where(t => t.Kind == TargetKinds.Group && !t.Exclude).Select(t => t.Id).ToHashSet();
-                var targets = existing.Targets
-                    .Concat(groups.Where(g => !have.Contains(g)).Select(g => new ConfigurationTarget(TargetKinds.Group, g))).ToList();
-                store.SaveConfiguration(existing.Id, new ConfigurationSave(existing.Name, existing.Type, existing.Settings, targets,
-                    existing.Description, existing.Paused, existing.Priority), AdminEndpoints.Actor!);
-            }
-            store.Audit(AdminEndpoints.Actor, "updates.control_taken", null,
-                $"Only DeviceHaven installs Windows updates on {pcs.Count} more PC{(pcs.Count == 1 ? "" : "s")}");
-            return Results.Ok(new { devices = pcs.Count });
+            if (request.Choice is not ("devicehaven" or "windows")) return AgentEndpoints.Error(400, "choice", "Choose devicehaven or windows.");
+            var devices = request.Choice == "devicehaven" ? TakeOverUpdates(store) : 0;
+            store.SetSettingJson(UpdatesChoiceKey, request.Choice);
+            store.Audit(AdminEndpoints.Actor, "setup.updates_choice", null,
+                request.Choice == "devicehaven" ? "Only DeviceHaven installs Windows updates" : "Windows keeps installing updates by itself");
+            return Results.Ok(new { devices });
         });
 
         admin.MapDelete("/configurations/{id:long}", (long id, Store store) =>
@@ -142,6 +129,40 @@ public static class ConfigurationEndpoints
             store.Audit(AdminEndpoints.Actor, "configuration.deleted", c.Name, "Its settings come off the PCs it was deployed to");
             return Results.NoContent();
         });
+    }
+
+    public sealed record UpdatesChoiceRequest(string? Choice);
+    private const string UpdatesChoiceKey = "setup.updates_choice";
+
+    /// <summary>
+    /// Deploys Windows Update control to the groups of every PC where Windows still installs updates on its own
+    /// (adding them to an existing Windows Update control configuration if there is one). PCs left out of it on
+    /// purpose stay left out. Returns how many PCs it reaches now.
+    /// </summary>
+    internal static int TakeOverUpdates(Store store)
+    {
+        var pcs = SelfInstalling(store);
+        var existing = store.ListConfigurations().FirstOrDefault(c => c.Type == ConfigurationTypes.WindowsUpdate && !c.Paused);
+        // With no PCs yet, still create it for the default group, so PCs that join later get it.
+        var groups = (pcs.Count > 0 ? pcs.Select(d => d.GroupId).Distinct() : existing is null ? [Store.DefaultGroupId] : [])
+            .Where(Store.GroupInScope).Select(g => g.ToString(CultureInfo.InvariantCulture)).ToList();
+        if (groups.Count == 0) return 0;
+        if (existing is null)
+        {
+            store.SaveConfiguration(null, new ConfigurationSave("All PCs: Windows Update control", ConfigurationTypes.WindowsUpdate,
+                new UpdatePolicy(WindowsManaged: true), groups.Select(g => new ConfigurationTarget(TargetKinds.Group, g)).ToList(),
+                "Windows doesn't install updates on its own; only updates approved in DeviceHaven install."), AdminEndpoints.Actor!);
+        }
+        else
+        {
+            var have = existing.Targets.Where(t => t.Kind == TargetKinds.Group && !t.Exclude).Select(t => t.Id).ToHashSet();
+            var targets = existing.Targets.Concat(groups.Where(g => !have.Contains(g)).Select(g => new ConfigurationTarget(TargetKinds.Group, g))).ToList();
+            store.SaveConfiguration(existing.Id, new ConfigurationSave(existing.Name, existing.Type, existing.Settings, targets,
+                existing.Description, existing.Paused, existing.Priority), AdminEndpoints.Actor!);
+        }
+        store.Audit(AdminEndpoints.Actor, "updates.control_taken", null,
+            $"Only DeviceHaven installs Windows updates on {pcs.Count} more PC{(pcs.Count == 1 ? "" : "s")}");
+        return pcs.Count;
     }
 
     /// <summary>

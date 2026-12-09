@@ -93,6 +93,30 @@ public sealed class ConfigurationTests : IDisposable
     }
 
     [Fact]
+    public async Task The_one_time_updates_question_is_remembered_and_only_devicehaven_takes_over()
+    {
+        var a = await EnrollAsync("ASK-A");
+        Assert.Equal(JsonValueKind.Null, (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/setup/updates-choice")).GetProperty("choice").ValueKind);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PutAsJsonAsync("/api/admin/setup/updates-choice", new { choice = "maybe" })).StatusCode);
+
+        var r = await _admin.PutAsJsonAsync("/api/admin/setup/updates-choice", new { choice = "devicehaven" });
+        Assert.Equal(1, (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("devices").GetInt32());
+        Assert.True(Effective(a).WindowsManaged);
+        Assert.Equal("devicehaven", (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/setup/updates-choice")).GetProperty("choice").GetString());
+
+        using var viewer = _factory.CreateAdminClient(Security.Roles.Viewer);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PutAsJsonAsync("/api/admin/setup/updates-choice", new { choice = "windows" })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Choosing_devicehaven_before_any_pc_enrols_still_covers_new_pcs()
+    {
+        await _admin.PutAsJsonAsync("/api/admin/setup/updates-choice", new { choice = "devicehaven" });
+        var a = await EnrollAsync("LATER-A");
+        Assert.True(Effective(a).WindowsManaged);
+    }
+
+    [Fact]
     public async Task Picked_pcs_can_be_added_to_or_left_out_of_a_configuration()
     {
         var a = await EnrollAsync("PICK-A");

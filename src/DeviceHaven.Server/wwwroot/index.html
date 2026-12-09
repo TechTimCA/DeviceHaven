@@ -252,6 +252,17 @@
           <div><h1>Overview</h1><p>How your PCs are doing right now.</p></div>
           <div class="page-actions"><a href="#add" class="btn primary admin-only"><svg class="i"><use href="#i-plus"/></svg>Add devices</a></div>
         </div>
+        <div class="card pad setup-question" id="updates-choice" hidden>
+          <div><h2>Who should install Windows updates?</h2>
+            <p class="muted">Out of the box, Windows downloads and installs updates on its own schedule, whatever you approve here. You can let DeviceHaven decide instead.</p></div>
+          <div class="choice-grid">
+            <button type="button" class="choice" data-choice="devicehaven"><strong>Only DeviceHaven (recommended)</strong>
+              <span>Windows stops installing updates by itself and the update buttons in Settings are switched off. Updates install once you or a group rule approves them. Virus definitions keep updating.</span></button>
+            <button type="button" class="choice" data-choice="windows"><strong>Let Windows keep doing it</strong>
+              <span>Windows installs updates as usual. DeviceHaven still shows what's missing and can install updates sooner when you approve them.</span></button>
+          </div>
+          <p class="muted small">You can change this later under Configurations (Windows Update control).</p>
+        </div>
         <div class="stats">
           <a class="card stat" href="#devices"><div class="label"><svg class="i"><use href="#i-monitor"/></svg>Devices</div><div class="value" id="s-total">–</div><div class="note" id="s-total-note"></div></a>
           <a class="card stat" href="#devices?online"><div class="label"><svg class="i"><use href="#i-activity"/></svg>Online</div><div class="value" id="s-online">–</div><div class="note" id="s-online-note"></div></a>
