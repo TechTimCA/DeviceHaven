@@ -1056,32 +1056,37 @@ public sealed class ImagingTests : IDisposable
 
     private async Task<(Guid ImageId, byte[] Install, byte[] Boot, byte[] Bcd)> BuiltWithNetworkBootAsync()
     {
+        // The server carries the network install program and the PXE boot configuration.
         Directory.CreateDirectory(_factory.BootHelperFolder);
         await File.WriteAllBytesAsync(Path.Combine(_factory.BootHelperFolder, "DeviceHaven.Boot.exe"), Encoding.ASCII.GetBytes("MZ boot helper"));
+        var bcd = RandomNumberGenerator.GetBytes(3_000);
+        await File.WriteAllBytesAsync(Path.Combine(_factory.BootHelperFolder, "pxe.bcd"), bcd);
+        // Windows PE is made on the server from the ISO; here the "tool" packs the staged folder into a list.
+        var pe = _factory.Services.GetRequiredService<WindowsPe>();
+        byte[] bootWim = [];
+        pe.MakeForTests = async (stage, result, ct) =>
+        {
+            var listing = string.Join("\n", Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories)
+                .Select(f => $"{Path.GetRelativePath(stage, f).Replace('\\', '/')}={File.ReadAllText(f)}").Order(StringComparer.Ordinal));
+            bootWim = Encoding.UTF8.GetBytes(listing);
+            await File.WriteAllBytesAsync(result, bootWim, ct);
+        };
         var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        await pe.PrepareAllAsync(CancellationToken.None);
+        Assert.Equal(new PeStatus(PeStatus.Ready), pe.Status(sourceId));
+
         var imageId = (await (await _admin.PostAsJsonAsync("/api/admin/imaging/images",
             new { name = "Network PCs", sourceId, editionIndex = 2, settings = Settings(), adminPassword = "a long password" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var pc = await EnrollAsync();
         await _admin.PostAsJsonAsync($"/api/admin/imaging/images/{imageId}/build", new { deviceId = pc.DeviceId });
         var (_, payload) = await TakeBuildAsync(pc);
-        var boot = payload.Boot!;
-        Assert.Contains("devicehaven.test:8443", boot.BootConfigJson, StringComparison.Ordinal);
-
-        // The builder gets Windows PE, its boot configuration and the installer, each checked.
-        var pe = await (await _admin.SendAsync(AsBuilder(HttpMethod.Get, $"/api/agent/imaging/{imageId}/boot/boot.wim", pc, payload.Token))).Content.ReadAsByteArrayAsync();
-        Assert.Equal(boot.BootWimSha256, Convert.ToHexStringLower(SHA256.HashData(pe)));
-        var helper = await (await _admin.SendAsync(AsBuilder(HttpMethod.Get, $"/api/agent/imaging/{imageId}/boot/helper", pc, payload.Token))).Content.ReadAsByteArrayAsync();
-        Assert.Equal(boot.HelperSha256, Convert.ToHexStringLower(SHA256.HashData(helper)));
+        Assert.Null(payload.Boot);   // builds no longer make Windows PE
 
         var install = RandomNumberGenerator.GetBytes(40_000);
-        var bootWim = RandomNumberGenerator.GetBytes(20_000);
-        var bcd = RandomNumberGenerator.GetBytes(3_000);
-        var uploaded = new List<ImageOutputFile>();
-        foreach (var (name, bytes) in new[] { ("install.wim", install), ("boot.wim", bootWim), ("bcd", bcd) })
-            uploaded.Add((await (await _admin.SendAsync(AsBuilder(HttpMethod.Put, $"/api/agent/imaging/{imageId}/output/{name}", pc, payload.Token, new ByteArrayContent(bytes))))
-                .Content.ReadFromJsonAsync(ProtocolJson.Default.ImageOutputFile))!);
+        var uploaded = await (await _admin.SendAsync(AsBuilder(HttpMethod.Put, $"/api/agent/imaging/{imageId}/output/install.wim", pc, payload.Token, new ByteArrayContent(install))))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.ImageOutputFile);
         await _admin.SendAsync(AsBuilder(HttpMethod.Post, $"/api/agent/imaging/{imageId}/done", pc, payload.Token,
-            JsonContent.Create(new ImageBuildDone(true, "Built", uploaded), ProtocolJson.Default.ImageBuildDone)));
+            JsonContent.Create(new ImageBuildDone(true, "Built", [uploaded!]), ProtocolJson.Default.ImageBuildDone)));
         return (imageId, install, bootWim, bcd);
     }
 
@@ -1093,8 +1098,13 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, on.StatusCode);
         var status = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network");
         Assert.True(status.GetProperty("running").GetBoolean());
-        Assert.Equal(imageId.ToString(), status.GetProperty("bootableImages")[0].GetProperty("id").GetString());
-        Assert.False(string.IsNullOrEmpty(status.GetProperty("bootableImages")[0].GetProperty("name").GetString()));
+        Assert.Equal("ready", status.GetProperty("bootSources")[0].GetProperty("status").GetProperty("state").GetString());
+        Assert.False(string.IsNullOrEmpty(status.GetProperty("bootSources")[0].GetProperty("name").GetString()));
+        // Windows PE holds the installer, its server addresses, and starts it instead of Windows Setup.
+        var peText = Encoding.UTF8.GetString(bootWim);
+        Assert.Contains("Windows/System32/DeviceHaven/DeviceHaven.Boot.exe=MZ boot helper", peText, StringComparison.Ordinal);
+        Assert.Contains("devicehaven.test:8443", peText, StringComparison.Ordinal);
+        Assert.Contains("Windows/System32/winpeshl.ini=", peText, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, status.GetProperty("bootProblem").ValueKind);
         var port = status.GetProperty("port").GetInt32();
 

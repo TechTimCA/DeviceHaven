@@ -61,6 +61,8 @@ builder.Services.AddSingleton<AccessGate>();
 builder.Services.AddSingleton<NetworkConfig>();
 builder.Services.AddSingleton<WakeService>();
 builder.Services.AddSingleton<DeviceHaven.Server.Imaging.BootHelper>();
+builder.Services.AddSingleton<DeviceHaven.Server.Imaging.WindowsPe>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Imaging.WindowsPe>());
 builder.Services.AddSingleton<DeviceHaven.Server.Imaging.NetworkBoot>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Imaging.NetworkBoot>());
 builder.Services.AddSingleton(new DeviceHaven.Server.Imaging.ImagingFiles(Path.Combine(dataDirectory, "imaging")));

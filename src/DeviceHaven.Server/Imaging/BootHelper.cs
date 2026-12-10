@@ -7,20 +7,35 @@ namespace DeviceHaven.Server.Imaging;
 public sealed class BootHelper
 {
     public const string FileName = "DeviceHaven.Boot.exe";
-    private readonly Lazy<(string Sha256, long Size)?> _info;
+    private (DateTime Written, long Length, string Sha256)? _cached;
+    private readonly Lock _lock = new();
 
     public BootHelper(IOptions<ServerOptions> options)
     {
         Folder = options.Value.BootHelperFolder ?? Path.Combine(AppContext.BaseDirectory, "boot");
-        _info = new Lazy<(string, long)?>(() =>
-        {
-            if (!File.Exists(FilePath)) return null;
-            using var stream = File.OpenRead(FilePath);
-            return (Convert.ToHexStringLower(SHA256.HashData(stream)), stream.Length);
-        });
     }
 
     public string Folder { get; }
     public string FilePath => Path.Combine(Folder, FileName);
-    public (string Sha256, long Size)? Current => _info.Value;
+
+    /// <summary>The boot configuration for starting Windows PE from the network, made with bcdedit when the server is built.</summary>
+    public string BcdPath => Path.Combine(Folder, "pxe.bcd");
+    /// <summary>The installer's hash and size, read again whenever the file changes (an upgrade puts in a new one).</summary>
+    public (string Sha256, long Size)? Current
+    {
+        get
+        {
+            var file = new FileInfo(FilePath);
+            if (!file.Exists) return null;
+            lock (_lock)
+            {
+                if (_cached is not { } c || c.Written != file.LastWriteTimeUtc || c.Length != file.Length)
+                {
+                    using var stream = file.OpenRead();
+                    _cached = c = (file.LastWriteTimeUtc, file.Length, Convert.ToHexStringLower(SHA256.HashData(stream)));
+                }
+                return (c.Sha256, c.Length);
+            }
+        }
+    }
 }

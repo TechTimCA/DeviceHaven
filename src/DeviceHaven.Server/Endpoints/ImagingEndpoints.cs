@@ -22,7 +22,7 @@ public sealed record PrestageRequest(string? Serial, string? Mac, string? Name, 
 public sealed record ImageBuildRequest(Guid DeviceId, bool Inspect = false);
 
 /// <summary>Imaging: Windows ISOs, driver packs, images, builds on a PC, and USB media.</summary>
-public sealed record NetworkBootRequest(bool Enabled, Guid? BootImageId);
+public sealed record NetworkBootRequest(bool Enabled, Guid? BootSourceId = null, Guid? BootImageId = null);
 public sealed record NetworkApproveRequest(Guid ImageId, int DiskNumber);
 
 public static partial class ImagingEndpoints
@@ -132,6 +132,7 @@ public static partial class ImagingEndpoints
                 var name = Clip(http.Request.Query["name"].ToString().Trim(), 100) is { Length: > 0 } n ? n : Clip(Path.GetFileNameWithoutExtension(fileName), 100)!;
                 var source = new WindowsSource(id, name, fileName, size, sha!, media.InstallImagePath, media.Length(media.InstallImagePath), installSha, editions, DateTimeOffset.UtcNow, AdminEndpoints.Actor, boot);
                 store.AddSource(source);
+                http.RequestServices.GetService<WindowsPe>()?.Kick();   // its Windows PE for network installs is made now
                 store.Audit(AdminEndpoints.Actor, "imaging.source_added", name, $"{fileName}, {editions.Count} edition(s), SHA-256 {sha}");
                 return Results.Ok(store.GetSource(id));
             }
@@ -393,14 +394,15 @@ public static partial class ImagingEndpoints
 
         // The USB drive's files as a ZIP. Each download gets its own enrolment code.
         admin.MapGet("/imaging/images/{id:guid}/usb", (Guid id, HttpContext http, Store store, ImagingFiles files, IDataProtectionProvider dp,
-            CertificateProvider certs, ServerAddresses addresses) =>
+            CertificateProvider certs, ServerAddresses addresses, WindowsPe pe) =>
         {
             if (store.GetImage(id) is not { BuiltVersion: > 0 } image) return AgentEndpoints.Error(409, "not_built", "Build the image first.");
             if (store.GetSource(image.SourceId) is not { } source || !File.Exists(files.SourcePath(source.Id)))
                 return AgentEndpoints.Error(409, "no_source", "Its Windows ISO has been deleted.");
             // Images built by this version start DeviceHaven's installer from the drive, which asks which disk at the PC.
             // Older builds use Windows Setup, which now asks which disk too instead of erasing disk 0.
-            var installer = UsbMedia.HasInstaller(image);
+            var installerPe = UsbMedia.InstallerPe(image, files.BuiltDir(id), pe.ReadyPath(source.CapturedFrom ?? source.Id));
+            var installer = installerPe is not null;
             var (answer, codeNote) = AnswerFile(image, source, store, dp, certs, addresses);
             var wifi = WifiProfile(image, store, dp);
             // Driver packs for particular models go on the drive; the installer adds the ones for the PC it's on.
@@ -419,7 +421,7 @@ public static partial class ImagingEndpoints
                 UsbMedia.Write(output, media, files.BuiltDir(id), image.Files, answer, image.Name, installer ? new UsbPlan(image.Name, answer, wifi,
                     ComputerNames.IsPattern(image.Settings.Setup.ComputerName) ? image.Settings.Setup.ComputerName : null,
                     modelPacks.Select(d => new UsbDriverPack(d.Name, $"{d.Id:N}.zip", d.Models!, d.Sha256)).ToList(), names) : null, wifi,
-                    modelPacks.Select(d => (Name: $"{d.Id:N}.zip", Path: files.DriverPath(d.Id))).ToList());
+                    modelPacks.Select(d => (Name: $"{d.Id:N}.zip", Path: files.DriverPath(d.Id))).ToList(), installerPe);
                 await output.FlushAsync();
             }, "application/zip", $"DeviceHaven-USB-{(safeName.Length > 0 ? safeName : "image")}.zip");
         });
@@ -440,22 +442,11 @@ public static partial class ImagingEndpoints
 
     // ---------- Network installs ----------
 
-    /// <summary>Why no image can start PCs from the network, or null when one can (or none is built yet).</summary>
-    internal static string? BootProblem(Store store, BootHelper helper)
-    {
-        var images = store.ListImages();
-        if (images.Any(i => i.Files.Any(f => f.Name == "boot.wim"))) return null;
-        if (helper.Current is null) return "This server doesn't have the network install program (DeviceHaven.Boot.exe). Reinstall or upgrade the server.";
-        var built = images.Where(i => i.BuiltVersion > 0).ToList();
-        if (built.Count == 0) return null;
-        return $"{string.Join(", ", built.Select(i => i.Name))} was built without network boot files. Click Build again: this version of the server adds them.";
-    }
-
     public static void MapNetworkBootAdmin(RouteGroupBuilder admin)
     {
         // Install an image on a PC that's already here: it starts from the network once and installs with nobody
         // at it, keeping its name and group. The new install replaces the old entry when it enrols.
-        admin.MapPost("/devices/{id:guid}/reimage", (Guid id, ReimageRequest request, Store store, NetworkBoot boot, ImagingFiles files) =>
+        admin.MapPost("/devices/{id:guid}/reimage", (Guid id, ReimageRequest request, Store store, NetworkBoot boot, WindowsPe pe, ImagingFiles files) =>
         {
             if (store.GetDevice(id) is not { Device: { Revoked: false } device } detail) return Results.NotFound();
             if (!string.Equals(request.Confirm?.Trim(), device.Hostname, StringComparison.OrdinalIgnoreCase)
@@ -468,8 +459,10 @@ public static partial class ImagingEndpoints
             if (store.GetImage(request.ImageId) is not { } image) return AgentEndpoints.Error(400, "image", "Choose an image.");
             if (image.BuiltVersion == 0 || !File.Exists(Path.Combine(files.BuiltDir(image.Id), "install.wim")))
                 return AgentEndpoints.Error(409, "not_built", $"Build {image.Name} first.");
-            if (!boot.Settings.Enabled || boot.Settings.BootImageId is null)
+            if (!boot.Settings.Enabled || boot.BootSourceId() is null)
                 return AgentEndpoints.Error(409, "network_off", "Turn on Network installs on the Imaging page first: the PC installs the image from the network.");
+            if (pe.ReadyPath(boot.BootSourceId()!.Value) is null)
+                return AgentEndpoints.Error(409, "pe", "Windows PE for network installs isn't ready yet. See Network installs on the Imaging page.");
             // Placeholder serials ("To be filled by O.E.M.") are shared by many PCs: match those by network address only.
             var serial = Store.CleanSerial(detail.Inventory?.SerialNumber) is { } sn && !Regex.IsMatch(sn, "OEM|DEFAULT|TOBEFILLED|SERIALNUMBER|^0+$|^NONE$") ? sn : null;
             var mac = (detail.Inventory?.Networks ?? []).Select(n => Store.CleanMac(n.MacAddress)).FirstOrDefault(m => m is not null);
@@ -488,28 +481,35 @@ public static partial class ImagingEndpoints
             return Results.NoContent();
         });
 
-        admin.MapGet("/imaging/network", (NetworkBoot boot, Store store, BootHelper helper) => new
+        admin.MapGet("/imaging/network", (NetworkBoot boot, WindowsPe pe) => new
         {
-            settings = boot.Settings,
+            settings = new { boot.Settings.Enabled, bootSourceId = boot.BootSourceId() },
             running = boot.TftpRunning,
             problem = boot.TftpProblem,
             port = boot.TftpPort,
             addresses = NetworkBoot.LocalAddresses(),
             sessions = boot.Sessions(),
-            bootableImages = store.ListImages().Where(i => i.Files.Any(f => f.Name == "boot.wim") && i.Files.Any(f => f.Name == "bcd")).Select(i => new { i.Id, i.Name }),
-            bootProblem = BootProblem(store, helper),
+            // Each ISO's Windows PE, made on this server when the ISO is added.
+            bootSources = pe.BootSources().Select(s => new { s.Id, s.Name, status = pe.Status(s.Id) }),
+            bootProblem = pe.Missing(),
         });
 
-        admin.MapPut("/imaging/network", async (NetworkBootRequest request, NetworkBoot boot, Store store) =>
+        admin.MapPut("/imaging/network", async (NetworkBootRequest request, NetworkBoot boot, WindowsPe pe, Store store) =>
         {
+            var sourceId = request.BootSourceId;
+            if (sourceId is null && request.BootImageId is { } imageId && store.GetImage(imageId) is { } image && store.GetSource(image.SourceId) is { } fromImage)
+                sourceId = fromImage.CapturedFrom ?? fromImage.Id;
             if (request.Enabled)
             {
-                if (request.BootImageId is not { } id || store.GetImage(id) is not { } image) return AgentEndpoints.Error(400, "image", "Choose the image whose Windows PE starts PCs from the network.");
-                if (!image.Files.Any(f => f.Name == "boot.wim")) return AgentEndpoints.Error(400, "image", "Build that image again: its network boot files aren't there yet.");
+                if (sourceId is not { } id || store.GetSource(id) is not { Boot: not null })
+                    return AgentEndpoints.Error(400, "source", "Choose the Windows ISO whose Windows PE starts PCs from the network.");
+                if (pe.Status(id) is { State: PeStatus.Unavailable or PeStatus.Failed } status)
+                    return AgentEndpoints.Error(409, "pe", status.Message ?? "Windows PE isn't ready.");
             }
-            await boot.SaveSettingsAsync(new NetworkBootSettings(request.Enabled, request.BootImageId));
+            await boot.SaveSettingsAsync(new NetworkBootSettings(request.Enabled, BootSourceId: sourceId));
+            pe.Kick();
             store.Audit(AdminEndpoints.Actor, request.Enabled ? "imaging.network_on" : "imaging.network_off", null);
-            return Results.Ok(new { settings = boot.Settings, running = boot.TftpRunning, problem = boot.TftpProblem });
+            return Results.Ok(new { settings = new { boot.Settings.Enabled, bootSourceId = boot.BootSourceId() }, running = boot.TftpRunning, problem = boot.TftpProblem });
         });
 
         admin.MapPost("/imaging/network/{id:guid}/approve", (Guid id, NetworkApproveRequest request, NetworkBoot boot) =>
@@ -686,23 +686,6 @@ public static partial class ImagingEndpoints
         var id = image.Id;
         if (image.Status is "building" or "inspecting") return AgentEndpoints.Error(409, "busy", "It's already being built.");
         if (store.GetSource(image.SourceId) is not { } source) return AgentEndpoints.Error(409, "no_source", "Its Windows ISO has been deleted.");
-        // An ISO added before network installs existed never had its Windows PE recorded: read it now, once.
-        if (!request.Inspect && source.Boot is null && source.CapturedFrom is null && helper.Current is not null && File.Exists(files.SourcePath(source.Id)))
-        {
-            try
-            {
-                using var media = new WindowsMedia(files.SourcePath(source.Id));
-                if (ReadBoot(media) is { } found)
-                {
-                    store.SetSourceBoot(source.Id, found);
-                    source = source with { Boot = found };
-                }
-            }
-            catch (Exception ex) when (ex is InvalidDataException or IOException or NotSupportedException or ArgumentException or InvalidOperationException)
-            {
-                // Built without network boot, as before; the Network installs card says why.
-            }
-        }
         var builder = store.ListDevices().FirstOrDefault(d => d.Id == request.DeviceId && !d.Revoked);
         if (builder is null || !builder.OsName.Contains("Windows", StringComparison.OrdinalIgnoreCase))
             return AgentEndpoints.Error(400, "builder", "Choose a Windows PC with the agent to build on.");
@@ -751,10 +734,8 @@ public static partial class ImagingEndpoints
             image.Settings.RemoveApps, image.Settings.DisableFeatures, registry, drivers,
             image.Settings.Setup.Enroll && agent.Current is { } a ? new ImageAgentMsi(a.Version, a.Sha256, a.SizeBytes) : null, Split: true,
             // The network boot environment too, when the ISO has one and this server carries the installer for it.
-            Boot: !request.Inspect && source.Boot is { } b && helper.Current is { } h
-                ? new ImageBootPayload(b.BootWimSha256, b.BootWimSize, b.BootIndex, b.BcdSha256, b.BcdSize, h.Sha256, h.Size,
-                    JsonSerializer.Serialize(new BootConfig(addresses.ForAgents(), certs.Fingerprint), ProtocolJson.Default.BootConfig))
-                : null,
+            // Windows PE for network installs is made on the server from the ISO (WindowsPe), not by image builds.
+            Boot: null,
             Updates: request.Inspect ? null : updates, LatestUpdate: latest,
             EnableFeatures: image.Settings.EnableFeatures, Sxs: sxs, Files: request.Inspect ? null : fileItems,
             StartLayoutJson: startJson, TaskbarLayoutXml: taskbarXml, DefaultAppsXml: defaultApps, TextFiles: textFiles);

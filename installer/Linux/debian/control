@@ -4,7 +4,7 @@ Section: admin
 Priority: optional
 Architecture: @ARCH@
 Maintainer: TechTimCA <https://github.com/TechTimCA/DeviceHaven>
-Depends: libc6, ca-certificates
+Depends: libc6, ca-certificates, wimtools, libwin-hivex-perl
 Homepage: https://github.com/TechTimCA/DeviceHaven
 Description: DeviceHaven Server - free, self-hosted endpoint management
  The DeviceHaven server and web console. Manage Windows PCs on your own

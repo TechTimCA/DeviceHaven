@@ -79,6 +79,29 @@ jobs:
           New-Item -ItemType Directory -Force out/server/boot | Out-Null
           Copy-Item out/boot/DeviceHaven.Boot.exe out/server/boot/
           "Network install program: {0:N1} MB" -f ((Get-Item out/server/boot/DeviceHaven.Boot.exe).Length / 1MB)
+          # The network boot configuration: Windows PE on a TFTP ramdisk. The same file serves every Windows ISO.
+          $bcd = (Resolve-Path out/server/boot).Path + '\pxe.bcd'
+          function Bcd { $o = bcdedit /store $bcd @args | Out-String; if ($LASTEXITCODE -ne 0) { throw "bcdedit $args : $o" }; $o }
+          bcdedit /createstore $bcd | Out-Null
+          Bcd /create '{ramdiskoptions}' /d 'DeviceHaven ramdisk' | Out-Null
+          Bcd /set '{ramdiskoptions}' ramdisksdidevice boot | Out-Null
+          Bcd /set '{ramdiskoptions}' ramdisksdipath '\boot\boot.sdi' | Out-Null
+          Bcd /set '{ramdiskoptions}' ramdisktftpblocksize 16384 | Out-Null
+          Bcd /set '{ramdiskoptions}' ramdisktftpwindowsize 8 | Out-Null
+          $id = [regex]::Match((Bcd /create /d 'DeviceHaven network install' /application osloader), '\{[0-9a-fA-F-]{36}\}').Value
+          if (-not $id) { throw 'bcdedit made no Windows PE entry' }
+          $ram = 'ramdisk=[boot]\sources\boot.wim,{ramdiskoptions}'
+          Bcd /set $id device $ram | Out-Null
+          Bcd /set $id osdevice $ram | Out-Null
+          Bcd /set $id path '\windows\system32\boot\winload.efi' | Out-Null
+          Bcd /set $id systemroot '\windows' | Out-Null
+          Bcd /set $id detecthal Yes | Out-Null
+          Bcd /set $id winpe Yes | Out-Null
+          Bcd /create '{bootmgr}' /d DeviceHaven | Out-Null
+          Bcd /set '{bootmgr}' timeout 0 | Out-Null
+          Bcd /set '{bootmgr}' default $id | Out-Null
+          Bcd /set '{bootmgr}' displayorder $id | Out-Null
+          Remove-Item "$bcd.LOG*" -Force -ErrorAction SilentlyContinue
 
       - name: Build installers (MSI)
         shell: pwsh
@@ -367,6 +390,16 @@ jobs:
             throw "Image build failed: $($built.message)`n$log"
           }
           "Image built: $($built.message)"
+          # The server makes Windows PE from the ISO by itself; wait until it is ready.
+          for ($i = 0; $i -lt 90; $i++) {
+            $netInfo = Invoke-RestMethod https://localhost:8443/api/admin/imaging/network -Headers $script:auth
+            $src = @($netInfo.bootSources)[0]
+            if ($src.status.state -ne 'preparing') { break }
+            Start-Sleep 5
+          }
+          if ($src.status.state -ne 'ready') { throw "The server didn't make Windows PE: $($netInfo | ConvertTo-Json -Depth 5 -Compress)" }
+          $script:peSource = $src.id
+          $script:peWim = "$env:ProgramData\DeviceHaven\Server\imaging\pe\$($src.id.Replace('-', ''))\boot.wim"
           Invoke-WebRequest "https://localhost:8443/api/admin/imaging/images/$($image.id)/usb" -Headers $script:auth -OutFile "$img\usb.zip"
           Expand-Archive "$img\usb.zip" "$img\usb"
           # A new build's USB drive starts the DeviceHaven installer (the built Windows PE), never Windows Setup with an answer file.
@@ -377,8 +410,8 @@ jobs:
           if ($plan.answerFile -match 'WillWipeDisk') { throw 'The answer file still erases a disk by itself' }
           if ($plan.answerFile -notmatch '<Name>CI user</Name>') { throw 'The extra account is missing from the answer file' }
           if ($plan.wifiProfile -notmatch '<name>CI-WiFi</name>' -or $plan.computerNamePattern -ne 'CI-{serial}') { throw "The USB plan is missing the Wi-Fi network or name pattern: $($plan | ConvertTo-Json -Compress)" }
-          $builtPe = "$env:ProgramData\DeviceHaven\Server\imaging\images\$($image.id.Replace('-', ''))\built\boot.wim"
-          if ((Get-FileHash "$img\usb\sources\boot.wim").Hash -ne (Get-FileHash $builtPe).Hash) { throw "The USB drive's boot.wim isn't the built Windows PE" }
+          $builtPe = $script:peWim
+          if ((Get-FileHash "$img\usb\sources\boot.wim").Hash -ne (Get-FileHash $builtPe).Hash) { throw "The USB drive's boot.wim isn't the server's Windows PE" }
           "USB drive: starts the DeviceHaven installer; Wi-Fi, name pattern and accounts in its plan"
           New-Item -ItemType Directory "$img\check" | Out-Null
           dism /English /Mount-Image /ImageFile:"$img\usb\sources\install.wim" /Index:1 /MountDir:"$img\check" /ReadOnly | Out-Null
@@ -411,9 +444,8 @@ jobs:
           "Image checked: agent inside; settings in the machine, system and new-user registry; files, pins and support details"
 
           # Network boot: Windows PE starts the DeviceHaven installer, the boot configuration is tuned, and TFTP serves them
-          if (-not ($built.files | Where-Object name -eq 'boot.wim') -or -not ($built.files | Where-Object name -eq 'bcd')) { throw "The build made no network boot files: $($built.files | ConvertTo-Json -Compress)" }
           New-Item -ItemType Directory "$img\pecheck" | Out-Null
-          $peWim = "$env:ProgramData\DeviceHaven\Server\imaging\images\$($image.id.Replace('-', ''))\built\boot.wim"
+          $peWim = $script:peWim
           dism /English /Mount-Image /ImageFile:"$peWim" /Index:1 /MountDir:"$img\pecheck" /ReadOnly | Out-Null
           try {
             foreach ($f in 'DeviceHaven.Boot.exe', 'boot.json') { if (-not (Test-Path "$img\pecheck\Windows\System32\DeviceHaven\$f")) { throw "Windows PE is missing $f" } }
@@ -423,10 +455,11 @@ jobs:
             if ($cmd -notmatch 'DeviceHaven\.Boot\.exe') { throw "Windows PE doesn't start the installer: $cmd" }
           } finally { dism /English /Unmount-Image /MountDir:"$img\pecheck" /Discard | Out-Null }
           # The boot configuration is made for the network: Windows PE on a TFTP ramdisk, not the ISO's USB/DVD one.
-          $bcdFile = Join-Path (Split-Path $peWim) 'bcd'
+          $bcdFile = "$env:ProgramFiles\DeviceHaven\Server\boot\pxe.bcd"
+          if (-not (Test-Path $bcdFile)) { $bcdFile = (Get-ChildItem "$env:ProgramFiles\DeviceHaven" -Recurse -Filter pxe.bcd | Select-Object -First 1).FullName }
           $entries = bcdedit /store "$bcdFile" /enum all | Out-String
           if ($entries -notmatch 'ramdisk=\[boot\]\\sources\\boot\.wim' -or $entries -notmatch 'winpe\s+Yes' -or $entries -notmatch 'ramdisktftpblocksize\s+16384') { throw "The network boot configuration isn't right: $entries" }
-          $net = Invoke-RestMethod -Method Put https://localhost:8443/api/admin/imaging/network -Headers $script:auth -ContentType 'application/json' -Body (@{ enabled = $true; bootImageId = $image.id } | ConvertTo-Json)
+          $net = Invoke-RestMethod -Method Put https://localhost:8443/api/admin/imaging/network -Headers $script:auth -ContentType 'application/json' -Body (@{ enabled = $true; bootSourceId = $script:peSource } | ConvertTo-Json)
           if (-not $net.running) { throw "Network boot didn't start: $($net.problem)" }
           # Fetch the boot manager the way a PC's firmware does.
           $udp = New-Object System.Net.Sockets.UdpClient 0
@@ -612,7 +645,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: boot-helper
-          path: out/server/boot/DeviceHaven.Boot.exe
+          path: |
+            out/server/boot/DeviceHaven.Boot.exe
+            out/server/boot/pxe.bcd
 
       - name: Upload remote screen self-test
         if: always()
@@ -662,6 +697,7 @@ jobs:
       - name: Build the .deb
         run: |
           [ -f out/server-linux/boot/DeviceHaven.Boot.exe ] || { echo "The network install program is missing"; exit 1; }
+          [ -f out/server-linux/boot/pxe.bcd ] || { echo "The network boot configuration is missing"; exit 1; }
           mkdir -p out/server-linux/agent
           cp out/msi/DeviceHaven-Agent.msi out/server-linux/agent/
           printf '%s' "${{ env.VERSION }}" > out/server-linux/agent/version.txt

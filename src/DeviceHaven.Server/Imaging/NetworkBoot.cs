@@ -12,7 +12,9 @@ using Microsoft.Extensions.Options;
 
 namespace DeviceHaven.Server.Imaging;
 
-public sealed record NetworkBootSettings(bool Enabled = false, Guid? BootImageId = null);
+/// <summary>Network installs: on or off, and which ISO's Windows PE starts PCs. BootImageId is from before
+/// Windows PE was made on the server; it still points at that image's ISO.</summary>
+public sealed record NetworkBootSettings(bool Enabled = false, Guid? BootImageId = null, Guid? BootSourceId = null);
 
 /// <summary>A PC that started from the network, as shown in the console.</summary>
 public sealed record BootSessionView(Guid Id, string Code, string Ip, BootHello Hello, DateTimeOffset StartedAt, string Status,
@@ -25,7 +27,7 @@ public sealed record BootSessionView(Guid Id, string Code, string Ip, BootHello 
 /// and only then does it get the image and the answer file (which holds a password and an enrolment code).
 /// </summary>
 public sealed class NetworkBoot(
-    Store store, ImagingFiles files, AccessGate gate, IDataProtectionProvider dp, CertificateProvider certs, ServerAddresses addresses,
+    Store store, ImagingFiles files, WindowsPe pe, BootHelper helper, AccessGate gate, IDataProtectionProvider dp, CertificateProvider certs, ServerAddresses addresses,
     IOptions<ServerOptions> options, TimeProvider time, ILogger<NetworkBoot> log) : BackgroundService
 {
     private const string SettingsKey = "imaging.network_boot";
@@ -116,23 +118,31 @@ public sealed class NetworkBoot(
         finally { _apply.Release(); }
     }
 
+    /// <summary>The ISO whose Windows PE starts PCs: the one chosen, or the ISO of the image chosen before.</summary>
+    public Guid? BootSourceId()
+    {
+        var settings = Settings;
+        if (settings.BootSourceId is { } id) return id;
+        if (settings.BootImageId is { } imageId && store.GetImage(imageId) is { } image && store.GetSource(image.SourceId) is { } source)
+            return source.CapturedFrom ?? source.Id;
+        return null;
+    }
+
     /// <summary>
-    /// What TFTP serves, from the boot image's ISO: Microsoft's boot manager, the boot configuration
-    /// (tuned by the builder), the ramdisk file and Windows PE with the DeviceHaven installer.
-    /// Any other file the boot manager asks for (fonts, language files) comes from the ISO as it is.
+    /// What TFTP serves, from the chosen ISO: Microsoft's boot manager, the network boot configuration, the
+    /// ramdisk file and Windows PE with the DeviceHaven installer (made on this server). Any other file the
+    /// boot manager asks for (fonts, language files) comes from the ISO as it is.
     /// </summary>
     private Stream? OpenForTftp(string requested, IPAddress client)
     {
-        if (Settings.BootImageId is not { } imageId || store.GetImage(imageId) is not { BuiltVersion: > 0 } image) return null;
-        if (store.GetSource(image.SourceId) is not { } source) return null;
+        if (BootSourceId() is not { } sourceId || store.GetSource(sourceId) is not { } source) return null;
         var name = requested.Replace('/', '\\').TrimStart('\\').ToLowerInvariant();
-        var built = files.BuiltDir(image.Id);
         switch (name)
         {
             case @"boot\bcd":
-                return File.Exists(Path.Combine(built, "bcd")) ? File.OpenRead(Path.Combine(built, "bcd")) : null;
+                return File.Exists(helper.BcdPath) ? File.OpenRead(helper.BcdPath) : null;
             case @"sources\boot.wim":
-                return File.Exists(Path.Combine(built, "boot.wim")) ? File.OpenRead(Path.Combine(built, "boot.wim")) : null;
+                return pe.ReadyPath(sourceId) is { } wim ? File.OpenRead(wim) : null;
         }
         if (name is "bootmgfw.efi" or @"boot\x64\bootmgfw.efi" or @"efi\boot\bootx64.efi") name = WindowsMedia.EfiBootManager;
         if (name.Contains("..", StringComparison.Ordinal) || name.StartsWith(@"sources\install", StringComparison.Ordinal)) return null;

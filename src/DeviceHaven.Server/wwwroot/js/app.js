@@ -2440,19 +2440,24 @@
   async function loadNetwork() {
     const n = await api('imaging/network');
     $('net-on').checked = n.settings.enabled;
-    // Empty until an image has been built (its build makes the network boot files): say so in the box itself.
-    $('net-image').replaceChildren(...(n.bootableImages.length
-      ? n.bootableImages.map((i) => el('option', { value: i.id }, i.name))
-      : [el('option', { value: '' }, n.bootProblem ? 'No image has network boot files yet (see below)' : 'Build an image first; it shows here when the build is done')]));
-    // A saved choice can point at an image that was since deleted or rebuilt: then show the first one, not a blank box.
-    if (n.bootableImages.some((i) => i.id === n.settings.bootImageId)) $('net-image').value = n.settings.bootImageId;
-    else if (n.bootableImages.length) $('net-image').value = n.bootableImages[0].id;
-    $('net-image').disabled = n.bootableImages.length === 0;
+    // Each Windows ISO's Windows PE, made on the server as soon as the ISO is added.
+    const label = (b) => b.status.state === 'ready' ? b.name
+      : b.status.state === 'preparing' ? `${b.name} (getting ready…)` : `${b.name} (${b.status.state === 'failed' ? 'failed' : 'unavailable'})`;
+    $('net-image').replaceChildren(...(n.bootSources.length
+      ? n.bootSources.map((b) => el('option', { value: b.id }, label(b)))
+      : [el('option', { value: '' }, 'Upload a Windows ISO first')]));
+    if (n.bootSources.some((b) => b.id === n.settings.bootSourceId)) $('net-image').value = n.settings.bootSourceId;
+    else if (n.bootSources.length) $('net-image').value = n.bootSources[0].id;
+    $('net-image').disabled = n.bootSources.length === 0;
+    const chosen = n.bootSources.find((b) => b.id === $('net-image').value);
+    const peNote = n.bootProblem ?? (chosen && chosen.status.state !== 'ready'
+      ? `Windows PE from ${chosen.name}: ${chosen.status.state === 'preparing' ? 'getting ready, usually a minute or two.' : (chosen.status.message ?? '').replace(/ \[[0-9a-f]{8}\]$/, '')}` : null);
     $('net-ip').textContent = n.addresses.join(' or ') || 'this server\'s address';
     $('net-state').textContent = n.problem ? `Not running: ${n.problem}`
       : n.running ? `Running: answering on UDP port ${n.port}.`
-      : n.bootableImages.length ? 'Off.' : n.bootProblem ?? 'Build an image first: its build also makes the network boot files.';
-    $('net-state').className = `small ${n.problem || (n.bootProblem && !n.bootableImages.length) ? 'warn' : n.running ? 'ok' : 'muted'}`;
+      : !n.bootSources.length ? 'Upload a Windows ISO first: network installs start PCs with its Windows PE.' : 'Off.';
+    if (peNote && !n.problem) $('net-state').textContent += ` ${peNote}`;
+    $('net-state').className = `small ${n.problem || (peNote && chosen?.status.state !== 'preparing') ? 'warn' : n.running ? 'ok' : 'muted'}`;
     const images = imaging?.images.filter((i) => i.builtVersion > 0) ?? [];
     $('net-sessions').replaceChildren(...n.sessions.map((sess) => {
       const h = sess.hello;
@@ -2482,11 +2487,11 @@
     }));
     $('net-none').hidden = n.sessions.length > 0;
     clearTimeout(netTimer);
-    if (n.settings.enabled) netTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadNetwork().catch(() => {}); }, 4000);
+    if (n.settings.enabled || n.bootSources.some((b) => b.status.state === 'preparing')) netTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadNetwork().catch(() => {}); }, 4000);
   }
 
   $('net-save').addEventListener('click', async () => {
-    await api('imaging/network', { method: 'PUT', body: JSON.stringify({ enabled: $('net-on').checked, bootImageId: $('net-image').value || null }) });
+    await api('imaging/network', { method: 'PUT', body: JSON.stringify({ enabled: $('net-on').checked, bootSourceId: $('net-image').value || null }) });
     loadNetwork();
   });
 

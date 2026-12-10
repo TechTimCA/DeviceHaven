@@ -178,16 +178,23 @@ public sealed class ImagingFiles(string root)
 /// </summary>
 public static class UsbMedia
 {
-    /// <summary>Whether the build carries DeviceHaven's own installer for USB drives.</summary>
-    public static bool HasInstaller(OsImage image) =>
-        image.BuiltFeatures >= ImageFeatures.UsbInstaller && image.Files.Any(f => f.Name == "boot.wim");
+    /// <summary>
+    /// The Windows PE that starts DeviceHaven's installer from a USB drive: the one the server makes from the ISO,
+    /// or, for images built before that, the build's own. Null for builds too old to use the installer.
+    /// </summary>
+    public static string? InstallerPe(OsImage image, string builtDir, string? serverPe)
+    {
+        if (image.BuiltFeatures < ImageFeatures.UsbInstaller) return null;
+        if (serverPe is not null) return serverPe;
+        return image.Files.Any(f => f.Name == "boot.wim") ? Path.Combine(builtDir, "boot.wim") : null;
+    }
 
     /// <summary>
     /// The drive's files. With a plan, the drive starts DeviceHaven's installer (the built boot.wim), which reads
     /// DeviceHaven\usb.json and asks which disk to use. Without one, Windows Setup runs from the answer file.
     /// </summary>
     public static void Write(Stream output, WindowsMedia media, string builtDir, IReadOnlyList<ImageOutputFile> files, string autounattend, string imageName,
-        UsbPlan? plan = null, string? wifiProfile = null, IReadOnlyList<(string Name, string Path)>? drivers = null)
+        UsbPlan? plan = null, string? wifiProfile = null, IReadOnlyList<(string Name, string Path)>? drivers = null, string? installerPe = null)
     {
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
         var replaced = new List<string> { @"sources\install.wim", @"sources\install.esd", @"sources\install.swm", "autounattend.xml" };
@@ -210,7 +217,7 @@ public static class UsbMedia
         string readme;
         if (plan is not null)
         {
-            using (var boot = File.OpenRead(Path.Combine(builtDir, "boot.wim"))) Copy(zip, "sources/boot.wim", boot, buffer);
+            using (var boot = File.OpenRead(installerPe ?? Path.Combine(builtDir, "boot.wim"))) Copy(zip, "sources/boot.wim", boot, buffer);
             using (var json = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(plan, ProtocolJson.Default.UsbPlan))) Copy(zip, "DeviceHaven/usb.json", json, buffer);
             foreach (var (name, path) in drivers ?? [])
                 using (var pack = File.OpenRead(path)) Copy(zip, $"DeviceHaven/drivers/{name}", pack, buffer);
