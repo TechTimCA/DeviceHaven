@@ -411,15 +411,55 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
         }
         File.Delete(source);
 
-        // The boot configuration, with bigger TFTP blocks and windows so Windows PE loads in seconds, not minutes.
+        // The boot configuration for starting from the network, made the way Microsoft documents for PXE: one
+        // Windows PE entry on a ramdisk fetched over TFTP. The ISO's own BCD is made for a USB drive or DVD, and
+        // its boot manager can't find Windows PE over the network with it (error 0xc0000225).
         var bcd = Path.Combine(output, "bcd");
-        await DownloadAsync($"api/agent/imaging/{_p.ImageId}/boot/bcd", bcd, boot.BcdSize, boot.BcdSha256, ct).ConfigureAwait(false);
-        foreach (var (name, value) in new[] { ("ramdisktftpblocksize", "16384"), ("ramdisktftpwindowsize", "8") })
+        if (await MakeNetworkBcdAsync(bcd, ct).ConfigureAwait(false) is { } problem)
         {
-            var (code, text) = await RunAsync(Path.Combine(System32, "bcdedit.exe"), ["/store", bcd, "/set", "{ramdiskoptions}", name, value], ct).ConfigureAwait(false);
-            if (code != 0) await ProgressAsync("Preparing network boot", 87, $"Kept the default {name}: {text.Trim()}", ct).ConfigureAwait(false);
+            await ProgressAsync("Preparing network boot", 87, $"Using the ISO's boot configuration: {problem}", ct).ConfigureAwait(false);
+            if (File.Exists(bcd)) File.Delete(bcd);
+            await DownloadAsync($"api/agent/imaging/{_p.ImageId}/boot/bcd", bcd, boot.BcdSize, boot.BcdSha256, ct).ConfigureAwait(false);
         }
         return [bootWim, bcd];
+    }
+
+    /// <summary>Writes a network boot BCD. Null when done; otherwise what went wrong.</summary>
+    private async Task<string?> MakeNetworkBcdAsync(string bcd, CancellationToken ct)
+    {
+        var bcdedit = Path.Combine(System32, "bcdedit.exe");
+        async Task<string?> Run(params string[] args)
+        {
+            var (code, text) = await RunAsync(bcdedit, ["/store", bcd, .. args], ct).ConfigureAwait(false);
+            return code == 0 ? text : throw new BuildException($"bcdedit {string.Join(' ', args)}: {text.Trim()}");
+        }
+        try
+        {
+            var (made, why) = await RunAsync(bcdedit, ["/createstore", bcd], ct).ConfigureAwait(false);
+            if (made != 0) return why.Trim();
+            await Run("/create", "{ramdiskoptions}", "/d", "DeviceHaven ramdisk").ConfigureAwait(false);
+            await Run("/set", "{ramdiskoptions}", "ramdisksdidevice", "boot").ConfigureAwait(false);
+            await Run("/set", "{ramdiskoptions}", "ramdisksdipath", @"\boot\boot.sdi").ConfigureAwait(false);
+            // Bigger TFTP blocks and windows, so Windows PE loads in seconds, not minutes.
+            await Run("/set", "{ramdiskoptions}", "ramdisktftpblocksize", "16384").ConfigureAwait(false);
+            await Run("/set", "{ramdiskoptions}", "ramdisktftpwindowsize", "8").ConfigureAwait(false);
+            var created = await Run("/create", "/d", "DeviceHaven network install", "/application", "osloader").ConfigureAwait(false) ?? "";
+            var id = System.Text.RegularExpressions.Regex.Match(created, @"\{[0-9a-fA-F-]{36}\}").Value;
+            if (id.Length == 0) return $"bcdedit didn't say which entry it made: {created.Trim()}";
+            const string ramdisk = @"ramdisk=[boot]\sources\boot.wim,{ramdiskoptions}";
+            await Run("/set", id, "device", ramdisk).ConfigureAwait(false);
+            await Run("/set", id, "osdevice", ramdisk).ConfigureAwait(false);
+            await Run("/set", id, "path", @"\windows\system32\boot\winload.efi").ConfigureAwait(false);
+            await Run("/set", id, "systemroot", @"\windows").ConfigureAwait(false);
+            await Run("/set", id, "detecthal", "Yes").ConfigureAwait(false);
+            await Run("/set", id, "winpe", "Yes").ConfigureAwait(false);
+            await Run("/create", "{bootmgr}", "/d", "DeviceHaven").ConfigureAwait(false);
+            await Run("/set", "{bootmgr}", "timeout", "0").ConfigureAwait(false);
+            await Run("/set", "{bootmgr}", "default", id).ConfigureAwait(false);
+            await Run("/set", "{bootmgr}", "displayorder", id).ConfigureAwait(false);
+            return null;
+        }
+        catch (BuildException ex) { return ex.Message; }
     }
 
     private async Task<CommandResult> FailAsync(AgentCommand command, string message, CancellationToken ct)

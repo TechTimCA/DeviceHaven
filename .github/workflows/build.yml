@@ -422,6 +422,10 @@ jobs:
             reg unload HKLM\DHCI_PE | Out-Null
             if ($cmd -notmatch 'DeviceHaven\.Boot\.exe') { throw "Windows PE doesn't start the installer: $cmd" }
           } finally { dism /English /Unmount-Image /MountDir:"$img\pecheck" /Discard | Out-Null }
+          # The boot configuration is made for the network: Windows PE on a TFTP ramdisk, not the ISO's USB/DVD one.
+          $bcdFile = Join-Path (Split-Path $peWim) 'bcd'
+          $entries = bcdedit /store "$bcdFile" /enum all | Out-String
+          if ($entries -notmatch 'ramdisk=\[boot\]\\sources\\boot\.wim' -or $entries -notmatch 'winpe\s+Yes' -or $entries -notmatch 'ramdisktftpblocksize\s+16384') { throw "The network boot configuration isn't right: $entries" }
           $net = Invoke-RestMethod -Method Put https://localhost:8443/api/admin/imaging/network -Headers $script:auth -ContentType 'application/json' -Body (@{ enabled = $true; bootImageId = $image.id } | ConvertTo-Json)
           if (-not $net.running) { throw "Network boot didn't start: $($net.problem)" }
           # Fetch the boot manager the way a PC's firmware does.
