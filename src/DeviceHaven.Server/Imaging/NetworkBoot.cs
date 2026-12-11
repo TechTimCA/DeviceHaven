@@ -21,10 +21,13 @@ public sealed record BootSessionView(Guid Id, string Code, string Ip, BootHello 
     string? ImageName, int DiskNumber, string? Step, int Percent, bool Failed, DateTimeOffset LastSeen, string? PrestagedName = null);
 
 /// <summary>
-/// Network installs. When switched on, the server answers TFTP on port 69 with Windows PE from the
-/// chosen image's ISO (Microsoft's signed boot manager, so Secure Boot stays on). The DeviceHaven
-/// installer in it shows a code; nothing happens to the PC until that code is approved in the console,
-/// and only then does it get the image and the answer file (which holds a password and an enrolment code).
+/// Network installs. When switched on, the server answers TFTP on port 69 and HTTP on the boot port. A PC
+/// gets iPXE through the shim Microsoft signed (so Secure Boot stays on), iPXE fetches wimboot and Windows PE
+/// over HTTP, and wimboot starts Microsoft's boot manager from memory, the way FOG and netboot.xyz do.
+/// The older start (Microsoft's boot manager straight from TFTP) is still answered.
+/// The DeviceHaven installer in Windows PE shows a code; nothing happens to the PC until that code is
+/// approved in the console, and only then does it get the image and the answer file (which holds a
+/// password and an enrolment code).
 /// </summary>
 public sealed class NetworkBoot(
     Store store, ImagingFiles files, WindowsPe pe, BootHelper helper, BootAttempts attempts, AccessGate gate, IDataProtectionProvider dp, CertificateProvider certs, ServerAddresses addresses,
@@ -35,10 +38,21 @@ public sealed class NetworkBoot(
     private readonly ConcurrentDictionary<Guid, Session> _sessions = new();
     private readonly SemaphoreSlim _apply = new(1, 1);
     private TftpServer? _tftp;
+    private BootHttpServer? _http;
 
-    public string? TftpProblem { get; private set; }
+    /// <summary>The router's boot file name for the iPXE start. The shim loads devicehaven.efi, by its own name.</summary>
+    public const string ShimName = "devicehaven-shimx64.efi";
+    public const string IpxeName = "devicehaven.efi";
+    public const string ScriptName = "autoexec.ipxe";
+
+    private string? _tftpProblem, _httpProblem;
+    public string? TftpProblem => _tftpProblem ?? _httpProblem;
     public bool TftpRunning => _tftp is not null;
     public int TftpPort => _tftp?.Port ?? options.Value.TftpPort;
+    public bool HttpRunning => _http is not null;
+    public int HttpPort => _http?.Port ?? options.Value.BootHttpPort;
+    /// <summary>What the router hands out: the iPXE start when this server has it, else the boot manager.</summary>
+    public string RouterFileName => helper.HasIpxe ? ShimName : "bootmgfw.efi";
 
     private sealed class Session
     {
@@ -81,6 +95,7 @@ public sealed class NetworkBoot(
         try { await Task.Delay(Timeout.Infinite, stoppingToken).ConfigureAwait(false); }
         catch (OperationCanceledException) { }
         if (_tftp is not null) await _tftp.DisposeAsync().ConfigureAwait(false);
+        if (_http is not null) await _http.DisposeAsync().ConfigureAwait(false);
     }
 
     private async Task ApplyAsync()
@@ -96,13 +111,13 @@ public sealed class NetworkBoot(
                 {
                     server.Start(new IPEndPoint(IPAddress.Any, options.Value.TftpPort));
                     _tftp = server;
-                    TftpProblem = null;
+                    _tftpProblem = null;
                     log.LogInformation("Network boot on: TFTP listening on port {Port}", server.Port);
                 }
                 catch (SocketException ex)
                 {
                     await server.DisposeAsync().ConfigureAwait(false);
-                    TftpProblem = ex.SocketErrorCode == SocketError.AccessDenied
+                    _tftpProblem = ex.SocketErrorCode == SocketError.AccessDenied
                         ? $"The server isn't allowed to use port {options.Value.TftpPort}."
                         : $"Port {options.Value.TftpPort} is already in use by another program ({ex.SocketErrorCode}).";
                     log.LogWarning(ex, "Couldn't start TFTP on port {Port}", options.Value.TftpPort);
@@ -114,6 +129,32 @@ public sealed class NetworkBoot(
                 _tftp = null;
                 log.LogInformation("Network boot off");
             }
+
+            // Windows PE over HTTP, for PCs that start with iPXE.
+            if (on && _http is null && helper.HasIpxe)
+            {
+                var http = new BootHttpServer(OpenForHttp, ip => gate.ConsoleAllowedFrom(ip), log) { Observe = attempts.Record };
+                try
+                {
+                    http.Start(new IPEndPoint(IPAddress.Any, options.Value.BootHttpPort));
+                    _http = http;
+                    _httpProblem = null;
+                    log.LogInformation("Network boot: Windows PE over HTTP on port {Port}", http.Port);
+                }
+                catch (SocketException ex)
+                {
+                    await http.DisposeAsync().ConfigureAwait(false);
+                    _httpProblem = $"TCP port {options.Value.BootHttpPort} (for loading Windows PE) is already in use by another program ({ex.SocketErrorCode}). " +
+                        "Free it, or set DeviceHaven:BootHttpPort to another port and restart the server.";
+                    log.LogWarning(ex, "Couldn't start boot HTTP on port {Port}", options.Value.BootHttpPort);
+                }
+            }
+            else if (!on && _http is not null)
+            {
+                await _http.DisposeAsync().ConfigureAwait(false);
+                _http = null;
+            }
+            if (!on) _httpProblem = null;
         }
         finally { _apply.Release(); }
     }
@@ -139,6 +180,14 @@ public sealed class NetworkBoot(
         var name = requested.Replace('/', '\\').TrimStart('\\').ToLowerInvariant();
         switch (name)
         {
+            // The iPXE start: the signed shim, iPXE (which the shim fetches by its own name), and the script
+            // iPXE looks for next to it, which loads Windows PE over HTTP.
+            case ShimName when helper.HasIpxe:
+                return File.OpenRead(helper.ShimPath);
+            case IpxeName or "ipxe.efi" when helper.HasIpxe:
+                return File.OpenRead(helper.IpxePath);
+            case ScriptName when helper.HasIpxe && _http is not null && pe.ReadyPath(sourceId) is not null:
+                return new MemoryStream(System.Text.Encoding.ASCII.GetBytes(IpxeScript(ServerAddressFor(client), _http.Port)));
             case @"boot\bcd":
                 return File.Exists(helper.BcdPath) ? File.OpenRead(helper.BcdPath) : null;
             case @"sources\boot.wim":
@@ -153,6 +202,80 @@ public sealed class NetworkBoot(
         if (name is "bootmgfw.efi" or @"boot\x64\bootmgfw.efi" or @"efi\boot\bootx64.efi") name = WindowsMedia.EfiBootManager;
         if (name.Contains("..", StringComparison.Ordinal) || name.StartsWith(@"sources\install", StringComparison.Ordinal)) return null;
         var media = new WindowsMedia(files.SourcePath(source.Id));
+        var match = media.AllFiles().FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (match.Path is null) { media.Dispose(); return null; }
+        return new OwnedStream(media.Open(match.Path), media);
+    }
+
+    /// <summary>
+    /// What iPXE runs: wimboot, then the ISO's boot settings and ramdisk file, and Windows PE with the DeviceHaven
+    /// installer. wimboot takes Microsoft's boot manager (and its fonts and security list) out of Windows PE
+    /// itself and starts it from memory, so the boot manager never has to find files over the network.
+    /// If anything fails the PC goes on to its next boot option instead of starting over.
+    /// </summary>
+    internal static string IpxeScript(string server, int port)
+    {
+        // The address the PC already reached for TFTP (the router's "next server"), else this server's own guess.
+        var at = $"http://${{dh}}:{port}";
+        return string.Join('\n',
+            "#!ipxe",
+            "isset ${ip} || dhcp || goto failed",
+            $"set dh {server}",
+            "isset ${next-server} && set dh ${next-server} ||",
+            "echo",
+            "echo DeviceHaven: loading Windows PE from ${dh}...",
+            $"kernel {at}/wimboot || goto failed",
+            $"initrd -n BCD {at}/BCD || goto failed",
+            $"initrd -n boot.sdi {at}/boot.sdi || goto failed",
+            $"initrd -n boot.wim {at}/boot.wim || goto failed",
+            "boot || goto failed",
+            ":failed",
+            "echo",
+            $"echo DeviceHaven couldn't load Windows PE from {at}",
+            "echo Check that network installs are on in the console, and that this PC can reach the server.",
+            "prompt --timeout 60000 Press any key to go on to the next way of starting this PC... ||",
+            "exit 1",
+            "");
+    }
+
+    /// <summary>The address of this server that a PC on that network reaches it at.</summary>
+    internal static string ServerAddressFor(IPAddress client)
+    {
+        try
+        {
+            using var probe = new Socket(client.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+            probe.Connect(new IPEndPoint(client, 9));
+            if (probe.LocalEndPoint is IPEndPoint { Address: var local } && !IPAddress.Any.Equals(local)) return local.ToString();
+        }
+        catch (SocketException) { }
+        return LocalAddresses().FirstOrDefault() ?? "127.0.0.1";
+    }
+
+    /// <summary>
+    /// What the boot HTTP port serves: wimboot, and from the chosen ISO its boot settings, its ramdisk file and
+    /// Windows PE with the DeviceHaven installer (made on this server). Nothing else.
+    /// </summary>
+    private Stream? OpenForHttp(string requested, IPAddress client)
+    {
+        if (BootSourceId() is not { } sourceId || store.GetSource(sourceId) is not { } source) return null;
+        switch (requested.ToLowerInvariant())
+        {
+            case "wimboot":
+                return helper.HasIpxe ? File.OpenRead(helper.WimbootPath) : null;
+            case "boot.wim":
+                return pe.ReadyPath(sourceId) is { } wim ? File.OpenRead(wim) : null;
+            case "bcd":
+                return FromIso(source.Id, @"efi\microsoft\boot\bcd");
+            case "boot.sdi":
+                return FromIso(source.Id, @"boot\boot.sdi");
+            default:
+                return null;
+        }
+    }
+
+    private Stream? FromIso(Guid sourceId, string name)
+    {
+        var media = new WindowsMedia(files.SourcePath(sourceId));
         var match = media.AllFiles().FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (match.Path is null) { media.Dispose(); return null; }
         return new OwnedStream(media.Open(match.Path), media);

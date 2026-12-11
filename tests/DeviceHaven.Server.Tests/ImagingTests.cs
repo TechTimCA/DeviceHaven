@@ -1062,6 +1062,11 @@ public sealed class ImagingTests : IDisposable
         await File.WriteAllBytesAsync(Path.Combine(_factory.BootHelperFolder, "DeviceHaven.Boot.exe"), Encoding.ASCII.GetBytes("MZ boot helper"));
         var bcd = RandomNumberGenerator.GetBytes(3_000);
         await File.WriteAllBytesAsync(Path.Combine(_factory.BootHelperFolder, "pxe.bcd"), bcd);
+        // And the iPXE start: the signed shim, iPXE and wimboot.
+        Directory.CreateDirectory(Path.Combine(_factory.BootHelperFolder, "ipxe"));
+        await File.WriteAllTextAsync(Path.Combine(_factory.BootHelperFolder, "ipxe", "shimx64.efi"), "signed shim");
+        await File.WriteAllTextAsync(Path.Combine(_factory.BootHelperFolder, "ipxe", "snponly.efi"), "ipxe");
+        await File.WriteAllTextAsync(Path.Combine(_factory.BootHelperFolder, "ipxe", "wimboot"), "wimboot");
         // Windows PE is made on the server from the ISO; here the "tool" packs the staged folder into a list.
         var pe = _factory.Services.GetRequiredService<WindowsPe>();
         byte[] bootWim = [];
@@ -1227,6 +1232,66 @@ public sealed class ImagingTests : IDisposable
 
         await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = false });
         Assert.False((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network")).GetProperty("running").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Network_boot_starts_pcs_with_ipxe_and_sends_windows_pe_over_http()
+    {
+        var (imageId, _, bootWim, _) = await BuiltWithNetworkBootAsync();
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = true, bootImageId = imageId });
+        var status = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network");
+        Assert.Equal(NetworkBoot.ShimName, status.GetProperty("routerFile").GetString());
+        var port = status.GetProperty("port").GetInt32();
+        var httpPort = status.GetProperty("httpPort").GetInt32();
+        Assert.True(httpPort > 0);
+
+        // TFTP: the shim Microsoft signed, then iPXE by the shim's own name, then iPXE's script.
+        Assert.Equal("signed shim"u8.ToArray(), await TftpClient.GetAsync(port, "devicehaven-shimx64.efi"));
+        Assert.Equal("ipxe"u8.ToArray(), await TftpClient.GetAsync(port, "devicehaven.efi"));
+        var script = Encoding.ASCII.GetString((await TftpClient.GetAsync(port, "autoexec.ipxe"))!);
+        Assert.StartsWith("#!ipxe\n", script, StringComparison.Ordinal);
+        Assert.Contains($"kernel http://${{dh}}:{httpPort}/wimboot || goto failed", script, StringComparison.Ordinal);
+        Assert.Contains($"initrd -n boot.wim http://${{dh}}:{httpPort}/boot.wim", script, StringComparison.Ordinal);
+        Assert.Contains("set dh 127.0.0.1", script, StringComparison.Ordinal);   // the address this PC reached the server at
+        Assert.Contains("isset ${next-server} && set dh ${next-server}", script, StringComparison.Ordinal);
+        Assert.Contains("exit 1", script, StringComparison.Ordinal);            // a failure goes on, not round again
+
+        // HTTP: wimboot, the ISO's UEFI boot settings and ramdisk file, and Windows PE. Nothing else.
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{httpPort}/") };
+        Assert.Equal("wimboot", await http.GetStringAsync("wimboot"));
+        Assert.Equal("fake uefi bcd", await http.GetStringAsync("BCD"));
+        Assert.Equal("fake sdi", await http.GetStringAsync("boot.sdi"));
+        Assert.Equal(bootWim, await http.GetByteArrayAsync("boot.wim"));
+        using (var head = await http.SendAsync(new HttpRequestMessage(HttpMethod.Head, "boot.wim")))
+            Assert.Equal(bootWim.Length, head.Content.Headers.ContentLength);
+        foreach (var other in new[] { "install.wim", "sources/install.wim", "../stamp", "boot/bcd", "shimx64.efi", "%2e%2e/%2e%2e/etc/passwd" })
+            Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync(other)).StatusCode);
+        using (var post = await http.PostAsync("boot.wim", new StringContent("x")))
+            Assert.Equal(HttpStatusCode.MethodNotAllowed, post.StatusCode);
+
+        // The console follows it through, step by step.
+        var attempt = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network")).GetProperty("attempts")[0];
+        Assert.Equal("working", attempt.GetProperty("state").GetString());
+        Assert.Equal("Starting Windows PE…", attempt.GetProperty("stage").GetString());
+        var names = attempt.GetProperty("files").EnumerateArray().Select(f => f.GetProperty("name").GetString()).ToList();
+        Assert.Contains("devicehaven-shimx64.efi", names);
+        Assert.Contains("boot.wim", names);
+
+        // Off means off: neither port answers.
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = false });
+        await Assert.ThrowsAsync<HttpRequestException>(() => http.GetStringAsync("wimboot"));
+    }
+
+    [Fact]
+    public void The_ipxe_script_has_no_room_for_mistakes()
+    {
+        var script = NetworkBoot.IpxeScript("192.0.2.5", 8080);
+        Assert.Equal("#!ipxe", script.Split('\n')[0]);
+        Assert.DoesNotContain("\r", script, StringComparison.Ordinal);
+        // Every step that can fail says where to go.
+        foreach (var line in script.Split('\n').Where(l => l.StartsWith("kernel", StringComparison.Ordinal) || l.StartsWith("initrd", StringComparison.Ordinal)))
+            Assert.EndsWith("|| goto failed", line, StringComparison.Ordinal);
+        Assert.Contains(":failed", script, StringComparison.Ordinal);
     }
 
     [Fact]

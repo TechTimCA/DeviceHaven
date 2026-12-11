@@ -90,6 +90,23 @@ public sealed class BootAttempts(TimeProvider time)
                 ? ("stopped", "The download of Windows PE stopped part-way.", "Often a network that drops large transfers. Try a cable straight to the router, not Wi-Fi or a hub.")
                 : ("working", "Downloading Windows PE…", null);
         else if (Asked(IsRamdisk)) (state, stage) = quiet ? ("stopped", "Stopped while loading Windows PE.") : ("working", "Loading Windows PE…");
+        else if (Asked(IsWimboot))
+            (state, stage, advice) = quiet
+                ? ("stopped", "Loaded wimboot, then stopped before Windows PE.", "Look at the PC's screen: iPXE shows why it stopped.")
+                : ("working", "Loading Windows PE…", null);
+        else if (Got(IsScript))
+            (state, stage, advice) = quiet
+                ? ("stopped", "iPXE started, but never fetched Windows PE over HTTP.", "The PC couldn't reach the server's boot HTTP port (8080 unless you changed it). Check the server's firewall.")
+                : ("working", "iPXE is starting…", null);
+        else if (Got(IsIpxe))
+            (state, stage, advice) = quiet
+                ? ("stopped", "Got iPXE, but it never asked for its script.", "Look at the PC's screen for an iPXE message.")
+                : ("working", "Starting iPXE…", null);
+        else if (Got(IsShim))
+            (state, stage, advice) = quiet
+                ? ("stopped", "Got the signed start-up file, then asked for nothing more.",
+                    "With Secure Boot on, the PC must trust Microsoft's third-party UEFI certificate (often called \"Microsoft UEFI CA\" or \"3rd party CA\" in the firmware's Secure Boot settings). Turn that on, or Secure Boot off, and try again.")
+                : ("working", "Starting…", null);
         else if (Got(IsBcd))
             (state, stage, advice) = quiet
                 ? ("stopped", "Read the boot settings, then stopped before loading Windows PE.", "The PC most likely shows a blue Recovery screen with error 0xc0000225.")
@@ -120,8 +137,12 @@ public sealed class BootAttempts(TimeProvider time)
     }
 
     private static string Clean(string name) => name.Replace('/', '\\').TrimStart('\\').ToLowerInvariant();
-    private static bool IsBootManager(string name) => Clean(name) is "bootmgfw.efi" or @"boot\x64\bootmgfw.efi" or @"efi\boot\bootx64.efi";
+    private static bool IsBootManager(string name) => Clean(name) is "bootmgfw.efi" or @"boot\x64\bootmgfw.efi" or @"efi\boot\bootx64.efi" || IsShim(name);
+    private static bool IsShim(string name) => Clean(name) == NetworkBoot.ShimName;
+    private static bool IsIpxe(string name) => Clean(name) == NetworkBoot.IpxeName;
+    private static bool IsScript(string name) => Clean(name) == NetworkBoot.ScriptName;
+    private static bool IsWimboot(string name) => Clean(name) is "wimboot" or "bcd";
     private static bool IsBcd(string name) => Clean(name) == @"boot\bcd";
     private static bool IsRamdisk(string name) => Clean(name).EndsWith("boot.sdi", StringComparison.Ordinal);
-    private static bool IsWindowsPe(string name) => Clean(name) == @"sources\boot.wim";
+    private static bool IsWindowsPe(string name) => Clean(name) is @"sources\boot.wim" or "boot.wim";
 }

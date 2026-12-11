@@ -31,6 +31,12 @@ public sealed class ServerOptions
     /// <summary>UDP port for network boot (TFTP). PCs always ask on 69; change it only for testing.</summary>
     public int TftpPort { get; set; } = 69;
 
+    /// <summary>
+    /// TCP port PCs starting from the network load Windows PE from, over plain HTTP (iPXE can't check this
+    /// server's own certificate). Only the boot files are on it, and only while network installs are on.
+    /// </summary>
+    public int BootHttpPort { get; set; } = 8080;
+
     /// <summary>Largest MSI/EXE you can upload as a package, in MB.</summary>
     public int PackageMaxMB { get; set; } = 2048;
 

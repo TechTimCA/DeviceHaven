@@ -20,6 +20,17 @@ public sealed class BootHelper
 
     /// <summary>The boot configuration for starting Windows PE from the network, made with bcdedit when the server is built.</summary>
     public string BcdPath => Path.Combine(Folder, "pxe.bcd");
+
+    /// <summary>
+    /// iPXE's network start, put in when the server is built (see boot/ipxe/README.txt): the shim Microsoft
+    /// signed, iPXE signed by the iPXE project (the shim trusts it), and wimboot, which Microsoft signed. So a
+    /// PC starts with Secure Boot on, and Windows PE comes over HTTP instead of the boot manager's TFTP.
+    /// </summary>
+    public string IpxeFolder => Path.Combine(Folder, "ipxe");
+    public string ShimPath => Path.Combine(IpxeFolder, "shimx64.efi");
+    public string IpxePath => Path.Combine(IpxeFolder, "snponly.efi");
+    public string WimbootPath => Path.Combine(IpxeFolder, "wimboot");
+    public bool HasIpxe => File.Exists(ShimPath) && File.Exists(IpxePath) && File.Exists(WimbootPath);
     /// <summary>The installer's hash and size, read again whenever the file changes (an upgrade puts in a new one).</summary>
     public (string Sha256, long Size)? Current
     {

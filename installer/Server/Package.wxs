@@ -107,6 +107,11 @@
                               Program="[#ServerExeFile]" Port="69" Protocol="udp" Scope="any" Profile="domain" />
         <fw:FirewallException Id="TftpPrivate" Name="DeviceHaven Server network installs (private)"
                               Program="[#ServerExeFile]" Port="69" Protocol="udp" Scope="any" Profile="private" />
+        <!-- Network installs: Windows PE over HTTP, for PCs started with iPXE. Also only while network installs are on. -->
+        <fw:FirewallException Id="BootHttpDomain" Name="DeviceHaven Server network installs HTTP (domain)"
+                              Program="[#ServerExeFile]" Port="8080" Protocol="tcp" Scope="any" Profile="domain" />
+        <fw:FirewallException Id="BootHttpPrivate" Name="DeviceHaven Server network installs HTTP (private)"
+                              Program="[#ServerExeFile]" Port="8080" Protocol="tcp" Scope="any" Profile="private" />
       </Component>
 
       <Component Id="ServerAppSettings" Directory="INSTALLFOLDER" Bitness="always64">

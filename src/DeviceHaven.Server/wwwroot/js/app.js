@@ -2459,8 +2459,10 @@
     const peNote = n.bootProblem ?? (chosen && chosen.status.state !== 'ready'
       ? `Windows PE from ${chosen.name}: ${chosen.status.state === 'preparing' ? 'getting ready, usually a minute or two.' : (chosen.status.message ?? '').replace(/ \[[0-9a-f]{8}\]$/, '')}` : null);
     $('net-ip').textContent = n.addresses.join(' or ') || 'this server\'s address';
+    if (n.routerFile) $('net-file').textContent = n.routerFile;
+    if (n.httpPort) $('net-http-port').textContent = n.httpPort;
     $('net-state').textContent = n.problem ? `Not running: ${n.problem}`
-      : n.running ? `Running: answering on UDP port ${n.port}.`
+      : n.running ? `Running: answering on UDP port ${n.port}${n.httpPort ? ` and TCP port ${n.httpPort}` : ''}. Your router's boot file name: ${n.routerFile}.`
       : !n.bootSources.length ? 'Upload a Windows ISO first: network installs start PCs with its Windows PE.' : 'Off.';
     if (peNote && !n.problem) $('net-state').textContent += ` ${peNote}`;
     $('net-state').className = `small ${n.problem || (peNote && chosen?.status.state !== 'preparing') ? 'warn' : n.running ? 'ok' : 'muted'}`;

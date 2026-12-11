@@ -102,6 +102,29 @@ jobs:
           Bcd /set '{bootmgr}' default $id | Out-Null
           Bcd /set '{bootmgr}' displayorder $id | Out-Null
           Remove-Item "$bcd.LOG*" -Force -ErrorAction SilentlyContinue
+          # The network start PCs get (see installer/ipxe/README.txt): iPXE's shim that Microsoft signed, iPXE, and
+          # wimboot, each from its project's release and checked against the hash we know.
+          $ipxe = (New-Item -ItemType Directory -Force out/server/boot/ipxe).FullName
+          $tmp = (New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\ipxe").FullName
+          function Fetch($url, $sha256, $to) {
+            for ($try = 1; $try -le 4; $try++) {
+              try { Invoke-WebRequest $url -OutFile $to -UseBasicParsing; break }
+              catch { if ($try -eq 4) { throw }; Start-Sleep -Seconds (5 * $try) }
+            }
+            $hash = (Get-FileHash $to -Algorithm SHA256).Hash
+            if ($hash -ne $sha256) { throw "$url isn't the file we expect (SHA-256 $hash)" }
+          }
+          Fetch https://github.com/ipxe/shim/releases/download/ipxe-16.1/ipxe-shimx64.efi 5EECCA2780BD49C900565E124516A1BD666EC5E012825F34991B6BA1EF2FA6CF "$ipxe\shimx64.efi"
+          Fetch https://github.com/ipxe/wimboot/releases/download/v2.9.0/wimboot 5F067CCDC4D084D5BF77B6C853BD0F8402DFC2B4CD1B103D358993AE97FAE8E3 "$ipxe\wimboot"
+          Fetch https://github.com/ipxe/ipxe/releases/download/v2.0.0/ipxeboot.tar.gz 01A526D4CC791FC30362259C609D6C506CC64A7BDFF51B9A5EB788354E17EEE1 "$tmp\ipxeboot.tar.gz"
+          tar -xzf "$tmp\ipxeboot.tar.gz" -C $tmp ipxeboot/x86_64-sb/snponly.efi
+          if ($LASTEXITCODE) { throw "Couldn't unpack iPXE" }
+          Copy-Item "$tmp\ipxeboot\x86_64-sb\snponly.efi" "$ipxe\snponly.efi"
+          Copy-Item installer/ipxe/README.txt "$ipxe\README.txt"
+          foreach ($f in 'shimx64.efi', 'snponly.efi', 'wimboot') {
+            $sig = Get-AuthenticodeSignature "$ipxe\$f"
+            "Network start: $f {0:N0} KB, signed by {1}" -f ((Get-Item "$ipxe\$f").Length / 1KB), $sig.SignerCertificate.Subject
+          }
 
       - name: Build installers (MSI)
         shell: pwsh
@@ -475,8 +498,32 @@ jobs:
           [void]$udp.Send([byte[]](0, 4, $packet[2], $packet[3]), 4, $from)
           $udp.Close()
           if ([Text.Encoding]::ASCII.GetString($packet, 4, $packet.Length - 4).Trim() -ne 'pe-efi') { throw "TFTP didn't send Windows PE's own boot manager" }
+          # The iPXE start: the signed shim and iPXE's script over TFTP, wimboot over HTTP.
+          function TftpFirst($file) {
+            $c = New-Object System.Net.Sockets.UdpClient 0
+            $c.Client.ReceiveTimeout = 5000
+            $q = [byte[]](0, 1) + [Text.Encoding]::ASCII.GetBytes("$file`0octet`0")
+            [void]$c.Send($q, $q.Length, '127.0.0.1', 69)
+            $ep = New-Object System.Net.IPEndPoint ([Net.IPAddress]::Any, 0)
+            $p = $c.Receive([ref]$ep)
+            if ($p[1] -eq 3) { [void]$c.Send([byte[]](0, 4, $p[2], $p[3]), 4, $ep) }
+            $c.Close()
+            if ($p[1] -ne 3) { throw "TFTP didn't send $file (opcode $($p[1]))" }
+            ,$p[4..($p.Length - 1)]
+          }
+          $bootDir = Split-Path $bcdFile
+          $shim = [IO.File]::ReadAllBytes("$bootDir\ipxe\shimx64.efi")
+          $first = TftpFirst 'devicehaven-shimx64.efi'
+          if ([Convert]::ToBase64String($first) -ne [Convert]::ToBase64String($shim[0..($first.Length - 1)])) { throw "TFTP didn't send the signed shim" }
+          $script = [Text.Encoding]::ASCII.GetString((TftpFirst 'autoexec.ipxe'))
+          if ($script -notmatch '^#!ipxe' -or $script -notmatch ':8080/wimboot') { throw "TFTP didn't send iPXE's script: $script" }
+          $wimboot = (Invoke-WebRequest http://127.0.0.1:8080/wimboot -UseBasicParsing).RawContentStream.ToArray()
+          if ([Convert]::ToBase64String($wimboot) -ne [Convert]::ToBase64String([IO.File]::ReadAllBytes("$bootDir\ipxe\wimboot"))) { throw "HTTP didn't send wimboot" }
+          $peOverHttp = Invoke-WebRequest http://127.0.0.1:8080/boot.wim -UseBasicParsing
+          if ($peOverHttp.RawContentLength -ne (Get-Item $script:peWim).Length) { throw "HTTP didn't send Windows PE ($($peOverHttp.RawContentLength) bytes)" }
+          if ((Invoke-WebRequest http://127.0.0.1:8080/install.wim -UseBasicParsing -SkipHttpErrorCheck).StatusCode -ne 404) { throw "HTTP serves more than the boot files" }
           Invoke-RestMethod -Method Put https://localhost:8443/api/admin/imaging/network -Headers $script:auth -ContentType 'application/json' -Body '{"enabled":false}' | Out-Null
-          "Network boot checked: Windows PE starts the installer; TFTP on port 69 serves the boot manager"
+          "Network boot checked: Windows PE starts the installer; TFTP on port 69 serves the boot manager and the iPXE start; HTTP on 8080 serves wimboot and Windows PE"
 
           # 3f. Security: group settings kept on the PC, a managed admin password, the score
           $groupsJson = (Invoke-WebRequest https://localhost:8443/api/admin/groups -Headers $script:auth).Content
@@ -651,6 +698,7 @@ jobs:
           path: |
             out/server/boot/DeviceHaven.Boot.exe
             out/server/boot/pxe.bcd
+            out/server/boot/ipxe/
 
       - name: Upload remote screen self-test
         if: always()
@@ -701,6 +749,7 @@ jobs:
         run: |
           [ -f out/server-linux/boot/DeviceHaven.Boot.exe ] || { echo "The network install program is missing"; exit 1; }
           [ -f out/server-linux/boot/pxe.bcd ] || { echo "The network boot configuration is missing"; exit 1; }
+          for f in shimx64.efi snponly.efi wimboot README.txt; do [ -f out/server-linux/boot/ipxe/$f ] || { echo "The network start ($f) is missing"; ls -R out/server-linux/boot; exit 1; }; done
           mkdir -p out/server-linux/agent
           cp out/msi/DeviceHaven-Agent.msi out/server-linux/agent/
           printf '%s' "${{ env.VERSION }}" > out/server-linux/agent/version.txt
@@ -726,6 +775,7 @@ jobs:
           [ "$(cat /opt/devicehaven/server/agent/version.txt)" = "$VERSION" ] || { echo "The .deb doesn't carry the matching agent"; exit 1; }
           echo "Agent-only port OK"
           [ -f /opt/devicehaven/server/boot/DeviceHaven.Boot.exe ] || { echo "The .deb doesn't carry the network install program"; exit 1; }
+          [ -f /opt/devicehaven/server/boot/ipxe/shimx64.efi ] || { echo "The .deb doesn't carry the network start"; exit 1; }
           systemctl show devicehaven-server -p AmbientCapabilities | grep -qi cap_net_bind_service || { echo "No permission for TFTP's port 69"; exit 1; }
           echo "Network installs: program carried, port 69 allowed"
 

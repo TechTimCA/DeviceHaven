@@ -509,6 +509,8 @@ public static partial class ImagingEndpoints
             running = boot.TftpRunning,
             problem = boot.TftpProblem,
             port = boot.TftpPort,
+            httpPort = boot.HttpRunning ? boot.HttpPort : (int?)null,
+            routerFile = boot.RouterFileName,
             addresses = NetworkBoot.LocalAddresses(),
             sessions = boot.Sessions(),
             attempts = boot.Attempts(),

@@ -987,8 +987,8 @@
           <details id="net-dhcp" class="card-foot">
             <summary>Settings for your router</summary>
             <div class="kv"><span>Server</span><code id="net-ip"></code></div>
-            <div class="kv"><span>File name</span><code>bootmgfw.efi</code></div>
-            <p class="muted small">UniFi: Settings, Networks, your network, DHCP, Network Boot. Uses Microsoft's own signed boot manager from your ISO, so Secure Boot can stay on. PCs must start in UEFI mode.</p>
+            <div class="kv"><span>File name</span><code id="net-file">devicehaven-shimx64.efi</code></div>
+            <p class="muted small">UniFi: Settings, Networks, your network, DHCP, Network Boot. PCs must start in UEFI mode. The start-up file is signed by Microsoft, so Secure Boot can stay on; the PC's firmware must allow Microsoft's third-party UEFI certificate (most do). Windows PE then loads over HTTP from this server, so let PCs reach it on TCP port <span id="net-http-port">8080</span> as well as UDP port 69.</p>
           </details>
           <div class="card-head"><h3>PCs waiting</h3></div>
           <div class="table-wrap"><table>
