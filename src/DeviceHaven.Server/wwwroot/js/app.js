@@ -2436,17 +2436,23 @@
 
   // Network installs
   let netTimer = null;
+  // A change not saved yet: the regular refresh mustn't put the old choice back under the user.
+  let netEdited = false;
+  $('net-on').addEventListener('change', () => { netEdited = true; });
+  $('net-image').addEventListener('change', () => { netEdited = true; });
 
   async function loadNetwork() {
     const n = await api('imaging/network');
-    $('net-on').checked = n.settings.enabled;
+    if (!netEdited) $('net-on').checked = n.settings.enabled;
+    const picked = $('net-image').value;
     // Each Windows ISO's Windows PE, made on the server as soon as the ISO is added.
     const label = (b) => b.status.state === 'ready' ? b.name
       : b.status.state === 'preparing' ? `${b.name} (getting ready…)` : `${b.name} (${b.status.state === 'failed' ? 'failed' : 'unavailable'})`;
     $('net-image').replaceChildren(...(n.bootSources.length
       ? n.bootSources.map((b) => el('option', { value: b.id }, label(b)))
       : [el('option', { value: '' }, 'Upload a Windows ISO first')]));
-    if (n.bootSources.some((b) => b.id === n.settings.bootSourceId)) $('net-image').value = n.settings.bootSourceId;
+    if (netEdited && n.bootSources.some((b) => b.id === picked)) $('net-image').value = picked;
+    else if (n.bootSources.some((b) => b.id === n.settings.bootSourceId)) $('net-image').value = n.settings.bootSourceId;
     else if (n.bootSources.length) $('net-image').value = n.bootSources[0].id;
     $('net-image').disabled = n.bootSources.length === 0;
     const chosen = n.bootSources.find((b) => b.id === $('net-image').value);
@@ -2491,7 +2497,13 @@
   }
 
   $('net-save').addEventListener('click', async () => {
-    await api('imaging/network', { method: 'PUT', body: JSON.stringify({ enabled: $('net-on').checked, bootSourceId: $('net-image').value || null }) });
+    const on = $('net-on').checked;
+    const name = $('net-image').selectedOptions[0]?.textContent ?? '';
+    const r = await api('imaging/network', { method: 'PUT', body: JSON.stringify({ enabled: on, bootSourceId: $('net-image').value || null }) });
+    netEdited = false;
+    toast(!on ? 'Saved. Network installs are off.'
+      : r.running ? `Saved. PCs starting from the network get Windows PE from ${name}.`
+      : `Saved, but network installs aren't running: ${r.problem ?? 'see the card.'}`, on && !r.running ? 'error' : 'ok');
     loadNetwork();
   });
 
