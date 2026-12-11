@@ -943,3 +943,7 @@ body.technician .full-admin-only { display: none !important; }
 .choice { display: grid; gap: 6px; text-align: left; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink); cursor: pointer; font: inherit; }
 .choice:hover, .choice:focus-visible { border-color: var(--accent); }
 .choice span { color: var(--ink-2); font-size: 13px; }
+
+/* A short list without bullets, e.g. the files a network start asked for. */
+.plain-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.plain-list li { margin: 2px 0; }

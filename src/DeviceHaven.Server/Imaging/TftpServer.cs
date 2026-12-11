@@ -19,6 +19,8 @@ public sealed class TftpServer(Func<string, IPAddress, Stream?> open, Func<IPAdd
     private Task? _loop;
 
     public Func<string, IPAddress, Stream?> Open => open;
+    /// <summary>Told about each file a PC asks for and how it went, for the console.</summary>
+    public Action<IPAddress, string, TftpOutcome, long>? Observe { get; init; }
     public int Port { get; private set; }
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(2);
     public int Retries { get; init; } = 5;
@@ -48,11 +50,13 @@ public sealed class TftpServer(Func<string, IPAddress, Stream?> open, Func<IPAdd
     {
         // Each transfer gets its own port (its "transfer ID"), as the protocol requires.
         using var udp = new UdpClient(new IPEndPoint(client.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
+        string? sending = null;
         try
         {
             if (packet.Length < 4) return;
             if (!allowed(client.Address))
             {
+                Observe?.Invoke(client.Address, "", TftpOutcome.Refused, 0);
                 // Not from your network: no answer at all, but say so, or a refused PC looks like silence.
                 log.LogWarning("TFTP: ignored a request from {Client}: it isn't on a network allowed to use the console", client.Address);
                 return;
@@ -80,11 +84,13 @@ public sealed class TftpServer(Func<string, IPAddress, Stream?> open, Func<IPAdd
             if (file is null)
             {
                 log.LogInformation("TFTP: {Client} asked for {File}: not found", client.Address, name);
+                Observe?.Invoke(client.Address, name, TftpOutcome.NotFound, 0);
                 await SendErrorAsync(udp, client, 1, "File not found.", ct).ConfigureAwait(false);
                 return;
             }
             log.LogInformation("TFTP: sending {File} ({Size:N0} bytes) to {Client}{Options}", name, file.Length, client.Address,
                 options.Count == 0 ? "" : " with " + string.Join(", ", options.Select(o => $"{o.Key} {o.Value}")));
+            Observe?.Invoke(client.Address, name, TftpOutcome.Sending, file.Length);
 
             var blockSize = 512;
             var window = 1;
@@ -120,14 +126,22 @@ public sealed class TftpServer(Func<string, IPAddress, Stream?> open, Func<IPAdd
                 }
             }
 
+            sending = name;
             if (await SendFileAsync(udp, client, file, blockSize, window, timeout, ct).ConfigureAwait(false))
+            {
                 log.LogInformation("TFTP: {Client} received all of {File}", client.Address, name);
+                Observe?.Invoke(client.Address, name, TftpOutcome.Received, file.Length);
+            }
             else
+            {
                 log.LogWarning("TFTP: {Client} stopped answering while getting {File}", client.Address, name);
+                Observe?.Invoke(client.Address, name, TftpOutcome.Stopped, file.Length);
+            }
         }
         catch (IOException ex) when (ex.Message.StartsWith("The client", StringComparison.Ordinal))
         {
-            log.LogInformation("TFTP: {Client} stopped the transfer of a file part-way", client.Address);
+            log.LogInformation("TFTP: {Client} stopped the transfer of {File} part-way", client.Address, sending);
+            if (sending is not null) Observe?.Invoke(client.Address, sending, TftpOutcome.Stopped, 0);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)

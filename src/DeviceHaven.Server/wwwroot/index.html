@@ -996,6 +996,12 @@
             <tbody id="net-sessions"></tbody>
           </table></div>
           <p id="net-none" class="empty">No PC has started from the network yet. It shows here with the code on its screen, and nothing happens to it until you approve.</p>
+          <div class="card-head"><div><h3>Recent network starts</h3><p class="muted small">Every PC that asked this server for its boot files in the last day, and how far it got.</p></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>PC address</th><th>When</th><th>How far it got</th><th>Files</th></tr></thead>
+            <tbody id="net-attempts"></tbody>
+          </table></div>
+          <p id="net-attempts-none" class="empty">No PC has asked for boot files yet. If a PC says it started from the network but nothing shows here, check the Network Boot settings on your router.</p>
         </div>
 
         <div class="card admin-only">

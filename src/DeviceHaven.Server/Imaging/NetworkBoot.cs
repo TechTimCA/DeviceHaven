@@ -27,7 +27,7 @@ public sealed record BootSessionView(Guid Id, string Code, string Ip, BootHello 
 /// and only then does it get the image and the answer file (which holds a password and an enrolment code).
 /// </summary>
 public sealed class NetworkBoot(
-    Store store, ImagingFiles files, WindowsPe pe, BootHelper helper, AccessGate gate, IDataProtectionProvider dp, CertificateProvider certs, ServerAddresses addresses,
+    Store store, ImagingFiles files, WindowsPe pe, BootHelper helper, BootAttempts attempts, AccessGate gate, IDataProtectionProvider dp, CertificateProvider certs, ServerAddresses addresses,
     IOptions<ServerOptions> options, TimeProvider time, ILogger<NetworkBoot> log) : BackgroundService
 {
     private const string SettingsKey = "imaging.network_boot";
@@ -91,7 +91,7 @@ public sealed class NetworkBoot(
             var on = Settings.Enabled;
             if (on && _tftp is null)
             {
-                var server = new TftpServer(OpenForTftp, ip => gate.ConsoleAllowedFrom(ip), log);
+                var server = new TftpServer(OpenForTftp, ip => gate.ConsoleAllowedFrom(ip), log) { Observe = attempts.Record };
                 try
                 {
                     server.Start(new IPEndPoint(IPAddress.Any, options.Value.TftpPort));
@@ -313,6 +313,10 @@ public sealed class NetworkBoot(
         if (s.Percent == 100 && !s.Failed) store.Audit($"network boot@{s.Ip}", "imaging.network_installed", s.ImageName, $"{s.Hello.Model} {s.Hello.Serial}");
         return true;
     }
+
+    /// <summary>The last PCs that started from the network, and how far each got.</summary>
+    public IReadOnlyList<BootAttemptView> Attempts() =>
+        attempts.List((ip, from, until) => _sessions.Values.Any(s => s.Ip == ip && s.StartedAt >= from && s.StartedAt < until));
 
     public IReadOnlyList<BootSessionView> Sessions()
     {

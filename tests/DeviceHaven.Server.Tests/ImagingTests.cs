@@ -1101,6 +1101,46 @@ public sealed class ImagingTests : IDisposable
     }
 
     [Fact]
+    public async Task The_console_shows_how_far_a_network_start_got()
+    {
+        var (imageId, _, _, _) = await BuiltWithNetworkBootAsync();
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = true, bootImageId = imageId });
+        var port = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network")).GetProperty("port").GetInt32();
+
+        // What the Dell laptop did: the boot manager (size check, then the file), the boot settings, policy files, fonts.
+        await TftpClient.GetAsync(port, "bootmgfw.efi", blockSize: 1468, window: 4);
+        await TftpClient.GetAsync(port, @"\Boot\BCD", blockSize: 1456);
+        await TftpClient.GetAsync(port, @"\EFI\Microsoft\Boot\SiPolicy.p7b");
+        await TftpClient.GetAsync(port, @"\EFI\Microsoft\Boot\SiPolicy.p7b");
+        async Task<JsonElement> Latest() => (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network")).GetProperty("attempts")[0];
+
+        var a = await Latest();
+        Assert.Equal("127.0.0.1", a.GetProperty("ip").GetString());
+        Assert.Equal("working", a.GetProperty("state").GetString());
+        var files = a.GetProperty("files").EnumerateArray().Select(f => $"{f.GetProperty("name").GetString()}: {f.GetProperty("outcome").GetString()}").ToList();
+        Assert.Equal(["bootmgfw.efi: received", @"\Boot\BCD: received", @"\EFI\Microsoft\Boot\SiPolicy.p7b: not on the server"], files);
+
+        // Quiet after the boot settings: stopped before Windows PE, the blue screen.
+        _factory.Time.Advance(TimeSpan.FromMinutes(1));
+        a = await Latest();
+        Assert.Equal("stopped", a.GetProperty("state").GetString());
+        Assert.Contains("before loading Windows PE", a.GetProperty("stage").GetString(), StringComparison.Ordinal);
+        Assert.Contains("0xc0000225", a.GetProperty("advice").GetString(), StringComparison.Ordinal);
+
+        // The next start is a new line; this one gets all the way to the DeviceHaven installer.
+        await TftpClient.GetAsync(port, "bootmgfw.efi");
+        await TftpClient.GetAsync(port, @"\Boot\BCD");
+        await TftpClient.GetAsync(port, @"\boot\boot.sdi");
+        await TftpClient.GetAsync(port, @"\sources\boot.wim", blockSize: 16384, window: 8);
+        Assert.Equal("working", (await Latest()).GetProperty("state").GetString());
+        await _admin.PostAsJsonAsync("/api/boot/hello", new BootHello("Dell Inc.", "Latitude", "XYZ", ["A4-BB-6D-12-34-57"], [new BootDisk(0, "SSD", 256_000_000_000)]));
+        var all = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network")).GetProperty("attempts");
+        Assert.Equal(2, all.GetArrayLength());
+        Assert.Equal("ok", all[0].GetProperty("state").GetString());
+        Assert.Equal("stopped", all[1].GetProperty("state").GetString());
+    }
+
+    [Fact]
     public async Task Network_boot_serves_windows_pe_and_a_pc_gets_the_image_only_once_approved()
     {
         var (imageId, install, bootWim, bcd) = await BuiltWithNetworkBootAsync();

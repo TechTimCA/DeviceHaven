@@ -2492,6 +2492,17 @@
           } }, 'Cancel')) : ''));
     }));
     $('net-none').hidden = n.sessions.length > 0;
+    // Every PC that asked for boot files, how far it got, and each file it asked for.
+    const attempts = n.attempts ?? [];
+    $('net-attempts').replaceChildren(...attempts.map((a) => el('tr', {},
+      el('td', { class: 'name' }, a.ip),
+      el('td', {}, ago(a.lastSeen)),
+      el('td', { class: a.state === 'stopped' ? 'warn' : a.state === 'ok' ? 'ok' : '' }, a.stage,
+        a.advice ? el('div', { class: 'muted small' }, a.advice) : null),
+      el('td', {}, el('details', {}, el('summary', {}, plural(a.files.length, 'file')),
+        el('ul', { class: 'small plain-list' }, ...a.files.map((f) => el('li', {},
+          el('code', {}, f.name || '(refused)'), ` ${f.outcome}${f.size ? ` (${(f.size / 1024).toLocaleString(undefined, { maximumFractionDigits: 0 })} KB)` : ''}`))))))));
+    $('net-attempts-none').hidden = attempts.length > 0;
     clearTimeout(netTimer);
     if (n.settings.enabled || n.bootSources.some((b) => b.status.state === 'preparing')) netTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadNetwork().catch(() => {}); }, 4000);
   }

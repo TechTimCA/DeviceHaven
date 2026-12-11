@@ -61,6 +61,7 @@ builder.Services.AddSingleton<AccessGate>();
 builder.Services.AddSingleton<NetworkConfig>();
 builder.Services.AddSingleton<WakeService>();
 builder.Services.AddSingleton<DeviceHaven.Server.Imaging.BootHelper>();
+builder.Services.AddSingleton<DeviceHaven.Server.Imaging.BootAttempts>();
 builder.Services.AddSingleton<DeviceHaven.Server.Imaging.WindowsPe>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Imaging.WindowsPe>());
 builder.Services.AddSingleton<DeviceHaven.Server.Imaging.NetworkBoot>();

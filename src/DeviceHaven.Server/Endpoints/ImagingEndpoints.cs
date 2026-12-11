@@ -489,6 +489,7 @@ public static partial class ImagingEndpoints
             port = boot.TftpPort,
             addresses = NetworkBoot.LocalAddresses(),
             sessions = boot.Sessions(),
+            attempts = boot.Attempts(),
             // Each ISO's Windows PE, made on this server when the ISO is added.
             bootSources = pe.BootSources().Select(s => new { s.Id, s.Name, status = pe.Status(s.Id) }),
             bootProblem = pe.Missing(),
