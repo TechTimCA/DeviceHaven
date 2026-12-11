@@ -50,8 +50,13 @@ public sealed class TftpServer(Func<string, IPAddress, Stream?> open, Func<IPAdd
         using var udp = new UdpClient(new IPEndPoint(client.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
         try
         {
-            if (!allowed(client.Address)) return;   // not from your network: no answer at all
             if (packet.Length < 4) return;
+            if (!allowed(client.Address))
+            {
+                // Not from your network: no answer at all, but say so, or a refused PC looks like silence.
+                log.LogWarning("TFTP: ignored a request from {Client}: it isn't on a network allowed to use the console", client.Address);
+                return;
+            }
             var opcode = BinaryPrimitives.ReadUInt16BigEndian(packet);
             if (opcode == Wrq) { await SendErrorAsync(udp, client, 2, "This server is read-only.", ct).ConfigureAwait(false); return; }
             if (opcode != Rrq) return;
@@ -63,14 +68,23 @@ public sealed class TftpServer(Func<string, IPAddress, Stream?> open, Func<IPAdd
             for (var i = 2; i + 1 < fields.Length; i += 2)
                 if (fields[i].Length > 0) options[fields[i]] = fields[i + 1];
 
-            await using var file = open(name, client.Address);
+            Stream? opened;
+            try { opened = open(name, client.Address); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogWarning(ex, "TFTP: {Client} asked for {File}: couldn't open it", client.Address, name);
+                await SendErrorAsync(udp, client, 0, "The server couldn't read that file.", ct).ConfigureAwait(false);
+                return;
+            }
+            await using var file = opened;
             if (file is null)
             {
                 log.LogInformation("TFTP: {Client} asked for {File}: not found", client.Address, name);
                 await SendErrorAsync(udp, client, 1, "File not found.", ct).ConfigureAwait(false);
                 return;
             }
-            log.LogInformation("TFTP: sending {File} ({Size:N0} bytes) to {Client}", name, file.Length, client.Address);
+            log.LogInformation("TFTP: sending {File} ({Size:N0} bytes) to {Client}{Options}", name, file.Length, client.Address,
+                options.Count == 0 ? "" : " with " + string.Join(", ", options.Select(o => $"{o.Key} {o.Value}")));
 
             var blockSize = 512;
             var window = 1;
@@ -98,19 +112,32 @@ public sealed class TftpServer(Func<string, IPAddress, Stream?> open, Func<IPAdd
                 // Options agreed: the client confirms with ACK 0 before data starts.
                 var oack = new List<byte> { 0, (byte)Oack };
                 foreach (var (k, v) in accepted) { oack.AddRange(Encoding.ASCII.GetBytes(k)); oack.Add(0); oack.AddRange(Encoding.ASCII.GetBytes(v)); oack.Add(0); }
-                if (!await SendAndWaitAsync(udp, client, oack.ToArray(), 0, timeout, ct).ConfigureAwait(false)) return;
+                if (!await SendAndWaitAsync(udp, client, oack.ToArray(), 0, timeout, ct).ConfigureAwait(false))
+                {
+                    // Normal when a boot manager only wanted the size; it asks again for the file itself.
+                    log.LogDebug("TFTP: {Client} didn't go on with {File} after the options", client.Address, name);
+                    return;
+                }
             }
 
-            await SendFileAsync(udp, client, file, blockSize, window, timeout, ct).ConfigureAwait(false);
+            if (await SendFileAsync(udp, client, file, blockSize, window, timeout, ct).ConfigureAwait(false))
+                log.LogInformation("TFTP: {Client} received all of {File}", client.Address, name);
+            else
+                log.LogWarning("TFTP: {Client} stopped answering while getting {File}", client.Address, name);
         }
-        catch (Exception ex) when (ex is SocketException or IOException or ObjectDisposedException or OperationCanceledException)
+        catch (IOException ex) when (ex.Message.StartsWith("The client", StringComparison.Ordinal))
         {
-            log.LogDebug(ex, "TFTP transfer to {Client} ended", client);
+            log.LogInformation("TFTP: {Client} stopped the transfer of a file part-way", client.Address);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            log.LogWarning(ex, "TFTP: a transfer to {Client} failed", client.Address);
         }
     }
 
     /// <summary>Sends blocks a window at a time; the client acknowledges the last block it got in order, and sending resumes after it.</summary>
-    private async Task SendFileAsync(UdpClient udp, IPEndPoint client, Stream file, int blockSize, int window, TimeSpan timeout, CancellationToken ct)
+    private async Task<bool> SendFileAsync(UdpClient udp, IPEndPoint client, Stream file, int blockSize, int window, TimeSpan timeout, CancellationToken ct)
     {
         var total = (file.Length / blockSize) + 1;          // the last block is always short (possibly empty)
         long next = 1;                                      // first block not yet acknowledged
@@ -133,12 +160,13 @@ public sealed class TftpServer(Func<string, IPAddress, Stream?> open, Func<IPAdd
             var acked = await WaitForAckAsync(udp, client, next, last, timeout, ct).ConfigureAwait(false);
             if (acked is null)
             {
-                if (++retries > Retries) return;   // the client has gone
+                if (++retries > Retries) return false;   // the client has gone
                 continue;                          // send the window again
             }
             retries = 0;
             next = acked.Value + 1;
         }
+        return true;
     }
 
     /// <summary>The highest block in [from, to] the client acknowledged, or null on time-out.</summary>
