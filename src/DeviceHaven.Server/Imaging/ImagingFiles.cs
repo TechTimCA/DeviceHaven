@@ -232,6 +232,7 @@ public static class UsbMedia
                 5. When it says so, take the USB drive out. Windows finishes setting up, then enrols in DeviceHaven.
 
                 Starting a PC from the drive again asks before erasing anything.
+                If the install stops, what it showed (and Windows' own log) is saved on the drive in DeviceHaven\logs.
                 DeviceHaven\usb.json contains the local admin password, the enrolment code and any Wi-Fi password: keep the drive safe.
                 """;
         }

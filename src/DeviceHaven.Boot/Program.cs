@@ -19,6 +19,11 @@ internal static class Program
 {
     private static HttpClient _http = null!;
     private static BootHelloResponse _session = null!;
+    /// <summary>
+    /// A USB install keeps what it shows on the USB drive (DeviceHaven\logs), because nothing reaches the
+    /// server from it: when it stops, the reason can still be read after the PC has restarted.
+    /// </summary>
+    private static string? _log;
 
     private static int Main()
     {
@@ -272,8 +277,9 @@ internal static class Program
 
     private static async Task<int> InstallFromUsbAsync(UsbPlan plan, string root)
     {
-        Line($"Installing {plan.ImageName} from this USB drive.");
         var hello = Describe();
+        StartUsbLog(root, hello.Serial);
+        Line($"Installing {plan.ImageName} from this USB drive.");
         Line($"This PC:  {hello.Manufacturer} {hello.Model}   serial {hello.Serial ?? "unknown"}");
         // Internal disks only (Describe leaves out USB drives), and nothing too small to hold Windows.
         var disks = hello.Disks.Where(d => d.SizeBytes is 0 or >= 20_000_000_000).ToList();
@@ -612,6 +618,7 @@ internal static class Program
         Line("");
         Line($"The install stopped: {message}");
         Console.ResetColor();
+        KeepWindowsLogs();
         Line("Press C for a command prompt, or any other key to restart.");
         if (Console.ReadKey(true).Key == ConsoleKey.C)
             Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe")) { UseShellExecute = false })?.WaitForExit();
@@ -627,5 +634,36 @@ internal static class Program
         Line(new string('-', 60));
     }
 
-    private static void Line(string text) => Console.WriteLine(text);
+    private static void Line(string text)
+    {
+        Console.WriteLine(text);
+        if (_log is null) return;
+        try { File.AppendAllText(_log, $"{DateTime.Now:HH:mm:ss}  {text}\r\n"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _log = null; }
+    }
+
+    private static void StartUsbLog(string root, string? serial)
+    {
+        try
+        {
+            var folder = Path.Combine(root, "DeviceHaven", "logs");
+            Directory.CreateDirectory(folder);
+            var name = new string((serial ?? "").Where(char.IsAsciiLetterOrDigit).ToArray());
+            _log = Path.Combine(folder, $"{(name.Length > 0 ? name : "PC")}-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _log = null; }
+    }
+
+    /// <summary>When a USB install stops, Windows' own logs of what failed go onto the USB drive with ours.</summary>
+    private static void KeepWindowsLogs()
+    {
+        if (_log is null) return;
+        var keep = Path.ChangeExtension(_log, null);
+        foreach (var (from, suffix) in new[] { (@"X:\Windows\Logs\DISM\dism.log", "dism.log"), (@"W:\Windows\Panther\setupact.log", "setupact.log") })
+        {
+            try { if (File.Exists(from)) File.Copy(from, $"{keep}-{suffix}", overwrite: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        Line($"What happened is saved on the USB drive, in {Path.GetDirectoryName(_log)}.");
+    }
 }
