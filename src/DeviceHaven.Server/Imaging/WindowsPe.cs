@@ -25,7 +25,7 @@ public sealed class WindowsPe(Store store, ImagingFiles files, BootHelper helper
     ILogger<WindowsPe> log) : BackgroundService
 {
     /// <summary>Bumped whenever what goes into Windows PE changes, so every ISO's is made again.</summary>
-    private const string Recipe = "1";
+    private const string Recipe = "2";
     private const string CmdLine = @"X:\Windows\System32\DeviceHaven\DeviceHaven.Boot.exe";
     private const string WinPeShl = "[LaunchApps]\r\n%SYSTEMROOT%\\System32\\wpeinit.exe\r\n%SYSTEMROOT%\\System32\\DeviceHaven\\DeviceHaven.Boot.exe\r\n";
 
@@ -36,10 +36,40 @@ public sealed class WindowsPe(Store store, ImagingFiles files, BootHelper helper
 
     /// <summary>Tests: makes the Windows PE file (from the staged folder) instead of wimlib or DISM.</summary>
     internal Func<string, string, CancellationToken, Task>? MakeForTests { get; set; }
+    /// <summary>Tests: puts boot manager files where Windows PE's would be taken out.</summary>
+    internal Action<string>? BootFilesForTests { get; set; }
 
     public string Dir(Guid sourceId) => Path.Combine(files.Root, "pe", $"{sourceId:N}");
     public string BootWimPath(Guid sourceId) => Path.Combine(Dir(sourceId), "boot.wim");
     private string StampPath(Guid sourceId) => Path.Combine(Dir(sourceId), "stamp");
+    /// <summary>Windows PE's own boot manager and its files (Windows\Boot\EFI and Fonts), as the network sends them.</summary>
+    private string BootFilesDir(Guid sourceId) => Path.Combine(Dir(sourceId), "bootfiles");
+
+    /// <summary>
+    /// A boot manager file from inside this ISO's Windows PE, for a name the PC asks for over the network, or null.
+    /// The network needs this boot manager, the one Microsoft's own network install server (WDS) takes from
+    /// Windows PE: the ISO's efi\boot\bootx64.efi is made for USB drives and DVDs, and stops with 0xc0000225
+    /// as soon as it has to load Windows PE over the network.
+    /// </summary>
+    public string? BootFile(Guid sourceId, string name)
+    {
+        if (ReadyPath(sourceId) is null) return null;
+        var root = BootFilesDir(sourceId);
+        if (!Directory.Exists(root)) return null;
+        name = name.Replace('/', '\\').TrimStart('\\').ToLowerInvariant();
+        string? inside = name switch
+        {
+            "bootmgfw.efi" or @"boot\x64\bootmgfw.efi" or @"efi\boot\bootx64.efi" or @"efi\microsoft\boot\bootmgfw.efi" => "efi\\bootmgfw.efi",
+            _ when name.StartsWith(@"efi\microsoft\boot\fonts\", StringComparison.Ordinal) => "fonts\\" + name[@"efi\microsoft\boot\fonts\".Length..],
+            _ when name.StartsWith(@"boot\fonts\", StringComparison.Ordinal) => "fonts\\" + name[@"boot\fonts\".Length..],
+            _ when name.StartsWith(@"efi\microsoft\boot\", StringComparison.Ordinal) => "efi\\" + name[@"efi\microsoft\boot\".Length..],
+            _ => null,
+        };
+        if (inside is null || inside.Contains("..", StringComparison.Ordinal)) return null;
+        // The folders keep Windows' mixed case; the PC's request may not.
+        return Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .FirstOrDefault(f => Path.GetRelativePath(root, f).Replace('/', '\\').Equals(inside, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>The ISOs that can start PCs from the network (captured Windows uses its ISO's).</summary>
     public IReadOnlyList<WindowsSource> BootSources() => store.ListSources().Where(s => s.CapturedFrom is null && s.Boot is not null).ToList();
@@ -167,10 +197,18 @@ public sealed class WindowsPe(Store store, ImagingFiles files, BootHelper helper
             await File.WriteAllTextAsync(Path.Combine(stage, "Windows", "System32", "winpeshl.ini"), WinPeShl, ct).ConfigureAwait(false);
 
             var result = Path.Combine(work, "boot.wim");
+            var bootFiles = Path.Combine(work, "bootfiles");
+            Directory.CreateDirectory(bootFiles);
             if (MakeForTests is { } make) await make(stage, result, ct).ConfigureAwait(false);
-            else if (OperatingSystem.IsWindows()) await PrepareWithDismAsync(original, source.Boot!.BootIndex, stage, result, work, ct).ConfigureAwait(false);
-            else await PrepareWithWimlibAsync(original, source.Boot!.BootIndex, stage, result, work, ct).ConfigureAwait(false);
+            else if (OperatingSystem.IsWindows()) await PrepareWithDismAsync(original, source.Boot!.BootIndex, stage, result, work, bootFiles, ct).ConfigureAwait(false);
+            else await PrepareWithWimlibAsync(original, source.Boot!.BootIndex, stage, result, work, bootFiles, ct).ConfigureAwait(false);
+            if (BootFilesForTests is { } copy) copy(bootFiles);
+            if (!File.Exists(Path.Combine(bootFiles, "EFI", "bootmgfw.efi")))
+                log.LogWarning("Windows PE from {Iso} has no boot manager of its own; network boot uses the ISO's, which may fail with 0xc0000225", source.Name);
 
+            var keep = BootFilesDir(source.Id);
+            if (Directory.Exists(keep)) Directory.Delete(keep, recursive: true);
+            Directory.Move(bootFiles, keep);
             File.Move(result, BootWimPath(source.Id), overwrite: true);
             await File.WriteAllTextAsync(StampPath(source.Id), stamp, ct).ConfigureAwait(false);
         }
@@ -180,10 +218,13 @@ public sealed class WindowsPe(Store store, ImagingFiles files, BootHelper helper
         }
     }
 
-    private static async Task PrepareWithWimlibAsync(string original, int index, string stage, string result, string work, CancellationToken ct)
+    private static async Task PrepareWithWimlibAsync(string original, int index, string stage, string result, string work, string bootFiles, CancellationToken ct)
     {
         await RunAsync("wimlib-imagex", ["export", original, index.ToString(System.Globalization.CultureInfo.InvariantCulture), result, "--boot"], ct).ConfigureAwait(false);
         File.Delete(original);
+        // Windows PE's boot manager and fonts, for the network (an older Windows PE may lack the fonts).
+        foreach (var folder in new[] { "EFI", "Fonts" })
+            await TryRunAsync("wimlib-imagex", ["extract", result, "1", $"/Windows/Boot/{folder}", $"--dest-dir={bootFiles}", "--no-acls", "--nullglob"]).ConfigureAwait(false);
         // Only the one start-up value changes; everything else in the hive stays as Microsoft made it.
         var hives = Path.Combine(work, "hive");
         await RunAsync("wimlib-imagex", ["extract", result, "1", "/Windows/System32/config/SYSTEM", $"--dest-dir={hives}", "--no-acls"], ct).ConfigureAwait(false);
@@ -197,7 +238,7 @@ public sealed class WindowsPe(Store store, ImagingFiles files, BootHelper helper
         await RunAsync("wimlib-imagex", ["update", result, "1", $"--command=add \"{stage}\" /"], ct).ConfigureAwait(false);
     }
 
-    private static async Task PrepareWithDismAsync(string original, int index, string stage, string result, string work, CancellationToken ct)
+    private static async Task PrepareWithDismAsync(string original, int index, string stage, string result, string work, string bootFiles, CancellationToken ct)
     {
         var system32 = Environment.SystemDirectory;
         var dism = Path.Combine(system32, "dism.exe");
@@ -211,6 +252,18 @@ public sealed class WindowsPe(Store store, ImagingFiles files, BootHelper helper
         var committed = false;
         try
         {
+            // Windows PE's boot manager and fonts, for the network.
+            foreach (var folder in new[] { "EFI", "Fonts" })
+            {
+                var from = Path.Combine(mount, "Windows", "Boot", folder);
+                if (!Directory.Exists(from)) continue;
+                foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+                {
+                    var to = Path.Combine(bootFiles, folder, Path.GetRelativePath(from, file));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                    File.Copy(file, to, overwrite: true);
+                }
+            }
             foreach (var file in Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories))
             {
                 var to = Path.Combine(mount, Path.GetRelativePath(stage, file));

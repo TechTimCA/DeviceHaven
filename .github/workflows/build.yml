@@ -337,6 +337,9 @@ jobs:
           # Network boot pieces: a Windows PE image (with a SYSTEM hive), its UEFI boot configuration and the ramdisk file.
           New-Item -ItemType Directory -Force "$img\pe\Windows\System32\config", "$img\iso\efi\microsoft\boot", "$img\iso\boot" | Out-Null
           reg save "HKLM\SYSTEM\Setup" "$img\pe\Windows\System32\config\SYSTEM" /y | Out-Null
+          # Windows PE's own boot manager: the one the network must use, not the ISO's USB/DVD one.
+          New-Item -ItemType Directory -Force "$img\pe\Windows\Boot\EFI" | Out-Null
+          'pe-efi' | Set-Content "$img\pe\Windows\Boot\EFI\bootmgfw.efi"
           dism /English /Capture-Image /ImageFile:"$img\iso\sources\boot.wim" /CaptureDir:"$img\pe" /Name:"Microsoft Windows Setup" /Compress:fast | Out-Null
           bcdedit /createstore "$img\iso\efi\microsoft\boot\bcd" | Out-Null
           bcdedit /store "$img\iso\efi\microsoft\boot\bcd" /create '{ramdiskoptions}' /d 'Ramdisk options' | Out-Null
@@ -471,7 +474,7 @@ jobs:
           if ($packet[1] -ne 3) { throw "TFTP didn't send the boot manager (opcode $($packet[1]))" }
           [void]$udp.Send([byte[]](0, 4, $packet[2], $packet[3]), 4, $from)
           $udp.Close()
-          if ([Text.Encoding]::ASCII.GetString($packet, 4, $packet.Length - 4).Trim() -ne 'efi') { throw 'TFTP sent the wrong boot manager' }
+          if ([Text.Encoding]::ASCII.GetString($packet, 4, $packet.Length - 4).Trim() -ne 'pe-efi') { throw "TFTP didn't send Windows PE's own boot manager" }
           Invoke-RestMethod -Method Put https://localhost:8443/api/admin/imaging/network -Headers $script:auth -ContentType 'application/json' -Body '{"enabled":false}' | Out-Null
           "Network boot checked: Windows PE starts the installer; TFTP on port 69 serves the boot manager"
 

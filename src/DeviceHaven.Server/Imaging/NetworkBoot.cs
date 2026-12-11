@@ -144,6 +144,8 @@ public sealed class NetworkBoot(
             case @"sources\boot.wim":
                 return pe.ReadyPath(sourceId) is { } wim ? File.OpenRead(wim) : null;
         }
+        // The boot manager and its files from inside Windows PE; anything else from the ISO as it is.
+        if (pe.BootFile(sourceId, name) is { } fromPe) return File.OpenRead(fromPe);
         if (name is "bootmgfw.efi" or @"boot\x64\bootmgfw.efi" or @"efi\boot\bootx64.efi") name = WindowsMedia.EfiBootManager;
         if (name.Contains("..", StringComparison.Ordinal) || name.StartsWith(@"sources\install", StringComparison.Ordinal)) return null;
         var media = new WindowsMedia(files.SourcePath(source.Id));

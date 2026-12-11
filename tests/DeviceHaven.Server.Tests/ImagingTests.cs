@@ -1071,6 +1071,15 @@ public sealed class ImagingTests : IDisposable
             bootWim = Encoding.UTF8.GetBytes(listing);
             await File.WriteAllBytesAsync(result, bootWim, ct);
         };
+        // Windows PE's own boot manager, as wimlib or DISM take it out (Windows' mixed case).
+        pe.BootFilesForTests = dir =>
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "EFI", "en-US"));
+            Directory.CreateDirectory(Path.Combine(dir, "Fonts"));
+            File.WriteAllText(Path.Combine(dir, "EFI", "bootmgfw.efi"), "pe bootmgr");
+            File.WriteAllText(Path.Combine(dir, "EFI", "en-US", "bootmgfw.efi.mui"), "pe mui");
+            File.WriteAllText(Path.Combine(dir, "Fonts", "wgl4_boot.ttf"), "pe font");
+        };
         var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
         await pe.PrepareAllAsync(CancellationToken.None);
         Assert.Equal(new PeStatus(PeStatus.Ready), pe.Status(sourceId));
@@ -1108,8 +1117,13 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal(JsonValueKind.Null, status.GetProperty("bootProblem").ValueKind);
         var port = status.GetProperty("port").GetInt32();
 
-        // TFTP: Microsoft's boot manager from the ISO, the builder's boot configuration and Windows PE. Never the install image.
-        Assert.Equal("fake efi"u8.ToArray(), await TftpClient.GetAsync(port, "bootmgfw.efi"));
+        // TFTP: Windows PE's own boot manager and its files (not the ISO's USB/DVD one), the network boot
+        // configuration, the ISO's ramdisk file and Windows PE. Never the install image.
+        Assert.Equal("pe bootmgr"u8.ToArray(), await TftpClient.GetAsync(port, "bootmgfw.efi"));
+        Assert.Equal("pe bootmgr"u8.ToArray(), await TftpClient.GetAsync(port, "efi/boot/bootx64.efi"));
+        Assert.Equal("pe mui"u8.ToArray(), await TftpClient.GetAsync(port, @"\EFI\Microsoft\Boot\en-US\bootmgfw.efi.mui"));
+        Assert.Equal("pe font"u8.ToArray(), await TftpClient.GetAsync(port, @"\EFI\Microsoft\Boot\Fonts\wgl4_boot.ttf"));
+        Assert.Null(await TftpClient.GetAsync(port, @"\EFI\Microsoft\Boot\..\..\..\stamp"));
         Assert.Equal(bcd, await TftpClient.GetAsync(port, @"\Boot\BCD", blockSize: 1456, window: 4));
         Assert.Equal(bootWim, await TftpClient.GetAsync(port, "sources/boot.wim", blockSize: 16384, window: 8));
         Assert.Equal("fake sdi"u8.ToArray(), await TftpClient.GetAsync(port, "boot/boot.sdi"));
