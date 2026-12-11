@@ -142,12 +142,16 @@ public static class Unattend
             {
                 Component(x, "Microsoft-Windows-Deployment", cpu);
                 x.WriteStartElement("RunSynchronous", Ns);
-                x.WriteStartElement("RunSynchronousCommand", Ns);
-                Add(x);
-                El(x, "Order", "1");
-                El(x, "Description", "DeviceHaven agent");
-                El(x, "Path", $"msiexec.exe /i \"{AgentPathInImage}\" /qn /norestart SERVERURL=\"{enroll.ServerUrl}\" FINGERPRINT=\"{enroll.Fingerprint}\" ENROLLCODE=\"{enroll.Code}\"");
-                x.WriteEndElement();
+                var order = 0;
+                foreach (var (description, path) in AgentCommands(enroll))
+                {
+                    x.WriteStartElement("RunSynchronousCommand", Ns);
+                    Add(x);
+                    El(x, "Order", (++order).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    El(x, "Description", description);
+                    El(x, "Path", path);
+                    x.WriteEndElement();
+                }
                 x.WriteEndElement();
                 x.WriteEndElement();
             }
@@ -206,6 +210,37 @@ public static class Unattend
             x.WriteEndDocument();
         }
         return sb.ToString().Replace("encoding=\"utf-16\"", "encoding=\"utf-8\"", StringComparison.Ordinal);
+    }
+
+    /// <summary>Windows refuses the whole answer file when one command is longer than this.</summary>
+    public const int MaxCommandLength = 259;
+    private const string PendingKey = @"HKLM\SOFTWARE\DeviceHaven\Agent\Pending";
+
+    /// <summary>
+    /// Installs the agent and points it at this server. One msiexec line with every setting on it is too long
+    /// for Windows once a server has a home and an internet address (Windows then stops with "the answer
+    /// file is invalid" for the specialize pass). So the settings go where the MSI itself leaves them
+    /// (HKLM\SOFTWARE\DeviceHaven\Agent\Pending, which the agent reads and deletes when it starts), each
+    /// with its own short command, and "Configured" lets the MSI install without them on its command line.
+    /// This runs before anyone can sign in. Addresses that don't fit are left out: the agent learns every
+    /// address of its server when it first checks in.
+    /// </summary>
+    internal static IReadOnlyList<(string Description, string Path)> AgentCommands(EnrollInfo enroll)
+    {
+        static string Value(string name, string data) => $"reg.exe add \"{PendingKey}\" /v {name} /t REG_SZ /d \"{data}\" /f";
+        var urls = enroll.ServerUrl.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var fitting = new List<string>();
+        foreach (var url in urls)
+            if (Value("ServerUrl", string.Join(' ', fitting.Append(url))).Length <= MaxCommandLength) fitting.Add(url);
+        if (fitting.Count == 0) throw new InvalidOperationException("The server's address is too long for Windows Setup.");
+        return
+        [
+            ("DeviceHaven server", Value("ServerUrl", string.Join(' ', fitting))),
+            ("DeviceHaven certificate", Value("Fingerprint", enroll.Fingerprint)),
+            ("DeviceHaven enrolment", Value("EnrollmentCode", enroll.Code)),
+            ("DeviceHaven agent settings", "reg.exe add \"HKLM\\SOFTWARE\\DeviceHaven\\Agent\" /v Configured /t REG_DWORD /d 1 /f"),
+            ("DeviceHaven agent", $"msiexec.exe /i \"{AgentPathInImage}\" /qn /norestart"),
+        ];
     }
 
     private static void Pass(XmlWriter x, string name)

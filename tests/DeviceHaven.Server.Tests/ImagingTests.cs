@@ -240,9 +240,9 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal("MOM-PC", xml.Descendants(u + "ComputerName").Single().Value);
         Assert.Equal("VK7JG-NPHTM-C97JM-9MPGT-3V66T", xml.Descendants(u + "ProductKey").Single().Element(u + "Key")!.Value);   // Pro's generic key
         Assert.Equal(Convert.ToBase64String(Encoding.Unicode.GetBytes("Correct horse 9Password")), xml.Descendants(u + "Password").Single().Element(u + "Value")!.Value);
-        var install = xml.Descendants(u + "RunSynchronousCommand").Single().Element(u + "Path")!.Value;
-        Assert.Contains(Unattend.AgentPathInImage, install, StringComparison.Ordinal);
-        var code = System.Text.RegularExpressions.Regex.Match(install, "ENROLLCODE=\"([^\"]+)\"").Groups[1].Value;
+        var commands = xml.Descendants(u + "RunSynchronousCommand").Select(c => c.Element(u + "Path")!.Value).ToList();
+        Assert.Contains($"msiexec.exe /i \"{Unattend.AgentPathInImage}\" /qn /norestart", commands);
+        var code = commands.Select(c => System.Text.RegularExpressions.Regex.Match(c, "/v EnrollmentCode /t REG_SZ /d \"([^\"]+)\"")).Single(m => m.Success).Groups[1].Value;
 
         // A PC installed from it enrols with that code, straight into the image's group.
         var newPc = await (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, "MOM-PC", "Windows 11 Pro", "10.0.28000", "0.9.0")))
@@ -299,8 +299,34 @@ public sealed class ImagingTests : IDisposable
         var wipe = Unattend.Write(new ImageSetup(), "Professional", "ARM64", "pw", new EnrollInfo("https://a:8443 https://b:8444", "AB", "CODE"));
         Assert.Contains("<WillWipeDisk>true</WillWipeDisk>", wipe, StringComparison.Ordinal);
         Assert.Contains("processorArchitecture=\"arm64\"", wipe, StringComparison.Ordinal);
-        Assert.Contains("SERVERURL=\"https://a:8443 https://b:8444\"", wipe, StringComparison.Ordinal);
+        Assert.Contains("/v ServerUrl /t REG_SZ /d \"https://a:8443 https://b:8444\" /f", wipe, StringComparison.Ordinal);
         XDocument.Parse(wipe);
+    }
+
+    [Fact]
+    public void Every_command_in_the_answer_file_fits_windows_limit()
+    {
+        // A home and an internet address, a long host name, a full certificate fingerprint and enrolment code:
+        // one msiexec line with all of them was too long, and Windows said the answer file was invalid.
+        var enroll = new EnrollInfo("https://192.168.6.225:8443 https://devicehaven.a-rather-long-family-domain.example.com:8444",
+            new string('A', 64), "ABCD-EFGH-JKLM-NPQR");
+        var xml = XDocument.Parse(Unattend.Write(new ImageSetup(), "Professional", "x64", "pw", enroll));
+        XNamespace u = "urn:schemas-microsoft-com:unattend";
+        var commands = xml.Descendants(u + "RunSynchronousCommand").ToList();
+        Assert.Equal(["1", "2", "3", "4", "5"], commands.Select(c => c.Element(u + "Order")!.Value));
+        Assert.All(commands, c => Assert.InRange(c.Element(u + "Path")!.Value.Length, 1, Unattend.MaxCommandLength));
+        var paths = commands.Select(c => c.Element(u + "Path")!.Value).ToList();
+        Assert.Contains(@"reg.exe add ""HKLM\SOFTWARE\DeviceHaven\Agent\Pending"" /v ServerUrl /t REG_SZ /d ""https://192.168.6.225:8443 https://devicehaven.a-rather-long-family-domain.example.com:8444"" /f", paths);
+        Assert.Contains(@"reg.exe add ""HKLM\SOFTWARE\DeviceHaven\Agent\Pending"" /v Fingerprint /t REG_SZ /d """ + new string('A', 64) + @""" /f", paths);
+        Assert.Contains(@"reg.exe add ""HKLM\SOFTWARE\DeviceHaven\Agent\Pending"" /v EnrollmentCode /t REG_SZ /d ""ABCD-EFGH-JKLM-NPQR"" /f", paths);
+        Assert.Contains(@"reg.exe add ""HKLM\SOFTWARE\DeviceHaven\Agent"" /v Configured /t REG_DWORD /d 1 /f", paths);
+        Assert.Equal($"msiexec.exe /i \"{Unattend.AgentPathInImage}\" /qn /norestart", paths[^1]);   // the settings are in place first
+        Assert.DoesNotContain("ENROLLCODE=", xml.ToString(), StringComparison.Ordinal);
+
+        // Addresses that can't fit are left out (the agent learns them at its first check-in), never the whole file.
+        var fitted = Unattend.AgentCommands(new EnrollInfo($"https://home:8443 https://{new string('h', 200)}.example.com:8444", "AB", "CODE"));
+        Assert.Contains(fitted, c => c.Path.Contains("/d \"https://home:8443\" /f", StringComparison.Ordinal));
+        Assert.All(fitted, c => Assert.InRange(c.Path.Length, 1, Unattend.MaxCommandLength));
     }
 
     [Fact]
@@ -359,7 +385,7 @@ public sealed class ImagingTests : IDisposable
         UsbPlan plan;
         using (var json = zip.GetEntry("DeviceHaven/usb.json")!.Open()) plan = (await JsonSerializer.DeserializeAsync(json, ProtocolJson.Default.UsbPlan))!;
         Assert.Equal("Network PCs", plan.ImageName);
-        Assert.Contains("ENROLLCODE=", plan.AnswerFile, StringComparison.Ordinal);
+        Assert.Contains("/v EnrollmentCode /t REG_SZ", plan.AnswerFile, StringComparison.Ordinal);
         Assert.DoesNotContain("WillWipeDisk", plan.AnswerFile, StringComparison.Ordinal);
         Assert.Contains("<name>HomeLab</name>", plan.WifiProfile, StringComparison.Ordinal);
         Assert.Contains("Wifi secret 1", plan.WifiProfile, StringComparison.Ordinal);
@@ -636,7 +662,7 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, (await _admin.SendAsync(other)).StatusCode);
 
         // It enrols into the pre-staged group, with the image's steps (none here) and marked as installed.
-        var code = System.Text.RegularExpressions.Regex.Match(plan.AnswerFile!, "ENROLLCODE=\"([^\"]+)\"").Groups[1].Value;
+        var code = System.Text.RegularExpressions.Regex.Match(plan.AnswerFile!, "/v EnrollmentCode /t REG_SZ /d \"([^\"]+)\"").Groups[1].Value;
         var pc = await (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, "FAM-DAD", "Windows 11 Pro", "10.0.28000", "0.9.0")))
             .Content.ReadFromJsonAsync(ProtocolJson.Default.EnrollResponse);
         Assert.Equal(group, (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/devices/{pc!.DeviceId}")).GetProperty("device").GetProperty("groupId").GetInt64());
@@ -699,7 +725,7 @@ public sealed class ImagingTests : IDisposable
         Assert.Contains("<MachineObjectOU>OU=PCs,DC=corp,DC=example,DC=com</MachineObjectOU>", answer, StringComparison.Ordinal);
         Assert.Contains("<Password>Join secret 1</Password>", answer, StringComparison.Ordinal);
         Assert.DoesNotContain("Join secret 1", await _admin.GetStringAsync($"/api/admin/imaging/images/{imageId}/autounattend.xml"), StringComparison.Ordinal);
-        var code = System.Text.RegularExpressions.Regex.Match(answer, "ENROLLCODE=\"([^\"]+)\"").Groups[1].Value;
+        var code = System.Text.RegularExpressions.Regex.Match(answer, "/v EnrollmentCode /t REG_SZ /d \"([^\"]+)\"").Groups[1].Value;
         var pc = await (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, "NEW-PC", "Windows 11 Pro", "10.0.28000", "0.9.0")))
             .Content.ReadFromJsonAsync(ProtocolJson.Default.EnrollResponse);
         var token = pc!.DeviceToken;
@@ -965,7 +991,7 @@ public sealed class ImagingTests : IDisposable
         var dp = _factory.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
         var answer = Endpoints.ImagingEndpoints.AnswerFile(store.GetImage(imageId)!, store.GetSource(sourceId)!, store, dp,
             _factory.Services.GetRequiredService<Security.CertificateProvider>(), _factory.Services.GetRequiredService<ServerAddresses>()).Xml;
-        var code = System.Text.RegularExpressions.Regex.Match(answer, "ENROLLCODE=\"([^\"]+)\"").Groups[1].Value;
+        var code = System.Text.RegularExpressions.Regex.Match(answer, "/v EnrollmentCode /t REG_SZ /d \"([^\"]+)\"").Groups[1].Value;
         var newPc = await (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, "NEW-PC", "Windows 11 Pro", "10.0.28000", "0.9.0")))
             .Content.ReadFromJsonAsync(ProtocolJson.Default.EnrollResponse);
         var asPc = new Pc(newPc!.DeviceId, newPc.DeviceToken);
@@ -1223,7 +1249,7 @@ public sealed class ImagingTests : IDisposable
         var plan = await (await _admin.SendAsync(AsPc(HttpMethod.Get, $"/api/boot/{hello.SessionId}"))).Content.ReadFromJsonAsync(ProtocolJson.Default.BootPlan);
         Assert.Equal((BootStatus.Approved, "Network PCs", 0, (long)install.Length), (plan!.Status, plan.ImageName, plan.DiskNumber, plan.WimSize));
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(install)), plan.WimSha256);
-        Assert.Contains("ENROLLCODE=", plan.AnswerFile, StringComparison.Ordinal);
+        Assert.Contains("/v EnrollmentCode /t REG_SZ", plan.AnswerFile, StringComparison.Ordinal);
         Assert.Equal(install, await (await _admin.SendAsync(AsPc(HttpMethod.Get, $"/api/boot/{hello.SessionId}/image"))).Content.ReadAsByteArrayAsync());
         await _admin.SendAsync(AsPc(HttpMethod.Post, $"/api/boot/{hello.SessionId}/progress", JsonContent.Create(new BootProgress("Restarting into Windows", 100), ProtocolJson.Default.BootProgress)));
         var audit = await _admin.GetStringAsync("/api/admin/audit");
