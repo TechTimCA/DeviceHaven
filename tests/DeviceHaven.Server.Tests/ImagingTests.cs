@@ -74,6 +74,7 @@ public sealed class ImagingTests : IDisposable
         builder.AddFile(@"sources\boot.wim", BootWim);
         builder.AddFile(@"efi\microsoft\boot\bcd", Encoding.ASCII.GetBytes("fake uefi bcd"));
         builder.AddFile(@"boot\boot.sdi", Encoding.ASCII.GetBytes("fake sdi"));
+        builder.AddFile(@"efi\microsoft\boot\winsipolicy.p7b", Encoding.ASCII.GetBytes("fake policy"));
         builder.AddFile(@"sources\sxs\microsoft-windows-netfx3-ondemand-package.cab", Encoding.ASCII.GetBytes("fake netfx3"));
         if (windows) builder.AddFile(@"sources\install.wim", FakeWim());
         var path = Path.Combine(_temp, $"{Guid.NewGuid():N}.iso");
@@ -1128,6 +1129,7 @@ public sealed class ImagingTests : IDisposable
         Assert.Equal(bootWim, await TftpClient.GetAsync(port, "sources/boot.wim", blockSize: 16384, window: 8));
         Assert.Equal("fake sdi"u8.ToArray(), await TftpClient.GetAsync(port, "boot/boot.sdi"));
         Assert.Null(await TftpClient.GetAsync(port, "sources/install.wim"));
+        Assert.Null(await TftpClient.GetAsync(port, @"\EFI\Microsoft\Boot\WinSiPolicy.p7b"));
         Assert.Null(await TftpClient.GetAsync(port, "../../etc/passwd"));
 
         // The PC says hello and waits; nothing is handed over until the code is approved.

@@ -144,6 +144,10 @@ public sealed class NetworkBoot(
             case @"sources\boot.wim":
                 return pe.ReadyPath(sourceId) is { } wim ? File.OpenRead(wim) : null;
         }
+        // Security policy files (*.p7b) are made for starting from the ISO's own USB/DVD media. Sent over the
+        // network (WinSiPolicy.p7b from the ISO), the boot manager stops with 0xc0000225 before it loads Windows
+        // PE. Microsoft's own network install server doesn't have them either, and their absence is normal.
+        if (name.EndsWith(".p7b", StringComparison.Ordinal)) return null;
         // The boot manager and its files from inside Windows PE; anything else from the ISO as it is.
         if (pe.BootFile(sourceId, name) is { } fromPe) return File.OpenRead(fromPe);
         if (name is "bootmgfw.efi" or @"boot\x64\bootmgfw.efi" or @"efi\boot\bootx64.efi") name = WindowsMedia.EfiBootManager;
