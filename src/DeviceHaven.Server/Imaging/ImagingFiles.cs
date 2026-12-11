@@ -257,6 +257,49 @@ public static class UsbMedia
         using (var text = new MemoryStream(Encoding.UTF8.GetBytes(readme.Replace("\n", "\r\n", StringComparison.Ordinal)))) Copy(zip, "DeviceHaven-README.txt", text, buffer);
     }
 
+    /// <summary>Marks a boot stick, so the installer knows to wait for it to be taken out before restarting.</summary>
+    public const string BootStickMarker = "DeviceHaven/boot-stick.txt";
+
+    /// <summary>
+    /// A small USB boot stick, like network boot without the router settings: the ISO's start-up files and the
+    /// server's Windows PE, which shows a code and waits for approval in the console, then downloads the image
+    /// from the server. No Windows image, no passwords and no enrolment code are on it, so one stick does any
+    /// number of PCs and any image.
+    /// </summary>
+    public static void WriteBootStick(Stream output, WindowsMedia media, string windowsPe, string server)
+    {
+        using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
+        var buffer = new byte[1 << 20];
+        foreach (var (name, path) in media.AllFiles())
+        {
+            // Only what starts the PC: the boot manager, its settings and fonts, and the ramdisk file.
+            var startUp = name.StartsWith(@"efi\", StringComparison.OrdinalIgnoreCase) || name.StartsWith(@"boot\", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("bootmgr", StringComparison.OrdinalIgnoreCase) || name.Equals("bootmgr.efi", StringComparison.OrdinalIgnoreCase);
+            if (!startUp) continue;
+            using var source = media.Open(path);
+            Copy(zip, name.Replace('\\', '/'), source, buffer);
+        }
+        using (var pe = File.OpenRead(windowsPe)) Copy(zip, "sources/boot.wim", pe, buffer);
+        var readme = $"""
+            DeviceHaven USB boot stick
+
+            It starts a PC and connects it to your DeviceHaven server ({server}), like starting from the network.
+            The image comes from the server, so the stick stays small and works for any image and any number of PCs.
+
+            1. Use a USB drive of 2 GB or more. Format it as FAT32 (everything on it is erased).
+            2. Copy everything in this ZIP onto the drive, keeping the folders.
+            3. Plug the PC into the network with a cable, then start it from the USB drive
+               (usually F12, F11, Esc or F8 at power-on) in UEFI mode. Secure Boot can stay on.
+            4. The PC shows a code. Approve it on the Imaging page of the DeviceHaven console and choose the image,
+               or pre-stage the PC there so it starts by itself.
+            5. Take the USB drive out when the PC says so.
+
+            Nothing on a PC is changed until it's approved. The stick holds no passwords.
+            """;
+        using (var text = new MemoryStream(Encoding.UTF8.GetBytes(readme.Replace("\n", "\r\n", StringComparison.Ordinal)))) Copy(zip, "DeviceHaven-README.txt", text, buffer);
+        using (var marker = new MemoryStream("DeviceHaven boot stick"u8.ToArray())) Copy(zip, BootStickMarker, marker, buffer);
+    }
+
     private static void Copy(ZipArchive zip, string name, Stream source, byte[] buffer)
     {
         var entry = zip.CreateEntry(name, CompressionLevel.NoCompression);

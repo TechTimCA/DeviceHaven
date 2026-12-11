@@ -131,10 +131,44 @@ internal static class Program
             await AddDriversAsync(zips).ConfigureAwait(false);
         }
         await FinishAsync(plan.AnswerFile, plan.WifiProfile, null).ConfigureAwait(false);
+        await WaitForBootStickOutAsync().ConfigureAwait(false);
         Line("Done. Restarting in 5 seconds…");
         await Task.Delay(5000).ConfigureAwait(false);
         Reboot();
         return 0;
+    }
+
+    /// <summary>The DeviceHaven boot stick this PC started from, if it did.</summary>
+    private static string? FindBootStick()
+    {
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (drive.IsReady && File.Exists(Path.Combine(drive.RootDirectory.FullName, "DeviceHaven", "boot-stick.txt"))) return drive.RootDirectory.FullName;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Started from a boot stick: wait for it to be taken out before restarting, or a PC that starts from USB first
+    /// would start the install all over again. A key restarts anyway.
+    /// </summary>
+    private static async Task WaitForBootStickOutAsync()
+    {
+        if (FindBootStick() is null) return;
+        Console.ForegroundColor = ConsoleColor.Yellow;
+        Line("Windows is installed. Take the USB drive out now; the PC restarts once it's out.");
+        Console.ResetColor();
+        Line("(Or press any key to restart with it in.)");
+        while (FindBootStick() is not null)
+        {
+            if (Console.KeyAvailable) { Console.ReadKey(true); break; }
+            await Task.Delay(1000).ConfigureAwait(false);
+        }
     }
 
     // ---------- Capturing a prepared reference PC ----------

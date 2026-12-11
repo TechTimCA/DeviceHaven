@@ -1101,6 +1101,30 @@ public sealed class ImagingTests : IDisposable
     }
 
     [Fact]
+    public async Task The_usb_boot_stick_holds_windows_pe_only_and_no_secrets()
+    {
+        var (_, _, bootWim, _) = await BuiltWithNetworkBootAsync();
+        var r = await _admin.GetAsync("/api/admin/imaging/boot-stick");
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        using var zip = new ZipArchive(await r.Content.ReadAsStreamAsync());
+        var names = zip.Entries.Select(e => e.FullName).ToList();
+        // What starts the PC: the ISO's boot manager, settings and ramdisk file, and the server's Windows PE.
+        foreach (var f in new[] { "efi/boot/bootx64.efi", "efi/microsoft/boot/bcd", "boot/boot.sdi", "sources/boot.wim", "DeviceHaven/boot-stick.txt", "DeviceHaven-README.txt" })
+            Assert.Contains(f, names, StringComparer.OrdinalIgnoreCase);
+        using (var pe = new MemoryStream())
+        {
+            await zip.GetEntry("sources/boot.wim")!.Open().CopyToAsync(pe);
+            Assert.Equal(bootWim, pe.ToArray());
+        }
+        // No Windows image, Windows Setup, answer file, plan or passwords.
+        Assert.DoesNotContain(names, n => n.Contains("install", StringComparison.OrdinalIgnoreCase) || n.Contains("autounattend", StringComparison.OrdinalIgnoreCase)
+            || n.Contains("usb.json", StringComparison.OrdinalIgnoreCase) || n.Equals("setup.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(["sources/boot.wim"], names.Where(n => n.StartsWith("sources/", StringComparison.OrdinalIgnoreCase)).ToArray());
+        using var readme = new StreamReader(zip.GetEntry("DeviceHaven-README.txt")!.Open());
+        Assert.Contains("devicehaven.test:8443", await readme.ReadToEndAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task The_console_shows_how_far_a_network_start_got()
     {
         var (imageId, _, _, _) = await BuiltWithNetworkBootAsync();

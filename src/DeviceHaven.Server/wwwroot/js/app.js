@@ -2226,8 +2226,8 @@
           ? el('span', { class: 'sub-line', title: 'Its USB drive uses Windows Setup, which asks which disk. Building again gives the DeviceHaven installer, which needs no setup screens.' }, 'Build again for the newer USB installer') : null),
         el('td', {}, i.builtAt ? ago(i.builtAt) : '–', i.builtAt ? el('span', { class: 'sub-line' }, gb(i.files.filter((f) => f.name === 'install.wim').reduce((a, f) => a + f.sizeBytes, 0))) : null),
         el('td', { class: 'actions-cell' }, build,
-          i.builtVersion ? el('a', { class: 'btn small', href: `/api/admin/imaging/images/${i.id}/usb`, title: 'A ZIP of the files to copy onto a FAT32 USB drive' }, icon('download'), 'USB files') : null,
           moreMenu((b) => [
+            i.builtVersion ? { label: 'Offline USB files (the whole image, no network needed)', icon: 'download', href: `/api/admin/imaging/images/${i.id}/usb` } : null,
             { label: admin ? 'Edit' : 'View', icon: admin ? 'pencil' : 'eye', onclick: () => editImage(i) },
             admin && !busy && !i.inspection ? { label: 'Read its apps', icon: 'scan-search', onclick: () => pickBuilder(b, i, true) } : null,
             { label: 'See the answer file', icon: 'external-link', href: `/api/admin/imaging/images/${i.id}/autounattend.xml`, target: '_blank' },
@@ -2506,6 +2506,19 @@
     clearTimeout(netTimer);
     if (n.settings.enabled || n.bootSources.some((b) => b.status.state === 'preparing')) netTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadNetwork().catch(() => {}); }, 4000);
   }
+
+  // The small USB boot stick: Windows PE that connects to this server, like network boot.
+  $('img-boot-stick').addEventListener('click', async () => {
+    const n = await api('imaging/network');
+    const chosen = n.bootSources.find((b) => b.id === n.settings.bootSourceId) ?? n.bootSources[0];
+    if (!chosen) { toast('Upload a Windows ISO first: the boot stick starts PCs with its Windows PE.', 'error'); return; }
+    if (chosen.status.state !== 'ready') {
+      toast(chosen.status.state === 'preparing' ? 'Windows PE is still getting ready. Try again in a minute or two.' : `Windows PE isn't ready: ${chosen.status.message ?? chosen.status.state}`, 'error');
+      return;
+    }
+    location.href = `/api/admin/imaging/boot-stick?sourceId=${chosen.id}`;
+    toast('Downloading the boot stick files (under 1 GB). Copy them onto a FAT32 USB drive; the README inside says what to do.', 'ok');
+  });
 
   $('net-save').addEventListener('click', async () => {
     const on = $('net-on').checked;
@@ -6231,7 +6244,7 @@
     'imaging.network_hello': ['A PC started from the network', 'disc-3'], 'imaging.network_installed': ['Finished a network install', 'circle-check'],
     'imaging.network_off': ['Turned network installs off', 'disc-3'], 'imaging.network_on': ['Turned network installs on', 'disc-3'],
     'imaging.network_rejected': ['Cancelled a network install', 'x'], 'imaging.source_added': ['Uploaded a Windows ISO', 'upload'],
-    'imaging.source_deleted': ['Deleted a Windows ISO', 'trash-2'], 'imaging.usb_downloaded': ['Downloaded USB files', 'download'],
+    'imaging.source_deleted': ['Deleted a Windows ISO', 'trash-2'], 'imaging.usb_downloaded': ['Downloaded USB files', 'download'], 'imaging.boot_stick_downloaded': ['Downloaded the USB boot stick', 'download'],
     'mfa.enrolled': ['Set up two-step sign-in', 'shield-check'], 'package.added': ['Uploaded a package', 'package'], 'package.deleted': ['Deleted a package', 'trash-2'],
     'package.install_sent': ['Sent a package install', 'download'], 'package.new_version': ['Uploaded a new package version', 'upload'],
     'package.uninstall_sent': ['Sent a package removal', 'trash-2'], 'package.updated': ['Changed a package', 'package'], 'password.changed': ['Changed their password', 'key-round'],

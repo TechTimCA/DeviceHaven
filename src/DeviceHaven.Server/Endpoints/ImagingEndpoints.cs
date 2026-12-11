@@ -426,6 +426,28 @@ public static partial class ImagingEndpoints
             }, "application/zip", $"DeviceHaven-USB-{(safeName.Length > 0 ? safeName : "image")}.zip");
         });
 
+        // A small USB boot stick: Windows PE that connects to this server, like network boot. No image, no passwords.
+        admin.MapGet("/imaging/boot-stick", (Guid? sourceId, HttpContext http, Store store, ImagingFiles files, WindowsPe pe, NetworkBoot boot,
+            ServerAddresses addresses) =>
+        {
+            var chosen = sourceId ?? boot.BootSourceId() ?? pe.BootSources().Select(s => (Guid?)s.Id).FirstOrDefault();
+            if (chosen is not { } id || store.GetSource(id) is not { } source || !File.Exists(files.SourcePath(id)))
+                return AgentEndpoints.Error(409, "no_source", "Upload a Windows ISO first: the boot stick starts PCs with its Windows PE.");
+            if (pe.ReadyPath(id) is not { } windowsPe)
+                return AgentEndpoints.Error(409, "pe", pe.Status(id) is { State: PeStatus.Preparing }
+                    ? "Windows PE for that ISO is still getting ready. Try again in a minute or two."
+                    : $"Windows PE for that ISO isn't ready: {pe.Status(id).Message}");
+            var server = addresses.ForAgents().FirstOrDefault() ?? "this server";
+            store.Audit(AdminEndpoints.Actor, "imaging.boot_stick_downloaded", source.Name, null);
+            return Results.Stream(async output =>
+            {
+                http.Features.Get<IHttpBodyControlFeature>()!.AllowSynchronousIO = true;
+                using var media = new WindowsMedia(files.SourcePath(id));
+                UsbMedia.WriteBootStick(output, media, windowsPe, server);
+                await output.FlushAsync();
+            }, "application/zip", "DeviceHaven-Boot-USB.zip");
+        });
+
         // The answer file on its own, to check what setup will do (the password and code are left out).
         admin.MapGet("/imaging/images/{id:guid}/autounattend.xml", (Guid id, Store store, IDataProtectionProvider dp) =>
         {
