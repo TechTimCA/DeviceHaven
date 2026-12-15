@@ -112,6 +112,8 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    o.OnRejected = (context, ct) => new ValueTask(context.HttpContext.Response.WriteAsJsonAsync(
+        new ApiError("too_many", "Too many tries from this address. Wait a minute and try again."), ProtocolJson.Default.ApiError, cancellationToken: ct));
     o.AddPolicy(AgentEndpoints.EnrollRateLimit, http => RateLimitPartition.GetFixedWindowLimiter(
         http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions

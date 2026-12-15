@@ -1010,9 +1010,10 @@ body.technician .full-admin-only { display: none !important; }
 .sec-setup { display: flex; flex-direction: column; gap: 10px; }
 .sec-setup .qr { align-self: flex-start; }
 .sec-codes { border-color: var(--accent); background: var(--accent-soft); }
-.recovery-codes { margin: 0; padding: 12px 12px 12px 36px; columns: 2; column-gap: 28px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
+.recovery-codes { margin: 0; padding: 12px 12px 12px 34px; columns: 2; column-gap: 20px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; }
 .recovery-codes li { padding: 2px 0; }
-.recovery-codes code { font-size: 13.5px; letter-spacing: .02em; }
+.recovery-codes code { font-size: 13px; white-space: nowrap; }
+.auth-card .recovery-codes code { font-size: 12px; padding: 1px 3px; }
 .auth-form .auth-form { gap: 12px; }
 .auth-form .auth-form > p { color: var(--muted); margin: 0; }
 .auth-form .row-actions .btn { height: 32px; }

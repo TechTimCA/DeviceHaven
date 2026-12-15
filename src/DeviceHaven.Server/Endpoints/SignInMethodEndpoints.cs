@@ -19,6 +19,9 @@ public static class SignInMethodEndpoints
 {
     private const string Register = "register", SignIn = "signin";
 
+    // Signing in is limited per address (LoginRateLimit). Changes from your own page aren't: they need a signed-in
+    // session and the password, and wrong passwords there count towards the account's lock like any other.
+
     public static void Map(RouteGroupBuilder auth)
     {
         // ----- Signing in with a passkey -----
@@ -105,7 +108,7 @@ public static class SignInMethodEndpoints
                 authenticatorSelection = new { residentKey = "required", requireResidentKey = true, userVerification = "preferred" },
                 excludeCredentials = users.ListPasskeys(session.UserId).Where(p => p.RpId == rpId).Select(p => new { type = "public-key", id = p.CredentialId }).ToList(),
             });
-        }).RequireRateLimiting(AuthEndpoints.LoginRateLimit);
+        });
 
         auth.MapPost("/passkey/register", (PasskeyAddRequest request, HttpContext http, AuthService users, PasskeyChallenges challenges, Store store) =>
         {
@@ -158,7 +161,7 @@ public static class SignInMethodEndpoints
             using var data = qr.CreateQrCode(uri, QRCoder.QRCodeGenerator.ECCLevel.M);
             var png = new QRCoder.PngByteQRCode(data).GetGraphic(6);
             return Results.Ok(new MfaSetup(Totp.ToBase32(secret), uri, "data:image/png;base64," + Convert.ToBase64String(png)));
-        }).RequireRateLimiting(AuthEndpoints.LoginRateLimit);
+        });
 
         auth.MapPost("/account/app/confirm", (CodeRequest request, HttpContext http, AuthService users, Store store) =>
         {
@@ -177,7 +180,7 @@ public static class SignInMethodEndpoints
                 return AgentEndpoints.Error(409, "last_method", "Add a passkey first: you need at least one way to do the second step of signing in.");
             store.Audit(session.Username, "mfa.app_removed", session.Username, AuthEndpoints.Ip(http));
             return Results.NoContent();
-        }).RequireRateLimiting(AuthEndpoints.LoginRateLimit);
+        });
 
         auth.MapPut("/account/passkeys/{id:long}", (long id, PasskeyRenameRequest request, HttpContext http, AuthService users) =>
         {
@@ -195,7 +198,7 @@ public static class SignInMethodEndpoints
                 return AgentEndpoints.Error(409, "last_method", "This is your only way to do the second step of signing in. Add another passkey or an authenticator app first.");
             store.Audit(session.Username, "mfa.passkey_removed", session.Username, $"\"{name}\" ({AuthEndpoints.Ip(http)})");
             return Results.NoContent();
-        }).RequireRateLimiting(AuthEndpoints.LoginRateLimit);
+        });
 
         auth.MapPost("/account/recovery-codes", (PasswordConfirm request, HttpContext http, AuthService users, Store store) =>
         {
@@ -203,7 +206,7 @@ public static class SignInMethodEndpoints
             var codes = users.NewRecoveryCodes(session.UserId);
             store.Audit(session.Username, "mfa.recovery_codes_made", session.Username, $"Older codes stop working ({AuthEndpoints.Ip(http)})");
             return Results.Ok(new { recoveryCodes = codes });
-        }).RequireRateLimiting(AuthEndpoints.LoginRateLimit);
+        });
     }
 
     private static string? RpId(HttpContext http) => WebAuthn.RpId(http.Request.Host.Host);

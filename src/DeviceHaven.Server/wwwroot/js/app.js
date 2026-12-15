@@ -6941,6 +6941,7 @@
     $('co-code').required = has('app');
     $('co-pk-wrap').hidden = !(has('passkey') && passkeysHere);
     $('co-or').hidden = !has('app');
+    $('co-pk-text').hidden = has('app');
     $('co-pk-away').hidden = !(has('passkey') && !passkeysHere);
     $('co-pk-away').textContent = passkeySupported()
       ? 'Your passkeys work when you open the console at its web address with a name, not an IP address.'

@@ -18,7 +18,7 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Enrolment codes**: for one PC or a whole batch (up to 1,000), expiring after 1–168 hours, stored only as hashes.
 - **Agent** (Windows service): a 6 MB MSI using about 22 MB of memory when idle. Enrols once, then checks in on the schedule you set. Windows restarts it automatically if it ever stops.
 - **Inventory**: hardware, serial number, Windows version and build, disks and BitLocker status, drive health (SMART wear and errors), battery wear, Defender status, network adapters, logged-on user, and installed programs. Only changes are sent.
-- **Sign-in** with a password and an authenticator-app code, or with Microsoft (Entra ID). Admin, Technician and Viewer roles, and API keys for other tools.
+- **Sign-in** with a password and an authenticator-app code or a passkey (Windows Hello, a phone, a security key), a passkey on its own, or Microsoft (Entra ID). Recovery codes for a lost phone, and each person manages their own sign-in methods. Admin, Technician and Viewer roles, and API keys for other tools.
 - **Updates**: app updates through winget and Windows updates, approved by you or automatically by group rules.
 - **Groups and rings**: put test PCs in their own group to get updates first, delay everyone else by a few days, skip drivers, and keep installs and forced restarts inside maintenance windows.
 - **Tray app** by the clock: notifications for updates, restarts (with snooze), health problems and your messages, plus an **Install software** menu for apps you allow.
