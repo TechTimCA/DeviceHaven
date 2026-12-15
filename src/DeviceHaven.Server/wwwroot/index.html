@@ -191,6 +191,7 @@
         <a href="#vulnerabilities" data-view="vulnerabilities"><svg class="i"><use href="#i-bug"/></svg>Vulnerabilities <span id="nav-vulns" class="badge bad" hidden></span></a>
         <a href="#defender" data-view="defender"><svg class="i"><use href="#i-shield"/></svg>Defender <span id="nav-threats" class="badge warn" hidden></span></a>
         <a href="#groups" data-view="groups"><svg class="i"><use href="#i-layers"/></svg>Groups</a>
+        <a href="#policies" data-view="policies"><svg class="i"><use href="#i-lock"/></svg>Policies</a>
         <a href="#configurations" data-view="configurations" class="full-admin-only"><svg class="i"><use href="#i-sliders"/></svg>Configurations</a>
         <a href="#baselines" data-view="baselines"><svg class="i"><use href="#i-badge-check"/></svg>Baselines <span id="nav-drift" class="badge warn" hidden></span></a>
       </div>
@@ -1269,6 +1270,29 @@
       </section>
 
       <!-- Scheduled jobs -->
+      <section id="view-policies" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Policies</h1><p>Screen lock, power and Windows Update settings, enforced on your PCs as Windows policy. People see them greyed out and can't change them.</p></div>
+          <div class="page-actions full-admin-only"><button type="button" class="btn primary" id="po-new"><svg class="i"><use href="#i-plus"/></svg>New policy</button></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Your policies</h2><p class="muted small">When two policies reach the same PC and set the same thing, the one higher in this list wins. Settings a policy leaves as "Not managed" are up to the person using the PC.</p></div></div>
+          <div class="table-wrap"><table class="dense">
+            <thead><tr><th>Order</th><th>Policy</th><th>For</th><th>Settings</th><th>Status on PCs</th><th>Changed</th><th></th></tr></thead>
+            <tbody id="po-rows"></tbody>
+          </table></div>
+          <div id="po-empty" class="empty-state" hidden><svg class="i"><use href="#i-lock"/></svg><strong>No policies yet</strong><span>Start from one of these, then change anything you like before saving.</span><div class="type-grid full-admin-only" id="po-templates"></div></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Put back lately</h2><p class="muted small">Settings someone or something changed on a PC in the last 30 days, which DeviceHaven put back. The same one again and again usually means another tool is fighting the policy.</p></div></div>
+          <div class="table-wrap"><table class="dense">
+            <thead><tr><th>When</th><th>PC</th><th>Setting</th></tr></thead>
+            <tbody id="po-corrections"></tbody>
+          </table></div>
+          <div class="empty-state" id="po-corrections-empty" hidden><svg class="i"><use href="#i-circle-check"/></svg><strong>Nothing put back</strong><span>Every PC kept its policy settings.</span></div>
+        </div>
+      </section>
+
       <section id="view-configurations" class="view" hidden>
         <div class="page-head">
           <div><h1>Configurations</h1><p>Settings you build once and deploy to groups and single PCs, with exclusions. Each PC reports whether it applied them.</p></div>

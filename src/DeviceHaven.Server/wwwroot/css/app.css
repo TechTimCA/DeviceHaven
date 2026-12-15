@@ -947,3 +947,23 @@ body.technician .full-admin-only { display: none !important; }
 /* A short list without bullets, e.g. the files a network start asked for. */
 .plain-list { list-style: none; margin: 6px 0 0; padding: 0; }
 .plain-list li { margin: 2px 0; }
+
+/* ---------- Policies ---------- */
+.pol-form fieldset.pol-area { display: flex; flex-direction: column; gap: 0; }
+.pol-area > p { margin: 0 0 6px; }
+.pol-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.pol-area > .pol-row:first-of-type { border-top: 0; }
+.pol-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pol-label strong { font-weight: 560; font-size: 13.5px; color: var(--ink); }
+.pol-label small { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+.pol-control { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; justify-content: flex-end; }
+.pol-control select, .pol-control input { height: 32px; width: auto; }
+.pol-control > select { min-width: 132px; }
+.pol-control input[type=number] { width: 90px; }
+.pol-control input.short { width: 90px; }
+.pol-inputs { display: inline-flex; align-items: center; gap: 6px; }
+.pol-inputs[hidden] { display: none; }
+.pol-order { display: inline-flex; gap: 0; margin-right: 4px; vertical-align: middle; }
+.pol-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 12px; }
+.pol-head .btn { margin-left: auto; }
+@media (max-width: 640px) { .pol-row { grid-template-columns: 1fr; } .pol-control { justify-content: flex-start; } }

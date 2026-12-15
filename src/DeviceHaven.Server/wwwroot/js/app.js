@@ -293,7 +293,7 @@
 
   const titles = {
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps',
-    packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations',
+    packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Policies',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
   };
@@ -331,6 +331,7 @@
     if (view === 'schedules') loadSchedules();
     if (view === 'automations') loadAutomations();
     if (view === 'configurations') loadConfigurations();
+    if (view === 'policies') loadPolicies();
     if (view === 'imaging') loadImaging();
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
@@ -2948,6 +2949,314 @@
     $('cf-empty-types').replaceChildren(...typeCards((t) => openConfig(null, t)));
   }
   $('cf-search').addEventListener('input', () => loadConfigurations());
+
+  // ---------- Policies ----------
+  // Screen lock, power and Windows Update settings, kept on PCs as Windows policy.
+
+  let policyMetaCache = null;
+  async function policyMeta() {
+    policyMetaCache ??= await api('policy-settings');
+    return policyMetaCache;
+  }
+  const policyDef = (id) => policyMetaCache?.settings.find((s) => s.id === id);
+  const hourText = (h) => (h === 0 ? '12 am' : h < 12 ? `${h} am` : h === 12 ? '12 pm' : `${h - 12} pm`);
+
+  /** A setting's value in words: "10 minutes", "Never", "Sleep", "8 am to 6 pm". */
+  function policyValueText(def, value) {
+    if (!def) return value;
+    if (def.kind === 'number') return value === '0' && def.unit === 'minutes' && def.min === 0 ? 'Never' : `${value} ${def.unit ?? ''}`.trim();
+    if (def.kind === 'choice') return def.options.find((o) => o.value === value)?.label ?? value;
+    if (def.kind === 'hours') { const [a, b] = value.split('-').map(Number); return `${hourText(a)} to ${hourText(b)}`; }
+    return value;
+  }
+
+  const policyStateClass = { applied: 'ok', corrected: 'warn', failed: 'bad', pending: '', 'old-agent': 'warn', skipped: 'paused', none: 'paused' };
+
+  /** How many settings a policy manages in each area. */
+  function policySummary(p) {
+    const meta = policyMetaCache;
+    const parts = meta.areas.map((a) => [a, meta.settings.filter((s) => s.area === a.id && p.settings[s.id] !== undefined).length]).filter(([, n]) => n);
+    return parts.length ? el('span', { class: 'chips static' }, ...parts.map(([a, n]) => el('span', { class: 'pill tag' }, `${a.title} ${n}`)))
+      : el('span', { class: 'muted' }, 'Nothing managed');
+  }
+
+  async function loadPolicies() {
+    const [meta, list, corrections] = await Promise.all([policyMeta(), api('policies'), api('policies/corrections'),
+      state.groups.length ? null : api('groups').then((g) => { state.groups = g; }),
+      state.smartGroups ? null : api('smart-groups').then((g) => { state.smartGroups = g; }).catch(() => { state.smartGroups = []; })]);
+    state.policies = list;
+    const admin = isFullAdmin();
+    $('po-rows').replaceChildren(...list.map((p, i) => clickableRow(el('tr', {},
+      el('td', { class: 'nowrap' }, admin && list.length > 1 ? el('span', { class: 'pol-order' },
+        el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': `Move ${p.name} up`, disabled: i === 0 ? 'disabled' : null,
+          onclick: (e) => { e.stopPropagation(); movePolicy(i, -1); } }, icon('arrow-up', 'sm')),
+        el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': `Move ${p.name} down`, disabled: i === list.length - 1 ? 'disabled' : null,
+          onclick: (e) => { e.stopPropagation(); movePolicy(i, 1); } }, icon('arrow-down', 'sm'))) : null,
+        el('span', { class: 'muted' }, String(i + 1))),
+      el('td', {}, el('span', { class: 'name' }, p.name), p.description ? el('span', { class: 'sub-line' }, p.description) : null),
+      el('td', {}, p.targets.length ? p.targets.map((t) => t.name).join(', ') : el('span', { class: 'muted' }, 'No PCs yet')),
+      el('td', {}, policySummary(p)),
+      el('td', {}, statusBar(p)),
+      el('td', { class: 'nowrap' }, ago(p.updatedAt), el('span', { class: 'sub-line' }, p.updatedBy)),
+      el('td', { class: 'actions-cell' }, moreMenu([
+        admin ? { label: 'Edit', icon: 'pencil', onclick: () => openPolicy(p) } : null,
+        { label: 'Status on each PC', icon: 'list', onclick: () => openPolicyStatus(p) },
+        admin ? { label: 'Apply now', icon: 'refresh-cw', onclick: () => applyPolicyNow(p) } : null,
+        admin ? { label: 'Duplicate', icon: 'copy', onclick: () => openPolicy({ ...p, id: null, name: `${p.name} (copy)` }) } : null,
+        admin ? '-' : null,
+        admin ? { label: 'Delete policy', icon: 'trash-2', danger: true, onclick: () => deletePolicy(p) } : null,
+      ], `Actions for ${p.name}`))), () => (admin ? openPolicy(p) : openPolicyStatus(p)))));
+    $('po-empty').hidden = list.length > 0;
+    $('po-templates').replaceChildren(...meta.templates.map((t) => el('button', { type: 'button', class: 'type-card', onclick: () => openPolicy(null, t.id) },
+      el('span', { class: 'item-icon' }, icon(t.id === 'blank' ? 'plus' : 'lock')), el('span', {}, el('strong', {}, t.name), el('span', { class: 'small muted' }, t.description)))));
+    $('po-corrections').replaceChildren(...corrections.slice(0, 100).map((c) => el('tr', {},
+      el('td', { class: 'nowrap' }, ago(c.at)),
+      el('td', {}, el('a', { href: `#device/${c.deviceId}` }, c.hostname)),
+      el('td', {}, c.setting))));
+    $('po-corrections-empty').hidden = corrections.length > 0;
+  }
+
+  async function movePolicy(index, by) {
+    const ids = state.policies.map((p) => p.id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(index + by, 0, moved);
+    await api('policies/order', { method: 'PUT', body: JSON.stringify({ ids }) });
+    loadPolicies();
+  }
+
+  async function applyPolicyNow(p) {
+    const r = await api(`policies/${p.id}/apply-now`, { method: 'POST' });
+    toast(r.devices ? `${plural(r.connected, 'PC')} of ${r.devices} checking in now. The rest pick it up at their next check-in.` : `${p.name} isn't for any PCs yet.`, 'ok');
+  }
+
+  async function deletePolicy(p) {
+    if (!await ask(`Delete ${p.name}?`, 'Its settings come off every PC it was for, unless another policy sets them. This can\'t be undone.', { ok: 'Delete policy', danger: true })) return;
+    await api(`policies/${p.id}`, { method: 'DELETE' });
+    toast(`Deleted ${p.name}.`, 'ok');
+    loadPolicies();
+  }
+
+  /**
+   * The control for one setting: a list for choices, or "Not managed / Set to" plus the value.
+   * get() returns the value, or null for not managed.
+   */
+  function policyControl(def, value, unmanaged = 'Not managed') {
+    if (def.kind === 'choice') {
+      const sel = el('select', { 'aria-label': def.title }, el('option', { value: '' }, unmanaged), ...def.options.map((o) => el('option', { value: o.value }, o.label)));
+      sel.value = value ?? '';
+      return { node: sel, get: () => sel.value || null };
+    }
+    const mode = el('select', { 'aria-label': `${def.title}: managed or not` }, el('option', { value: '' }, unmanaged), el('option', { value: 'on' }, def.kind === 'hours' ? 'From' : 'Set to'));
+    let parts;
+    let read;
+    if (def.kind === 'number') {
+      const n = el('input', { type: 'number', min: def.min, max: def.max, step: 1, value: value ?? def.default, 'aria-label': `${def.title} (${def.unit ?? 'number'})`, required: true });
+      parts = [n, el('span', { class: 'muted small' }, def.unit ?? '')];
+      read = () => n.value.trim();
+    } else if (def.kind === 'hours') {
+      const [a, b] = (value ?? def.default).split('-');
+      const hour = (v, label) => {
+        const s = el('select', { 'aria-label': label }, ...Array.from({ length: 24 }, (_, i) => el('option', { value: String(i) }, hourText(i))));
+        s.value = String(Number(v));
+        return s;
+      };
+      const from = hour(a, `${def.title}: from`);
+      const to = hour(b, `${def.title}: to`);
+      parts = [from, el('span', { class: 'muted small' }, 'to'), to];
+      read = () => `${from.value}-${to.value}`;
+    } else {
+      const t = el('input', { type: 'text', value: value ?? def.default, maxlength: 10, placeholder: def.default, 'aria-label': def.title, required: true, class: 'short' });
+      parts = [t];
+      read = () => t.value.trim();
+    }
+    const inputs = el('span', { class: 'pol-inputs' }, ...parts);
+    mode.value = value == null ? '' : 'on';
+    const sync = () => { inputs.hidden = !mode.value; };
+    mode.addEventListener('change', sync);
+    sync();
+    return { node: el('span', { class: 'pol-control' }, mode, inputs), get: () => (mode.value ? read() : null) };
+  }
+
+  function policyRow(def, control) {
+    return el('div', { class: 'pol-row' },
+      el('div', { class: 'pol-label' }, el('strong', {}, def.title), def.help ? el('small', {}, def.help) : null, def.note ? el('small', {}, def.note) : null),
+      control.node);
+  }
+
+  /** The editor. A new policy without a template starts by picking one. */
+  async function openPolicy(p, templateId = null) {
+    const meta = await policyMeta();
+    const form = el('form', { class: 'dest-form pol-form', novalidate: true });
+    if (!p && !templateId) {
+      form.append(el('p', { class: 'muted' }, 'Start from one of these. You can change anything before saving.'),
+        el('div', { class: 'type-grid' }, ...meta.templates.map((t) => el('button', { type: 'button', class: 'type-card', onclick: () => openPolicy(null, t.id) },
+          el('span', { class: 'item-icon' }, icon(t.id === 'blank' ? 'plus' : 'lock')), el('span', {}, el('strong', {}, t.name), el('span', { class: 'small muted' }, t.description))))));
+      openDrawer(form, 'New policy', { wide: true });
+      return;
+    }
+    const template = meta.templates.find((t) => t.id === templateId);
+    const values = { ...(p?.settings ?? template?.settings ?? {}) };
+    const name = el('input', { required: true, maxlength: 64, value: p?.name ?? (template && template.id !== 'blank' ? template.name : '') });
+    const description = el('input', { maxlength: 500, value: p?.description ?? '', placeholder: 'Optional: what it\'s for' });
+    const controls = new Map();
+    const areas = meta.areas.map((a) => {
+      const defs = meta.settings.filter((s) => s.area === a.id);
+      const rows = defs.map((def) => {
+        const c = policyControl(def, values[def.id]);
+        controls.set(def.id, c);
+        return policyRow(def, c);
+      });
+      return el('fieldset', { class: 'toggles pol-area' }, el('legend', {}, a.title), el('p', { class: 'muted small' }, a.help), ...rows);
+    });
+
+    // Who it's for.
+    const chosen = new Set((p?.targets ?? []).map((t) => `${t.kind}:${t.id ?? ''}`));
+    const every = el('input', { type: 'checkbox' });
+    every.checked = chosen.has('all:');
+    const box = (kind, id, label) => {
+      const b = el('input', { type: 'checkbox', value: `${kind}:${id}` });
+      b.checked = chosen.has(`${kind}:${id}`);
+      return el('label', { class: 'check' }, b, label);
+    };
+    const groupList = el('div', { class: 'check-list scroll' }, ...state.groups.map((g) => box('group', g.id, g.name)));
+    const smartList = el('div', { class: 'check-list scroll' }, ...(state.smartGroups ?? []).map((g) => box('smart', g.id, g.name)));
+    const syncEvery = () => { for (const b of [...groupList.querySelectorAll('input'), ...smartList.querySelectorAll('input')]) b.disabled = every.checked; };
+    every.addEventListener('change', syncEvery);
+    syncEvery();
+    const targets = el('fieldset', { class: 'toggles' }, el('legend', {}, 'For'),
+      el('label', { class: 'check' }, every, 'Every PC'),
+      el('div', { class: 'target-grid' },
+        el('div', {}, el('strong', { class: 'small' }, 'Groups'), groupList),
+        (state.smartGroups ?? []).length ? el('div', {}, el('strong', { class: 'small' }, 'Smart groups'), smartList) : null));
+
+    const save = el('button', { type: 'submit', class: 'btn primary' }, p?.id ? 'Save changes' : 'Create policy');
+    form.append(
+      el('label', {}, 'Name', name),
+      el('label', {}, 'Description', description),
+      ...areas,
+      targets,
+      el('div', { class: 'row-actions' }, save, el('button', { type: 'button', class: 'btn', onclick: () => closeDrawer() }, 'Cancel')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const settings = {};
+      for (const [id, c] of controls) { const v = c.get(); if (v != null) settings[id] = v; }
+      const picked = every.checked ? [{ kind: 'all' }]
+        : [...form.querySelectorAll('.target-grid input:checked')].map((b) => { const [kind, id] = b.value.split(':'); return { kind, id }; });
+      save.disabled = true;
+      try {
+        await api(p?.id ? `policies/${p.id}` : 'policies', { method: p?.id ? 'PUT' : 'POST',
+          body: JSON.stringify({ name: name.value, description: description.value, settings, targets: picked }) });
+      } catch { save.disabled = false; return; }
+      closeDrawer();
+      toast(picked.length ? `Saved ${name.value.trim()}. Connected PCs apply it within a minute; the rest at their next check-in.`
+        : `Saved ${name.value.trim()}. It isn't for any PCs yet: tick Every PC or some groups.`, 'ok');
+      loadPolicies();
+    });
+    openDrawer(form, p?.id ? `Edit ${p.name}` : template && template.id !== 'blank' ? `New policy from ${template.name}` : 'New policy', { wide: true });
+  }
+
+  async function openPolicyStatus(p) {
+    const r = await api(`policies/${p.id}`);
+    const rows = r.devices.map((d) => el('tr', {},
+      el('td', {}, el('a', { href: `#device/${d.id}`, onclick: () => closeDrawer() }, d.hostname), el('span', { class: 'sub-line' }, d.group)),
+      el('td', {}, el('span', { class: `pill ${policyStateClass[d.status] ?? ''}` }, d.statusText)),
+      el('td', { class: 'wrap-cell small' }, ...d.failed.map((f) => el('div', {}, f)), ...d.elsewhere.map((x) => el('div', { class: 'muted' }, x))),
+      el('td', { class: 'nowrap' }, ago(d.lastSeen))));
+    const node = el('div', {},
+      el('p', { class: 'muted' }, `For ${r.targets.length ? r.targets.map((t) => t.name).join(', ') : 'no PCs yet'}.`),
+      rows.length ? simpleTable(['PC', 'Status', 'Details', 'Last seen'], rows)
+        : el('div', { class: 'empty-state' }, icon('monitor'), el('strong', {}, 'No PCs yet'), el('span', {}, 'Pick groups for this policy in Edit.')),
+      isFullAdmin() && rows.length ? el('button', { type: 'button', class: 'btn', onclick: () => applyPolicyNow(p) }, icon('refresh-cw'), 'Apply now') : null);
+    openDrawer(node, `${p.name}: status on each PC`, { wide: true });
+  }
+
+  $('po-new').addEventListener('click', () => openPolicy(null));
+
+  /** The Policy tab on a PC: what it gets, from where, and whether Windows has it. */
+  function devicePolicyPane(d) {
+    const body = el('div', {}, el('p', { class: 'empty' }, 'Loading…'));
+    const card = el('div', { class: 'card' },
+      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'Policy on this PC'),
+        el('p', { class: 'muted small' }, 'Screen lock, power and Windows Update settings this PC gets, which policy each comes from, and whether Windows has it.'))),
+      body);
+    const draw = async () => {
+      const [, r] = await Promise.all([policyMeta(), api(`devices/${d.id}/policy`)]);
+      const admin = isFullAdmin();
+      const own = new Map(r.overrides.map((o) => [o.settingId, o]));
+      const menu = (id) => (admin ? moreMenu([
+        { label: 'Give this PC its own value', icon: 'pencil', onclick: () => openPcValue(d, id, own.get(id)?.value, draw) },
+        own.has(id) ? { label: 'Back to the policy', icon: 'rotate-ccw', onclick: () => clearPcValue(d, id, draw) }
+          : { label: 'Don\'t manage on this PC', icon: 'ban', onclick: () => setPcValue(d, id, null, draw) },
+      ], `Actions for ${policyDef(id)?.title ?? id}`) : null);
+      const rows = r.settings.map((s) => el('tr', {},
+        el('td', {}, policyDef(s.id)?.title ?? s.id),
+        el('td', {}, policyValueText(policyDef(s.id), s.value)),
+        el('td', {}, s.fromPc ? el('span', { class: 'pill tag' }, 'This PC only') : s.source),
+        el('td', {}, el('span', { class: `pill ${policyStateClass[s.state] ?? ''}` }, s.stateText), s.detail ? el('span', { class: 'sub-line' }, s.detail) : null),
+        el('td', { class: 'actions-cell' }, menu(s.id))));
+      for (const o of r.overrides.filter((x) => x.notManaged)) {
+        rows.push(el('tr', {},
+          el('td', {}, policyDef(o.settingId)?.title ?? o.settingId),
+          el('td', { class: 'muted' }, 'Not managed on this PC'),
+          el('td', {}, el('span', { class: 'pill tag' }, 'This PC only')),
+          el('td', {}, '—'),
+          el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: 'Back to the policy', icon: 'rotate-ccw', onclick: () => clearPcValue(d, o.settingId, draw) }], 'Actions') : null)));
+      }
+      body.replaceChildren(...[
+        el('div', { class: 'pol-head' },
+          el('span', { class: `pill ${policyStateClass[r.status] ?? ''}` }, r.statusText),
+          r.checkedAt ? el('span', { class: 'muted small' }, `Checked ${ago(r.checkedAt).toLowerCase()}`) : null,
+          el('span', { class: 'muted small' }, r.policies.length ? `Policies: ${r.policies.map((p) => p.name).join(', ')}` : 'No policies are for this PC'),
+          admin ? el('button', { type: 'button', class: 'btn small', onclick: () => openPcValue(d, null, null, draw) }, icon('plus'), 'Set a value for this PC') : null),
+        rows.length ? simpleTable(['Setting', 'Value', 'From', 'Status', ''], rows)
+          : el('div', { class: 'empty-state' }, icon('lock'), el('strong', {}, 'No policy settings on this PC'), el('span', {}, 'Make a policy for its group on the Policies page.')),
+        r.corrections.length ? el('div', { class: 'd-section' }, el('h3', {}, 'Put back in the last 30 days'),
+          ...r.corrections.slice(0, 20).map((c) => el('div', { class: 'small' }, `${ago(c.at)}: ${c.setting}`))) : null].filter(Boolean));
+    };
+    draw().catch(() => body.replaceChildren(el('p', { class: 'empty' }, 'Couldn\'t load this PC\'s policy.')));
+    return card;
+  }
+
+  async function setPcValue(d, id, value, done) {
+    await api(`devices/${d.id}/policy/${id}`, { method: 'PUT', body: JSON.stringify(value == null ? { notManaged: true } : { value }) });
+    toast(value == null ? `${policyDef(id)?.title} is no longer managed on ${d.hostname}.` : `${d.hostname} has its own value for ${policyDef(id)?.title}.`, 'ok');
+    done();
+  }
+
+  async function clearPcValue(d, id, done) {
+    await api(`devices/${d.id}/policy/${id}`, { method: 'DELETE' });
+    toast(`${d.hostname} follows its policies for ${policyDef(id)?.title} again.`, 'ok');
+    done();
+  }
+
+  /** One setting with this PC's own value (or, with no setting given, pick one). */
+  async function openPcValue(d, id, value, done) {
+    const meta = await policyMeta();
+    const form = el('form', { class: 'dest-form' });
+    const pick = el('select', { 'aria-label': 'Setting' }, ...meta.areas.map((a) => el('optgroup', { label: a.title },
+      ...meta.settings.filter((s) => s.area === a.id).map((s) => el('option', { value: s.id }, s.title)))));
+    pick.value = id ?? meta.settings[0].id;
+    const slot = el('div', {});
+    let control;
+    const build = () => {
+      const def = policyDef(pick.value);
+      control = policyControl(def, pick.value === id ? value ?? def.default : def.default, 'Not managed on this PC');
+      if (def.kind !== 'choice' && control.node.querySelector('select').value === '') control.node.querySelector('select').value = 'on';
+      control.node.querySelector('select').dispatchEvent(new Event('change'));
+      slot.replaceChildren(policyRow(def, control));
+    };
+    pick.addEventListener('change', build);
+    build();
+    form.append(...[id ? null : el('label', {}, 'Setting', pick), slot,
+      el('p', { class: 'muted small' }, 'This PC keeps this value whatever its policies say, until you put it back to the policy.'),
+      el('div', { class: 'row-actions' }, el('button', { type: 'submit', class: 'btn primary' }, 'Save'), el('button', { type: 'button', class: 'btn', onclick: () => closeDrawer() }, 'Cancel'))].filter(Boolean));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try { await setPcValue(d, pick.value, control.get(), done); } catch { return; }
+      closeDrawer();
+    });
+    openDrawer(form, id ? `${policyDef(id).title} on ${d.hostname}` : `A value for ${d.hostname}`);
+  }
 
   function typeCards(onPick) {
     return Object.entries(configTypes).map(([t, x]) => el('button', { type: 'button', class: 'type-card', onclick: () => onPick(t) },
@@ -5818,7 +6127,7 @@
     // Tabs
     const apps = inv?.apps ?? [];
     const tabs = [
-      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['vulns', factsOf(d.id)?.vulnerabilities ? `Vulnerabilities (${factsOf(d.id).vulnerabilities})` : 'Vulnerabilities'], ['configs', 'Configurations'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
+      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['vulns', factsOf(d.id)?.vulnerabilities ? `Vulnerabilities (${factsOf(d.id).vulnerabilities})` : 'Vulnerabilities'], ['configs', 'Configurations'], ['policy', 'Policy'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
       ['software', `Software${apps.length ? ` (${apps.length})` : ''}`], ['hardware', 'Hardware'],
       admin ? ['tools', 'Remote tools'] : null, ['activity', 'Activity'],
     ].filter(Boolean);
@@ -5828,6 +6137,7 @@
       performance: performancePane(d),
       security: sec ? securityPane(d, sec) : el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The security report couldn\'t be loaded.')),
       configs: deviceConfigsPane(d),
+      policy: devicePolicyPane(d),
       vulns: deviceVulnsPane(d),
       updates: updatesPane(d, upd),
       software: softwarePane(inv),
