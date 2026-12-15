@@ -41,10 +41,17 @@ public sealed class RealWindowsPolicyTests : IDisposable
         var engine = new DevicePolicyEngine(store, new WindowsPolicyHost(NullLogger.Instance), NullLogger.Instance);
         var all = Payload("all", PolicySettings.All);
         var machineValues = all.Settings.SelectMany(s => s.Values).Where(v => !v.User).GroupBy(v => v.Id).Select(g => g.Last()).ToList();
+        // As the agent does: keep each report, so the next run can tell a put-back from a first apply.
+        DevicePolicyReport Apply(DevicePolicyPayload payload)
+        {
+            var r = engine.Apply(payload);
+            store.Update(s => s.DevicePolicyResult = r);
+            return r;
+        }
         try
         {
             // 1. On: every setting applied.
-            var report = engine.Apply(all);
+            var report = Apply(all);
             Assert.All(report.Results, r => Assert.True(r.State == PolicyStates.Applied, $"{r.Id}: {r.State} {r.Detail}"));
             foreach (var v in machineValues) Assert.Equal(v.Data, Read(v));
 
@@ -60,12 +67,12 @@ public sealed class RealWindowsPolicyTests : IDisposable
 
             // 3. Changed on the PC: put back and reported.
             using (var key = Registry.LocalMachine.OpenSubKey(lockAfter.Key, writable: true)) key!.SetValue(lockAfter.Name, 0, RegistryValueKind.DWord);
-            report = engine.Apply(all);
+            report = Apply(all);
             Assert.Equal(PolicyStates.Corrected, report.Results.Single(r => r.Id == "lock-after").State);
             Assert.Equal(lockAfter.Data, Read(lockAfter));
 
             // 4. Fewer settings: only those stay.
-            report = engine.Apply(Payload("power", PolicySettings.All.Where(d => d.Area == PolicySettings.Power)));
+            report = Apply(Payload("power", PolicySettings.All.Where(d => d.Area == PolicySettings.Power)));
             Assert.All(report.Results, r => Assert.Equal(PolicyStates.Applied, r.State));
             Settle();
             Assert.Null(Read(lockAfter));
@@ -73,7 +80,7 @@ public sealed class RealWindowsPolicyTests : IDisposable
         finally
         {
             // 5. Off: nothing of DeviceHaven's is left, in the registry or in local Group Policy.
-            engine.Apply(new DevicePolicyPayload("none", []));
+            Apply(new DevicePolicyPayload("none", []));
         }
         Settle();
         foreach (var v in machineValues) Assert.Null(Read(v));
