@@ -49,7 +49,9 @@ public sealed record CheckInRequest(
     PolicyReport? PolicyResult = null,
     IReadOnlyList<PerfSample>? Perf = null,
     string? DefenderHash = null,
-    DefenderReport? Defender = null);
+    DefenderReport? Defender = null,
+    string? DevicePolicyHash = null,
+    DevicePolicyReport? DevicePolicyResult = null);
 
 public sealed record CheckInResponse(
     AgentSettings Settings,
@@ -60,7 +62,8 @@ public sealed record CheckInResponse(
     AgentUpdateOffer? AgentUpdate = null,
     bool EscrowRequested = false,
     PolicyPayload? Policy = null,
-    bool DefenderRequested = false);
+    bool DefenderRequested = false,
+    DevicePolicyPayload? DevicePolicy = null);
 
 /// <summary>
 /// A newer agent the PC should install. The agent downloads it from
@@ -440,6 +443,8 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(AdminPasswordApplied))]
 [JsonSerializable(typeof(PolicyPayload))]
 [JsonSerializable(typeof(PolicyReport))]
+[JsonSerializable(typeof(DevicePolicyPayload))]
+[JsonSerializable(typeof(DevicePolicyReport))]
 [JsonSerializable(typeof(SecurityScore))]
 [JsonSerializable(typeof(PerfSample))]
 [JsonSerializable(typeof(DefenderReport))]

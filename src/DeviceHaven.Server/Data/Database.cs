@@ -712,6 +712,45 @@ public sealed class Database
             assets.ExecuteNonQuery();
         }
 
+        // Version 0.14: device policies (screen lock, power, Windows Update), each PC's own values, and what each PC reports.
+        using (var policies = connection.CreateCommand())
+        {
+            policies.CommandText = """
+                CREATE TABLE IF NOT EXISTS device_policies (
+                    id          INTEGER PRIMARY KEY,
+                    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    description TEXT,
+                    priority    INTEGER NOT NULL,
+                    settings    TEXT NOT NULL,
+                    targets     TEXT NOT NULL,
+                    created_at  TEXT NOT NULL,
+                    updated_at  TEXT NOT NULL,
+                    updated_by  TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS device_policy_overrides (
+                    device_id  TEXT NOT NULL,
+                    setting_id TEXT NOT NULL,
+                    value      TEXT,
+                    set_at     TEXT NOT NULL,
+                    set_by     TEXT NOT NULL,
+                    PRIMARY KEY (device_id, setting_id)
+                ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS device_policy_state (
+                    device_id TEXT PRIMARY KEY,
+                    held_hash TEXT NOT NULL,
+                    report    TEXT,
+                    at        TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS device_policy_corrections (
+                    device_id  TEXT NOT NULL,
+                    setting_id TEXT NOT NULL,
+                    at         TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS device_policy_corrections_at ON device_policy_corrections (at);
+                """;
+            policies.ExecuteNonQuery();
+        }
+
         // Version 0.7: your own MSI/EXE packages.
         using var packages = connection.CreateCommand();
         packages.CommandText = """

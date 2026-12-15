@@ -1,0 +1,198 @@
+using System.Globalization;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using DeviceHaven.Shared;
+
+namespace DeviceHaven.Server.Policies;
+
+/// <summary>One choice in a setting's list.</summary>
+public sealed record SettingOption(string Value, string Label);
+
+/// <summary>
+/// A setting a policy can enforce. Kind says what value it takes:
+/// number (whole number from Min to Max, in Unit), choice (one of Options), hours ("8-17": two hours of the day)
+/// or text (matching Pattern). Leaving a setting out of a policy means "not managed".
+/// </summary>
+public sealed record PolicySettingDef(string Id, string Area, string Title, string Help, string Kind, string Default,
+    int Min = 0, int Max = 0, string? Unit = null, IReadOnlyList<SettingOption>? Options = null, string? Pattern = null, string? Note = null)
+{
+    [JsonIgnore] internal Func<string, IReadOnlyList<PolicyValue>> Values { get; init; } = _ => [];
+}
+
+public sealed record PolicyArea(string Id, string Title, string Help);
+
+/// <summary>
+/// The settings DeviceHaven policies can enforce: screen lock, power and Windows Update. Every one is a
+/// Windows policy (the same values gpedit.msc writes), so Windows greys it out on the PC.
+/// </summary>
+public static partial class PolicySettings
+{
+    public const string Lock = "lock", Power = "power", Updates = "updates";
+
+    public static readonly IReadOnlyList<PolicyArea> Areas =
+    [
+        new(Lock, "Screen lock", "When the PC locks itself, and the screen saver."),
+        new(Power, "Power", "When the screen turns off and the PC sleeps, and what the lid and power button do."),
+        new(Updates, "Windows Update", "How Windows installs updates, when it may restart, and how long it waits."),
+    ];
+
+    private const string Sys = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
+    private const string Desktop = @"SOFTWARE\Policies\Microsoft\Windows\Control Panel\Desktop";
+    private const string PowerKey = @"SOFTWARE\Policies\Microsoft\Power\PowerSettings";
+    private const string Wu = @"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate";
+    private const string Au = Wu + @"\AU";
+
+    // Windows power setting GUIDs.
+    private const string ScreenOffGuid = "3C0BC021-C8A8-4E07-A973-6B14CBCB2B7E";
+    private const string SleepGuid = "29F6C1DB-86DA-48C5-9FDB-F2B67B1F44DA";
+    private const string LidGuid = "5CA83367-6E45-459F-A27B-476B1D01C936";
+    private const string PowerButtonGuid = "7648EFA3-DD9C-4E3E-B566-50F929386280";
+    private const string WakePasswordGuid = "0E796BDB-100D-47D6-A2D5-F7D2DAA51F51";
+
+    private static PolicyValue M(string key, string name, int value) => new(false, key, name, "DWORD", value.ToString(CultureInfo.InvariantCulture));
+    private static PolicyValue M(string key, string name, string value) => new(false, key, name, "SZ", value);
+    private static PolicyValue U(string key, string name, string value) => new(true, key, name, "SZ", value);
+    private static int N(string value) => int.Parse(value, CultureInfo.InvariantCulture);
+
+    private static readonly IReadOnlyList<SettingOption> PowerActions =
+        [new("0", "Do nothing"), new("1", "Sleep"), new("2", "Hibernate"), new("3", "Shut down")];
+
+    private static PolicySettingDef PowerMinutes(string id, string title, string guid, bool battery, string def, string help) =>
+        new(id, Power, title, help, "number", def, 0, 600, "minutes", Note: "0 means never.")
+        { Values = v => [M($@"{PowerKey}\{guid}", battery ? "DCSettingIndex" : "ACSettingIndex", N(v) * 60)] };
+
+    private static PolicySettingDef PowerAction(string id, string title, string guid, bool battery, string def) =>
+        new(id, Power, title, "", "choice", def, Options: PowerActions)
+        { Values = v => [M($@"{PowerKey}\{guid}", battery ? "DCSettingIndex" : "ACSettingIndex", N(v))] };
+
+    public static readonly IReadOnlyList<PolicySettingDef> All =
+    [
+        // ---------- Screen lock ----------
+        new("lock-after", Lock, "Lock after no use", "The PC locks itself after this long with no mouse or keyboard, whoever is signed in.",
+            "number", "10", 1, 599, "minutes")
+        { Values = v => [M(Sys, "InactivityTimeoutSecs", N(v) * 60)] },
+        new("screen-saver", Lock, "Screen saver", "Which screen saver everyone gets, or none.", "choice", "scrnsave.scr",
+            Options: [new("off", "No screen saver"), new("scrnsave.scr", "Blank screen"), new("PhotoScreensaver.scr", "Photos"),
+                new("Bubbles.scr", "Bubbles"), new("Mystify.scr", "Mystify"), new("Ribbons.scr", "Ribbons")])
+        { Values = v => v == "off" ? [U(Desktop, "ScreenSaveActive", "0")] : [U(Desktop, "ScreenSaveActive", "1"), U(Desktop, "SCRNSAVE.EXE", v)] },
+        new("screen-saver-after", Lock, "Screen saver starts after", "Used when a screen saver is on.", "number", "10", 1, 599, "minutes")
+        { Values = v => [U(Desktop, "ScreenSaveTimeOut", (N(v) * 60).ToString(CultureInfo.InvariantCulture))] },
+        new("screen-saver-password", Lock, "Password to leave the screen saver", "", "choice", "1",
+            Options: [new("1", "Required"), new("0", "Not required")])
+        { Values = v => [U(Desktop, "ScreenSaverIsSecure", v)] },
+        new("wake-password", Lock, "Password after sleep", "Whether people sign in again when the PC wakes up.", "choice", "1",
+            Options: [new("1", "Required"), new("0", "Not required")])
+        { Values = v => [M($@"{PowerKey}\{WakePasswordGuid}", "ACSettingIndex", N(v)), M($@"{PowerKey}\{WakePasswordGuid}", "DCSettingIndex", N(v))] },
+
+        // ---------- Power ----------
+        PowerMinutes("screen-off-plugged", "Turn off the screen when plugged in", ScreenOffGuid, false, "15", ""),
+        PowerMinutes("screen-off-battery", "Turn off the screen on battery", ScreenOffGuid, true, "5", ""),
+        PowerMinutes("sleep-plugged", "Sleep when plugged in", SleepGuid, false, "30", ""),
+        PowerMinutes("sleep-battery", "Sleep on battery", SleepGuid, true, "15", ""),
+        PowerAction("lid-plugged", "Closing the lid when plugged in", LidGuid, false, "1"),
+        PowerAction("lid-battery", "Closing the lid on battery", LidGuid, true, "1"),
+        PowerAction("button-plugged", "Power button when plugged in", PowerButtonGuid, false, "3"),
+        PowerAction("button-battery", "Power button on battery", PowerButtonGuid, true, "3"),
+
+        // ---------- Windows Update ----------
+        new("updates-auto", Updates, "Automatic updates", "Whether Windows downloads and installs updates by itself.", "choice", "install",
+            Options: [new("install", "Download and install automatically"), new("download", "Download, then ask to install"),
+                new("notify", "Ask before downloading"), new("off", "Off: no automatic updates")],
+            Note: "Not used on PCs where DeviceHaven installs Windows updates itself (Windows Update control).")
+        {
+            Values = v => v switch
+            {
+                "off" => [M(Au, "NoAutoUpdate", 1)],
+                "notify" => [M(Au, "NoAutoUpdate", 0), M(Au, "AUOptions", 2)],
+                "download" => [M(Au, "NoAutoUpdate", 0), M(Au, "AUOptions", 3)],
+                _ => [M(Au, "NoAutoUpdate", 0), M(Au, "AUOptions", 4), M(Au, "ScheduledInstallDay", 0), M(Au, "ScheduledInstallTime", 3)],
+            },
+        },
+        new("active-hours", Updates, "Don't restart for updates between", "Windows won't restart to finish updates in these hours. Up to 18 hours.",
+            "hours", "8-18")
+        {
+            Values = v =>
+            {
+                var (start, end) = Hours(v)!.Value;
+                return [M(Wu, "SetActiveHours", 1), M(Wu, "ActiveHoursStart", start), M(Wu, "ActiveHoursEnd", end)];
+            },
+        },
+        new("delay-quality", Updates, "Wait before monthly updates", "Monthly and security updates arrive this many days after Microsoft releases them.",
+            "number", "3", 0, 30, "days")
+        { Values = v => [M(Wu, "DeferQualityUpdates", 1), M(Wu, "DeferQualityUpdatesPeriodInDays", N(v))] },
+        new("delay-feature", Updates, "Wait before new Windows versions", "Feature updates arrive this many days after release.",
+            "number", "30", 0, 365, "days")
+        { Values = v => [M(Wu, "DeferFeatureUpdates", 1), M(Wu, "DeferFeatureUpdatesPeriodInDays", N(v))] },
+        new("deadline-quality", Updates, "Restart deadline for monthly updates",
+            "After this many days Windows restarts to finish an update, even if nobody does. People are warned first.",
+            "number", "7", 0, 30, "days")
+        { Values = v => [M(Wu, "SetComplianceDeadline", 1), M(Wu, "ConfigureDeadlineForQualityUpdates", N(v)), M(Wu, "ConfigureDeadlineGracePeriod", 2)] },
+        new("deadline-feature", Updates, "Restart deadline for new Windows versions", "", "number", "14", 0, 30, "days")
+        { Values = v => [M(Wu, "SetComplianceDeadline", 1), M(Wu, "ConfigureDeadlineForFeatureUpdates", N(v)), M(Wu, "ConfigureDeadlineGracePeriodForFeatureUpdates", 2)] },
+        new("pause-updates", Updates, "Pausing updates", "Whether people can pause updates in Settings.", "choice", "blocked",
+            Options: [new("blocked", "Not allowed")])
+        { Values = _ => [M(Wu, "SetDisablePauseUXAccess", 1)] },
+        new("stay-on-version", Updates, "Stay on a Windows 11 version",
+            "New Windows versions stop at this one until you change it. Monthly security updates keep coming.",
+            "text", "25H2", Pattern: @"^\d{2}H[12]$")
+        { Values = v => [M(Wu, "TargetReleaseVersion", 1), M(Wu, "ProductVersion", "Windows 11"), M(Wu, "TargetReleaseVersionInfo", v.ToUpperInvariant())] },
+        new("drivers", Updates, "Drivers from Windows Update", "", "choice", "blocked", Options: [new("blocked", "Not allowed")])
+        { Values = _ => [M(Wu, "ExcludeWUDriversInQualityUpdate", 1)] },
+    ];
+
+    private static readonly Dictionary<string, PolicySettingDef> ById = All.ToDictionary(s => s.Id, StringComparer.Ordinal);
+
+    public static PolicySettingDef? Find(string id) => ById.GetValueOrDefault(id);
+
+    /// <summary>Settings that hand updates back to Windows: left out where DeviceHaven installs Windows updates itself.</summary>
+    public static readonly IReadOnlySet<string> ConflictWithUpdateControl = new HashSet<string>(StringComparer.Ordinal) { "updates-auto" };
+
+    /// <summary>The value in its stored form, or null when it isn't a value this setting takes.</summary>
+    public static string? Normalize(string id, string? value)
+    {
+        if (Find(id) is not { } s || value is null) return null;
+        value = value.Trim();
+        switch (s.Kind)
+        {
+            case "number":
+                return int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= s.Min && n <= s.Max
+                    ? n.ToString(CultureInfo.InvariantCulture) : null;
+            case "choice":
+                return s.Options!.FirstOrDefault(o => string.Equals(o.Value, value, StringComparison.OrdinalIgnoreCase))?.Value;
+            case "hours":
+                return Hours(value) is { } h ? $"{h.Start}-{h.End}" : null;
+            case "text":
+                return value.Length is > 0 and <= 100 && Regex.IsMatch(value, s.Pattern!, RegexOptions.IgnoreCase) ? value.ToUpperInvariant() : null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>"8-18": a start and end hour, at most 18 hours apart (Windows' limit), across midnight allowed.</summary>
+    public static (int Start, int End)? Hours(string value)
+    {
+        var m = HoursShape().Match(value);
+        if (!m.Success) return null;
+        var start = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+        var end = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+        if (start > 23 || end > 23 || start == end || (end - start + 24) % 24 > 18) return null;
+        return (start, end);
+    }
+
+    /// <summary>Why a value isn't right for the setting, in words, or null.</summary>
+    public static string? Problem(string id, string? value)
+    {
+        if (Find(id) is not { } s) return $"There's no setting called {id}.";
+        if (Normalize(id, value) is not null) return null;
+        return s.Kind switch
+        {
+            "number" => $"{s.Title}: a whole number from {s.Min} to {s.Max}{(s.Unit is null ? "" : " " + s.Unit)}.",
+            "hours" => $"{s.Title}: two different hours, at most 18 hours apart.",
+            "text" => $"{s.Title}: a version like 25H2.",
+            _ => $"{s.Title}: pick one of the choices.",
+        };
+    }
+
+    [GeneratedRegex(@"^(\d{1,2})-(\d{1,2})$")]
+    private static partial Regex HoursShape();
+}

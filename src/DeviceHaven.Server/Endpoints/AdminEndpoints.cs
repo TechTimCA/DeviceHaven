@@ -512,6 +512,7 @@ public static class AdminEndpoints
         AutomationEndpoints.MapAutomationAdmin(admin);
         LostEndpoints.MapLostAdmin(admin);
         ConfigurationEndpoints.MapConfigurationAdmin(admin);
+        PolicyEndpoints.MapPolicyAdmin(admin);
         ViewEndpoints.MapViewAdmin(admin);
         UploadEndpoints.MapUploadAdmin(admin);
         LibraryEndpoints.MapLibraryAdmin(admin);

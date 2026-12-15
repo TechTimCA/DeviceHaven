@@ -230,6 +230,7 @@ public sealed class AgentWorker : BackgroundService
             if (escrowHash != state.AcceptedEscrowHash) recoveryKeys = read;
         }
         var policyResult = state.PolicyResultSent ? null : state.PolicyResult;
+        var devicePolicyResult = state.DevicePolicyResultSent ? null : state.DevicePolicyResult;
 
         // Performance minutes not sent yet, and Defender's state when it's due or something changed it.
         var perf = _monitor?.PendingSamples();
@@ -252,7 +253,8 @@ public sealed class AgentWorker : BackgroundService
             results.Count > 0 ? results : null, state.UpdatesHash, sendUpdates ? state.Updates : null,
             selfService.Count > 0 ? selfService : null, _runner.Capabilities(),
             _security is null ? null : escrowHash, recoveryKeys, _security is null ? null : state.Policy?.Hash, policyResult,
-            perf is { Count: > 0 } ? perf : null, defenderHash ?? state.AcceptedDefenderHash, defender);
+            perf is { Count: > 0 } ? perf : null, defenderHash ?? state.AcceptedDefenderHash, defender,
+            _security is null ? null : state.DevicePolicy?.Hash ?? "", devicePolicyResult);
 
         var response = await CheckInRoamingAsync(config, state, token, request, ct).ConfigureAwait(false);
 
@@ -277,6 +279,8 @@ public sealed class AgentWorker : BackgroundService
             if (response.EscrowRequested) s.AcceptedEscrowHash = null;
             if (policyResult is not null && s.PolicyResult == policyResult) s.PolicyResultSent = true;
             if (response.Policy is { } policy) s.Policy = AgentStore.SealSecrets(policy);
+            if (devicePolicyResult is not null && s.DevicePolicyResult is { } held && held.Hash == devicePolicyResult.Hash && held.At == devicePolicyResult.At) s.DevicePolicyResultSent = true;
+            if (response.DevicePolicy is { } devicePolicy) s.DevicePolicy = devicePolicy;
             if (defender is not null) { s.AcceptedDefenderHash = defenderHash; s.ForceDefender = false; }
             if (response.DefenderRequested) s.AcceptedDefenderHash = null;
         });
@@ -303,6 +307,31 @@ public sealed class AgentWorker : BackgroundService
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _log.LogError(ex, "Applying the group's settings failed");
+            }
+        }
+
+        // The device policy: put it on when it changed, and check it again every few minutes (after the group's
+        // settings, so a setting that moved from those to a policy ends up the policy's).
+        if (_security is not null && state.DevicePolicy is { } wantedPolicy
+            && (response.DevicePolicy is not null || state.DevicePolicyResult is null || state.DevicePolicyResult.Hash != wantedPolicy.Hash
+                || DateTimeOffset.UtcNow - state.DevicePolicyResult.At > IPcSecurity.PolicyRecheck))
+        {
+            try
+            {
+                if (_security.ApplyDevicePolicy(wantedPolicy) is { } report)
+                {
+                    var news = DevicePolicyEngine.IsNews(state.DevicePolicyResult, report);
+                    state = _store.Update(s =>
+                    {
+                        s.DevicePolicyResult = report;
+                        if (news) s.DevicePolicyResultSent = false;
+                    });
+                    if (news) Wake();
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogError(ex, "Applying the device policy failed");
             }
         }
 

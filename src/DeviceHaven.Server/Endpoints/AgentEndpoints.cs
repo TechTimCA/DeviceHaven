@@ -94,6 +94,15 @@ public static class AgentEndpoints
                 if (!string.Equals(request.PolicyHash, groupPolicy.Hash, StringComparison.Ordinal)) policy = groupPolicy;
             }
 
+            // Device policies: agents that know about them say which set they hold (empty for none). Send the PC's set when it differs.
+            DevicePolicyPayload? devicePolicy = null;
+            if (request.DevicePolicyHash is { } heldPolicy)
+            {
+                store.SaveDevicePolicyState(device.Id, heldPolicy, request.DevicePolicyResult);
+                var wantedPolicy = store.ResolveDevicePolicy(device.Id).Payload;
+                if (!string.Equals(heldPolicy, wantedPolicy.Hash, StringComparison.Ordinal)) devicePolicy = wantedPolicy;
+            }
+
             // A PC installed from an image: pre-staged group at its first inventory, then its after-install steps.
             if (request.Inventory is { } inventory) store.ApplyPrestaged(device.Id, inventory, inventory.Networks?.Select(n => n.MacAddress).OfType<string>() ?? []);
             store.AdvanceSetupRun(device.Id);
@@ -102,7 +111,7 @@ public static class AgentEndpoints
             var agentUpdate = updates.OfferFor(device.Id, request.AgentVersion);
             if (agentUpdate is null && store.AgentUpdateRequested(device.Id)) store.RequestAgentUpdate(device.Id, false);   // done (or nothing newer)
             return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id) with { ServerUrls = addresses.ForAgents() }, inventoryRequested,
-                store.TakePendingCommands(device.Id), updatesRequested, selfService, agentUpdate, escrowRequested, policy, defenderRequested));
+                store.TakePendingCommands(device.Id), updatesRequested, selfService, agentUpdate, escrowRequested, policy, defenderRequested, devicePolicy));
         }).WithMetadata(new RequestSizeLimitAttribute(MaxCheckInBytes));
 
         // The agent installer this server carries. Enrolled PCs only; same pinned connection as check-ins.

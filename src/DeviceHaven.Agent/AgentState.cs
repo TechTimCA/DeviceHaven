@@ -98,6 +98,18 @@ public sealed class AgentStateData
     public List<string> GpoUser { get; set; } = [];
     public List<string> UserPolicyValues { get; set; } = [];
 
+    /// <summary>
+    /// The PC's device policy as last sent by the server, and how applying it went. The entries DeviceHaven owns
+    /// for it in local Group Policy (key|value), and the registry values it wrote (M|key|value or U|key|value),
+    /// so it only ever changes or removes its own.
+    /// </summary>
+    public DevicePolicyPayload? DevicePolicy { get; set; }
+    public DevicePolicyReport? DevicePolicyResult { get; set; }
+    public bool DevicePolicyResultSent { get; set; }
+    public List<string> DevicePolicyGpoMachine { get; set; } = [];
+    public List<string> DevicePolicyGpoUser { get; set; } = [];
+    public List<string> DevicePolicyLive { get; set; } = [];
+
     /// <summary>Machine settings a policy changed, and what they were before.</summary>
     public Dictionary<string, PolicyBackup> PolicyBackups { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
