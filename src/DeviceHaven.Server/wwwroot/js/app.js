@@ -1436,9 +1436,10 @@
     policyCatalog ??= await api('policy-catalog');
     const picked = new Map(chosen.map((e) => { const i = e.indexOf('='); return i < 0 ? [e, null] : [e.slice(0, i), e.slice(i + 1)]; }));
     const readOnly = !isFullAdmin();
-    const groups = [...new Set(policyCatalog.map((t) => t.group))];
+    const groups = [...new Set(policyCatalog.filter((t) => !t.moved || picked.has(t.id)).map((t) => t.group))];
     $('gf-settings').replaceChildren(...groups.map((g) => {
-      const items = policyCatalog.filter((t) => t.group === g);
+      // Screen lock, power and Windows Update settings live on the Policies page now: shown here only where already ticked.
+      const items = policyCatalog.filter((t) => t.group === g && (!t.moved || picked.has(t.id)));
       const count = items.filter((t) => picked.has(t.id)).length;
       return el('details', { class: 'policy-group', open: count > 0 },
         el('summary', {}, g, el('span', { class: 'muted small policy-count' }, count ? ` · ${count} on` : '')),
@@ -1465,7 +1466,8 @@
                 : el('span', { class: 'pill', title: 'When ticked, it\'s put back if someone changes it (Windows has no lock for this one)' }, 'Enforced')),
             input ? el('label', { class: 'policy-value' }, el('span', { class: 'small muted' }, p.label), input) : null,
             t.description ? el('small', { class: 'muted' }, t.description) : null,
-            t.note ? el('small', { class: 'warn-check' }, t.note) : null);
+            t.note ? el('small', { class: 'warn-check' }, t.note) : null,
+            t.moved ? el('small', { class: 'warn-check' }, 'This setting has moved to Policies. A policy that sets the same thing wins over it on PCs with a current agent.') : null);
         })));
     }));
     filterPolicySettings();

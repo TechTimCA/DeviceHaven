@@ -284,6 +284,8 @@ public sealed partial class Store
         cmd.Parameters.AddWithValue("$id", (object?)onlyDevice?.ToString() ?? DBNull.Value);
         using var r = cmd.ExecuteReader();
         var configurations = ListConfigurations();
+        var devicePolicies = ListDevicePolicies();
+        var takesPolicies = ListDevicePolicyStates();
         var list = new List<DeviceSecurity>();
         while (r.Read())
         {
@@ -295,7 +297,7 @@ public sealed partial class Store
             var effective = EffectivePolicy(id, r.GetInt64(2), group?.Policy ?? UpdatePolicy.Default, configurations);
             var managed = effective.AdminPassword is { Enabled: true } && r.GetInt64(8) != 0;
             var score = SecurityRules.Score(new SecurityRules.Facts(inventory, r.GetInt64(7) != 0, managed, days));
-            var wanted = Imaging.PolicyCatalog.Resolve(effective).Hash;
+            var wanted = GroupSettingsFor(id, effective, takesPolicies.ContainsKey(id), policies: devicePolicies).Hash;
             list.Add(new DeviceSecurity(id, r.GetString(1), group?.Name ?? "Everyone", ParseDate(r, 3), score, policy, wanted, effective));
         }
         return list.Where(x => InScope(x.Id)).ToList();

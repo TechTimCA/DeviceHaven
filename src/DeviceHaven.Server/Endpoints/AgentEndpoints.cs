@@ -90,7 +90,7 @@ public static class AgentEndpoints
             PolicyPayload? policy = null;
             if (request.EscrowHash is not null)
             {
-                var groupPolicy = Imaging.PolicyCatalog.Resolve(store.GetDeviceGroup(device.Id).Policy, wifiSecrets.Open);
+                var groupPolicy = store.GroupSettingsFor(device.Id, store.GetDeviceGroup(device.Id).Policy, request.DevicePolicyHash is not null, wifiSecrets.Open);
                 if (!string.Equals(request.PolicyHash, groupPolicy.Hash, StringComparison.Ordinal)) policy = groupPolicy;
             }
 

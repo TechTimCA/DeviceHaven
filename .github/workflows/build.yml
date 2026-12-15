@@ -36,6 +36,10 @@ jobs:
         run: dotnet build DeviceHaven.slnx --configuration Release --no-restore -p:Version=${{ env.VERSION }}
 
       - name: Test
+        # DEVICEHAVEN_REAL_WINDOWS_TESTS: this throwaway machine may have its own Group Policy changed, so the
+        # device policy test puts every setting on real Windows, checks gpupdate keeps it, and takes it off.
+        env:
+          DEVICEHAVEN_REAL_WINDOWS_TESTS: "1"
         run: dotnet test DeviceHaven.slnx --configuration Release --no-build --logger "trx;LogFileName=results.trx"
 
       - name: Publish server (win-x64, self-contained)

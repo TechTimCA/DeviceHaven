@@ -75,8 +75,9 @@ public sealed class DevicePolicyTests : IDisposable
     {
         private readonly DevicePolicyEngine _engine = new(store, host, NullLogger.Instance);
         public int Applies { get; private set; }
+        public PolicyPayload? GroupSettings { get; private set; }
         public IReadOnlyList<RecoveryKey> ReadRecoveryKeys() => [];
-        public PolicyReport ApplyPolicy(PolicyPayload policy) => new(policy.Hash, policy.Values.Count, 0, null, DateTimeOffset.UtcNow);
+        public PolicyReport ApplyPolicy(PolicyPayload policy) { GroupSettings = policy; return new(policy.Hash, policy.Values.Count, 0, null, DateTimeOffset.UtcNow); }
         public DevicePolicyReport? ApplyDevicePolicy(DevicePolicyPayload policy) { Applies++; return _engine.Apply(policy); }
         public string? SetAdminPassword(string account, string password) => null;
     }
@@ -86,13 +87,15 @@ public sealed class DevicePolicyTests : IDisposable
         public InventorySnapshot Collect() => snapshot;
     }
 
+    private PolicySecurity? _security;
+
     private async Task<(AgentWorker Worker, AgentStore Store, FakeHost Host, Guid DeviceId)> CreateAgentAsync(string dir)
     {
         var code = await _factory.CreateCodeAsync();
         var store = new AgentStore(dir);
         store.SaveConfig(new AgentConfig { ServerUrl = "https://devicehaven.test:8443", Fingerprint = FakeFingerprint, EnrollmentCode = code });
         var host = new FakeHost();
-        var security = new PolicySecurity(store, host);
+        var security = _security = new PolicySecurity(store, host);
         ServerClient Client(AgentConfig c) => new(c.ServerUrl!, c.Fingerprint!, _factory.Server.CreateHandler());
         var runner = new CommandRunner(store, new UpdateService(NullLogger<UpdateService>.Instance), NullLogger<CommandRunner>.Instance,
             security: security, server: () => Client(store.LoadConfig()));
@@ -321,6 +324,27 @@ public sealed class DevicePolicyTests : IDisposable
         var pc = await PcPolicyAsync(id);
         Assert.Equal("skipped", Setting(pc, "updates-auto").GetProperty("state").GetString());
         Assert.Equal("applied", Setting(pc, "delay-quality").GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task A_policy_wins_over_the_same_value_in_the_older_group_settings()
+    {
+        var (worker, _, host, _) = await CreateAgentAsync();
+        var group = await _admin.PutAsJsonAsync("/api/admin/groups/1", new { name = "Everyone", policy = new { settings = new[] { "lock-idle=5", "hide-last-user" } } });
+        Assert.True(group.IsSuccessStatusCode);
+        await SyncAsync(worker);
+        Assert.Contains(_security!.GroupSettings!.Values, v => v.Name == "InactivityTimeoutSecs");
+
+        var policy = await CreatePolicyAsync("Office", new Dictionary<string, string> { ["lock-after"] = "10" });
+        await SyncAsync(worker);
+        Assert.DoesNotContain(_security.GroupSettings!.Values, v => v.Name == "InactivityTimeoutSecs");
+        Assert.Contains(_security.GroupSettings.Values, v => v.Name == "DontDisplayLastUserName");
+        Assert.Equal(("DWORD", "600"), host.Machine[$@"{Sys}|InactivityTimeoutSecs"]);
+
+        // The policy goes: the group's own value comes back.
+        await _admin.DeleteAsync($"/api/admin/policies/{policy}");
+        await SyncAsync(worker);
+        Assert.Contains(_security.GroupSettings!.Values, v => v.Name == "InactivityTimeoutSecs" && v.Value == "300");
     }
 
     [Fact]

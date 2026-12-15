@@ -467,6 +467,43 @@ public static partial class PolicyCatalog
         return $"{id}={value}";
     }
 
+    /// <summary>
+    /// Settings that now live on the Policies page. Groups that already use them keep them (a device policy
+    /// setting the same value wins); the console no longer offers them for new choices.
+    /// </summary>
+    public static readonly IReadOnlySet<string> MovedToPolicies = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "lock-idle", "screensaver-lock", "screensaver-choice", "screensaver-off", "wake-password",
+        "sleep-plugged", "sleep-battery", "screen-off-plugged", "screen-off-battery", "lid-close", "power-button",
+        "wu-target-version", "wu-defer-feature", "wu-defer-quality", "wu-no-drivers", "wu-active-hours", "wu-no-pause",
+        "wu-auto-mode", "wu-install-time", "wu-deadline", "wu-deadline-feature",
+    };
+
+    /// <summary>The id a device policy gives the same registry value ("M|SOFTWARE\...|NAME" or "U|...|NAME").</summary>
+    public static string DevicePolicyId(RegistryValue v) => (v.Hive switch
+    {
+        "DEFAULTUSER" => $"U|{v.Path}|{v.Name}",
+        "SYSTEM" => $@"M|SYSTEM\{v.Path}|{v.Name}",
+        _ => $@"M|SOFTWARE\{v.Path}|{v.Name}",
+    }).ToUpperInvariant();
+
+    /// <summary>
+    /// The group's settings without the values a device policy sets on this PC: device policies win, so the two
+    /// never fight over a value. The fingerprint changes with what was taken out, so the PC gets the new set.
+    /// </summary>
+    public static PolicyPayload Without(PolicyPayload payload, IReadOnlySet<string> taken)
+    {
+        if (taken.Count == 0) return payload;
+        var removed = payload.Values.Where(v => taken.Contains(DevicePolicyId(v))).ToList();
+        if (removed.Count == 0) return payload;
+        var text = payload.Hash + "\n" + string.Join('\n', removed.Select(DevicePolicyId).Order(StringComparer.Ordinal));
+        return payload with
+        {
+            Hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..32],
+            Values = payload.Values.Where(v => !removed.Contains(v)).ToList(),
+        };
+    }
+
     /// <summary>The registry values a group's PCs should have, and a fingerprint of the set.</summary>
     /// <param name="openWifi">Decrypts a network's password for the PC; without it, only the fingerprint is right.</param>
     public static PolicyPayload Resolve(UpdatePolicy policy, Func<WifiNetwork, string?>? openWifi = null)

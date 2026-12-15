@@ -276,6 +276,19 @@ public sealed partial class Store
         return (settings, new DevicePolicyPayload(PolicyHash(payload), payload));
     }
 
+    /// <summary>
+    /// The group's (older) settings for a PC whose agent takes device policies: without any value a device
+    /// policy sets there. PCs with older agents keep the group's settings as they are.
+    /// </summary>
+    public PolicyPayload GroupSettingsFor(Guid deviceId, UpdatePolicy effective, bool takesDevicePolicies,
+        Func<WifiNetwork, string?>? openWifi = null, IReadOnlyList<DevicePolicy>? policies = null)
+    {
+        var payload = Imaging.PolicyCatalog.Resolve(effective, openWifi);
+        if (!takesDevicePolicies) return payload;
+        var taken = ResolveDevicePolicy(deviceId, policies).Payload.Settings.SelectMany(s => s.Values).Select(v => v.Id).ToHashSet(StringComparer.Ordinal);
+        return Imaging.PolicyCatalog.Without(payload, taken);
+    }
+
     /// <summary>A fingerprint of exactly what the PC should have.</summary>
     public static string PolicyHash(IEnumerable<PolicySettingPayload> settings)
     {
