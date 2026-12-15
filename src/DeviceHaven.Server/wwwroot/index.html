@@ -1272,9 +1272,15 @@
       <!-- Scheduled jobs -->
       <section id="view-policies" class="view" hidden>
         <div class="page-head">
-          <div><h1>Policies</h1><p>Screen lock, power and Windows Update settings, enforced on your PCs as Windows policy. People see them greyed out and can't change them.</p></div>
+          <div><h1>Policies</h1><p>Windows settings enforced on your PCs as Windows policy: screen lock, power, updates, privacy, browsers, security and sign-in. People see them greyed out and can't change them.</p></div>
           <div class="page-actions full-admin-only"><button type="button" class="btn primary" id="po-new"><svg class="i"><use href="#i-plus"/></svg>New policy</button></div>
         </div>
+        <div class="tabs page-tabs" id="po-tabs" role="tablist" aria-label="Policies">
+          <button type="button" role="tab" data-pane="list" aria-selected="true">Policies</button>
+          <button type="button" role="tab" data-pane="pcs" aria-selected="false">PCs</button>
+          <button type="button" role="tab" data-pane="history" aria-selected="false">History</button>
+        </div>
+        <div id="po-pane-list">
         <div class="card">
           <div class="card-head"><div><h2>Your policies</h2><p class="muted small">When two policies reach the same PC and set the same thing, the one higher in this list wins. Settings a policy leaves as "Not managed" are up to the person using the PC.</p></div></div>
           <div class="table-wrap"><table class="dense">
@@ -1283,6 +1289,20 @@
           </table></div>
           <div id="po-empty" class="empty-state" hidden><svg class="i"><use href="#i-lock"/></svg><strong>No policies yet</strong><span>Start from one of these, then change anything you like before saving.</span><div class="type-grid full-admin-only" id="po-templates"></div></div>
         </div>
+        </div>
+        <div id="po-pane-pcs" hidden>
+        <div class="card">
+          <div class="card-head toolbar">
+            <div><h2>Every PC</h2><p class="muted small">How each PC's policy settings stand. PCs with a problem come first.</p></div>
+            <label class="search"><input id="po-pc-search" type="search" placeholder="Find a PC" aria-label="Find a PC"></label>
+          </div>
+          <div class="pol-counts" id="po-pc-counts"></div>
+          <div class="table-wrap"><table class="dense">
+            <thead><tr><th>PC</th><th>Status</th><th>Settings</th><th>Policies</th><th>Checked</th></tr></thead>
+            <tbody id="po-pc-rows"></tbody>
+          </table></div>
+          <div class="empty-state" id="po-pc-empty" hidden><svg class="i"><use href="#i-monitor"/></svg><strong>No PCs</strong><span>Enrol a PC and it shows here.</span></div>
+        </div>
         <div class="card">
           <div class="card-head"><div><h2>Put back lately</h2><p class="muted small">Settings someone or something changed on a PC in the last 30 days, which DeviceHaven put back. The same one again and again usually means another tool is fighting the policy.</p></div></div>
           <div class="table-wrap"><table class="dense">
@@ -1290,6 +1310,17 @@
             <tbody id="po-corrections"></tbody>
           </table></div>
           <div class="empty-state" id="po-corrections-empty" hidden><svg class="i"><use href="#i-circle-check"/></svg><strong>Nothing put back</strong><span>Every PC kept its policy settings.</span></div>
+        </div>
+        </div>
+        <div id="po-pane-history" hidden>
+        <div class="card">
+          <div class="card-head toolbar">
+            <div><h2>Changes</h2><p class="muted small">Who changed which policy or PC value, and what changed. The newest 200.</p></div>
+            <label class="search"><input id="po-history-search" type="search" placeholder="Find a change" aria-label="Find a change"></label>
+          </div>
+          <div class="pol-history" id="po-history"></div>
+          <div class="empty-state" id="po-history-empty" hidden><svg class="i"><use href="#i-history"/></svg><strong>No changes yet</strong><span>Changes to policies show here.</span></div>
+        </div>
         </div>
       </section>
 

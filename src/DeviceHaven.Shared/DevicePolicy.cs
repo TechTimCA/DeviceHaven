@@ -41,7 +41,7 @@ public sealed record DevicePolicyReport(string Hash, IReadOnlyList<PolicySetting
 /// </summary>
 public static partial class PolicyValueRules
 {
-    public const int MaxSettings = 100;
+    public const int MaxSettings = 250;
     public const int MaxValuesPerSetting = 8;
 
     public static bool IsValid(PolicyValue v) =>

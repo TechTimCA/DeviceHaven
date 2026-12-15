@@ -202,6 +202,19 @@ public sealed partial class Store
         return list;
     }
 
+    /// <summary>How many settings each PC has its own value for (or leaves unmanaged).</summary>
+    public IReadOnlyDictionary<Guid, int> ListPolicyOverrideCounts()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT device_id, COUNT(*) FROM device_policy_overrides GROUP BY device_id";
+        using var r = cmd.ExecuteReader();
+        var counts = new Dictionary<Guid, int>();
+        while (r.Read())
+            if (Guid.TryParse(r.GetString(0), out var id)) counts[id] = r.GetInt32(1);
+        return counts;
+    }
+
     /// <summary>Gives one PC its own value for a setting (already normalized), or (null) leaves the setting unmanaged there.</summary>
     public void SetPolicyOverride(Guid deviceId, string settingId, string? value, string actor)
     {

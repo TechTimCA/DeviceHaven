@@ -2953,7 +2953,7 @@
   $('cf-search').addEventListener('input', () => loadConfigurations());
 
   // ---------- Policies ----------
-  // Screen lock, power and Windows Update settings, kept on PCs as Windows policy.
+  // Windows settings kept on PCs as Windows policy: lock, power, updates, privacy, browsers, security, sign-in.
 
   let policyMetaCache = null;
   async function policyMeta() {
@@ -3004,7 +3004,7 @@
         admin ? { label: 'Edit', icon: 'pencil', onclick: () => openPolicy(p) } : null,
         { label: 'Status on each PC', icon: 'list', onclick: () => openPolicyStatus(p) },
         admin ? { label: 'Apply now', icon: 'refresh-cw', onclick: () => applyPolicyNow(p) } : null,
-        admin ? { label: 'Duplicate', icon: 'copy', onclick: () => openPolicy({ ...p, id: null, name: `${p.name} (copy)` }) } : null,
+        admin ? { label: 'Copy', icon: 'copy', onclick: () => openPolicy({ ...p, id: null, name: copyName(p.name), copiedFrom: p.name }) } : null,
         admin ? '-' : null,
         admin ? { label: 'Delete policy', icon: 'trash-2', danger: true, onclick: () => deletePolicy(p) } : null,
       ], `Actions for ${p.name}`))), () => (admin ? openPolicy(p) : openPolicyStatus(p)))));
@@ -3016,6 +3016,16 @@
       el('td', {}, el('a', { href: `#device/${c.deviceId}` }, c.hostname)),
       el('td', {}, c.setting))));
     $('po-corrections-empty').hidden = corrections.length > 0;
+    if (policyPane !== 'list') showPolicyPane(policyPane);
+  }
+
+  /** "Kids (copy)", then "Kids (copy 2)" and so on: a name no other policy has. */
+  function copyName(name) {
+    const taken = new Set((state.policies ?? []).map((p) => p.name.toLowerCase()));
+    for (let n = 1; ; n++) {
+      const candidate = `${name.slice(0, 50)} (copy${n === 1 ? '' : ` ${n}`})`;
+      if (!taken.has(candidate.toLowerCase())) return candidate;
+    }
   }
 
   async function movePolicy(index, by) {
@@ -3067,7 +3077,8 @@
       parts = [from, el('span', { class: 'muted small' }, 'to'), to];
       read = () => `${from.value}-${to.value}`;
     } else {
-      const t = el('input', { type: 'text', value: value ?? def.default, maxlength: 10, placeholder: def.default, 'aria-label': def.title, required: true, class: 'short' });
+      const t = el('input', { type: 'text', value: value ?? def.default, maxlength: def.maxLength, placeholder: def.default, 'aria-label': def.title, required: true,
+        class: def.maxLength <= 10 ? 'short' : 'text' });
       parts = [t];
       read = () => t.value.trim();
     }
@@ -3100,16 +3111,48 @@
     const values = { ...(p?.settings ?? template?.settings ?? {}) };
     const name = el('input', { required: true, maxlength: 64, value: p?.name ?? (template && template.id !== 'blank' ? template.name : '') });
     const description = el('input', { maxlength: 500, value: p?.description ?? '', placeholder: 'Optional: what it\'s for' });
+    // Each area folds away, with how many settings it manages; areas the policy uses start open.
     const controls = new Map();
     const areas = meta.areas.map((a) => {
       const defs = meta.settings.filter((s) => s.area === a.id);
+      const count = el('span', { class: 'pill tag' });
       const rows = defs.map((def) => {
         const c = policyControl(def, values[def.id]);
         controls.set(def.id, c);
-        return policyRow(def, c);
+        const row = policyRow(def, c);
+        row.dataset.find = `${def.title} ${def.help} ${def.note ?? ''} ${a.title}`.toLowerCase();
+        return row;
       });
-      return el('fieldset', { class: 'toggles pol-area' }, el('legend', {}, a.title), el('p', { class: 'muted small' }, a.help), ...rows);
+      const box = el('details', { class: 'pol-area' }, el('summary', {}, icon('chevron-right', 'sm'), a.title, count), el('p', { class: 'muted small' }, a.help), ...rows);
+      const recount = () => {
+        let n = 0;
+        defs.forEach((def, i) => { const on = controls.get(def.id).get() != null; rows[i].classList.toggle('managed', on); if (on) n++; });
+        count.textContent = n ? `${n} managed` : 'None managed';
+        count.className = n ? 'pill ok' : 'pill tag';
+        return n;
+      };
+      box.addEventListener('change', recount);
+      box.open = recount() > 0;
+      return { box, rows, recount };
     });
+    const find = el('input', { type: 'search', placeholder: `Find a setting (${meta.settings.length} in ${meta.areas.length} areas)`, 'aria-label': 'Find a setting' });
+    const managedOnly = el('input', { type: 'checkbox' });
+    const filter = () => {
+      const term = find.value.trim().toLowerCase();
+      for (const a of areas) {
+        let shown = 0;
+        for (const r of a.rows) {
+          r.hidden = (term && !r.dataset.find.includes(term)) || (managedOnly.checked && !r.classList.contains('managed'));
+          if (!r.hidden) shown++;
+        }
+        a.box.hidden = shown === 0;
+        if (term || managedOnly.checked) a.box.open = shown > 0;
+      }
+    };
+    find.addEventListener('input', filter);
+    managedOnly.addEventListener('change', filter);
+    const search = el('div', { class: 'pol-search' }, find, el('label', { class: 'check nowrap' }, managedOnly, 'Only managed'),
+      el('button', { type: 'button', class: 'btn small ghost', onclick: () => { const open = !areas.every((a) => a.box.open); for (const a of areas) a.box.open = open; } }, 'Open or close all'));
 
     // Who it's for.
     const chosen = new Set((p?.targets ?? []).map((t) => `${t.kind}:${t.id ?? ''}`));
@@ -3135,7 +3178,8 @@
     form.append(
       el('label', {}, 'Name', name),
       el('label', {}, 'Description', description),
-      ...areas,
+      search,
+      ...areas.map((a) => a.box),
       targets,
       el('div', { class: 'row-actions' }, save, el('button', { type: 'button', class: 'btn', onclick: () => closeDrawer() }, 'Cancel')));
     form.addEventListener('submit', async (e) => {
@@ -3154,7 +3198,7 @@
         : `Saved ${name.value.trim()}. It isn't for any PCs yet: tick Every PC or some groups.`, 'ok');
       loadPolicies();
     });
-    openDrawer(form, p?.id ? `Edit ${p.name}` : template && template.id !== 'blank' ? `New policy from ${template.name}` : 'New policy', { wide: true });
+    openDrawer(form, p?.id ? `Edit ${p.name}` : p?.copiedFrom ? `Copy of ${p.copiedFrom}` : template && template.id !== 'blank' ? `New policy from ${template.name}` : 'New policy', { wide: true });
   }
 
   async function openPolicyStatus(p) {
@@ -3174,12 +3218,70 @@
 
   $('po-new').addEventListener('click', () => openPolicy(null));
 
+  // ----- Policies page tabs: the list, every PC, and the history of changes -----
+  let policyPane = 'list';
+  function showPolicyPane(pane) {
+    policyPane = pane;
+    for (const b of $('po-tabs').querySelectorAll('button')) b.setAttribute('aria-selected', String(b.dataset.pane === pane));
+    for (const p of ['list', 'pcs', 'history']) $(`po-pane-${p}`).hidden = p !== pane;
+    if (pane === 'pcs') loadPolicyPcs().catch(() => {});
+    else if (pane === 'history') loadPolicyHistory().catch(() => {});
+  }
+  $('po-tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-pane]'); if (b) showPolicyPane(b.dataset.pane); });
+
+  let policyPcs = [];
+  async function loadPolicyPcs() {
+    policyPcs = await api('policies/devices');
+    drawPolicyPcs();
+  }
+  function drawPolicyPcs() {
+    const term = $('po-pc-search').value.trim().toLowerCase();
+    const counts = {};
+    for (const d of policyPcs) counts[d.status] = (counts[d.status] ?? 0) + 1;
+    const labels = [['failed', 'Failed'], ['old-agent', 'Agent needs updating'], ['pending', 'Waiting to check in'], ['applied', 'Applied'], ['none', 'No settings']];
+    $('po-pc-counts').replaceChildren(...labels.filter(([k]) => counts[k]).map(([k, t]) => el('span', { class: `pill ${policyStateClass[k] ?? ''}` }, `${t}: ${counts[k]}`)));
+    const shown = policyPcs.filter((d) => !term || `${d.hostname} ${d.group} ${d.policies.join(' ')} ${d.statusText}`.toLowerCase().includes(term));
+    $('po-pc-rows').replaceChildren(...shown.map((d) => clickableRow(el('tr', {},
+      el('td', {}, el('span', { class: 'name' }, d.hostname), el('span', { class: 'sub-line' }, d.group)),
+      el('td', { class: 'wrap-cell' }, el('span', { class: `pill ${policyStateClass[d.status] ?? ''}` }, d.statusText),
+        ...d.failed.map((f) => el('span', { class: 'sub-line' }, f))),
+      el('td', {}, d.settings ? plural(d.settings, 'setting') : el('span', { class: 'muted' }, 'None'),
+        d.ownValues ? el('span', { class: 'sub-line' }, `${plural(d.ownValues, 'value')} for this PC only`) : null,
+        d.corrected ? el('span', { class: 'sub-line' }, `Put back ${plural(d.corrected, 'time')} in 30 days`) : null),
+      el('td', {}, d.policies.length ? d.policies.join(', ') : el('span', { class: 'muted' }, 'None')),
+      el('td', { class: 'nowrap' }, d.checkedAt ? ago(d.checkedAt) : el('span', { class: 'muted' }, 'Not yet'))),
+    () => { nextDeviceTab = 'policy'; location.hash = `device/${d.id}`; })));
+    $('po-pc-empty').hidden = shown.length > 0;
+  }
+  $('po-pc-search').addEventListener('input', drawPolicyPcs);
+
+  let policyHistory = [];
+  const policyActionText = {
+    'policy.created': 'created', 'policy.changed': 'changed', 'policy.deleted': 'deleted', 'policy.reordered': 'changed the order of the policies',
+    'policy.pc_value_set': 'set a value on', 'policy.pc_value_removed': 'put back to the policy on',
+  };
+  async function loadPolicyHistory() {
+    policyHistory = await api('policies/history');
+    drawPolicyHistory();
+  }
+  function drawPolicyHistory() {
+    const term = $('po-history-search').value.trim().toLowerCase();
+    const shown = policyHistory.filter((h) => !term || `${h.actor} ${h.target ?? ''} ${h.changes.join(' ')}`.toLowerCase().includes(term));
+    $('po-history').replaceChildren(...shown.map((h) => el('div', { class: 'pol-change' },
+      el('div', {}, el('div', {}, ago(h.at)), el('div', { class: 'when' }, new Date(h.at).toLocaleString())),
+      el('div', {},
+        el('div', {}, el('strong', {}, h.actor), ` ${policyActionText[h.action] ?? h.action}`, h.target ? ' ' : '', h.target ? el('strong', {}, h.target) : null),
+        h.changes.length ? el('ul', {}, ...h.changes.map((c) => el('li', {}, c))) : null))));
+    $('po-history-empty').hidden = shown.length > 0;
+  }
+  $('po-history-search').addEventListener('input', drawPolicyHistory);
+
   /** The Policy tab on a PC: what it gets, from where, and whether Windows has it. */
   function devicePolicyPane(d) {
     const body = el('div', {}, el('p', { class: 'empty' }, 'Loading…'));
     const card = el('div', { class: 'card' },
       el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'Policy on this PC'),
-        el('p', { class: 'muted small' }, 'Screen lock, power and Windows Update settings this PC gets, which policy each comes from, and whether Windows has it.'))),
+        el('p', { class: 'muted small' }, 'The policy settings this PC gets, which policy each comes from, and whether Windows has it.'))),
       body);
     const draw = async () => {
       const [, r] = await Promise.all([policyMeta(), api(`devices/${d.id}/policy`)]);
@@ -6017,6 +6119,7 @@
 
   let pageDevice = null;
   let deviceTab = 'overview';
+  let nextDeviceTab = null;   // a tab to open the next PC on (the Policies page opens its Policy tab)
 
   function openDevice(id) {
     if (location.hash === `#device/${id}`) renderDevicePage(id);
@@ -6054,7 +6157,8 @@
     const page = $('dv-page');
     if (pageDevice !== id) {
       closeLive();
-      deviceTab = 'overview';
+      deviceTab = nextDeviceTab ?? 'overview';
+      nextDeviceTab = null;
       page.replaceChildren(el('div', { class: 'card' }, el('p', { class: 'empty' }, 'Loading…')));
     }
     pageDevice = id;
@@ -6614,7 +6718,7 @@
       el('td', { class: 'name' }, a.actor),
       el('td', {}, el('span', { class: 'event' }, icon(t.icon, 'sm'), t.text)),
       el('td', {}, t.target),
-      el('td', { class: 'small muted' }, a.detail ?? ''))));
+      el('td', { class: 'small muted pre-line' }, a.detail ?? ''))));
   }
   $('audit-filter').addEventListener('input', renderAudit);
 

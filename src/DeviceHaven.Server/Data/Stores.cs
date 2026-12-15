@@ -349,12 +349,15 @@ public sealed partial class Store
         cmd.ExecuteNonQuery();
     }
 
-    public IReadOnlyList<AuditEntry> ReadAudit(int take)
+    /// <summary>The newest entries, optionally only actions starting with <paramref name="actionPrefix"/> ("policy.").</summary>
+    public IReadOnlyList<AuditEntry> ReadAudit(int take, string? actionPrefix = null)
     {
         using var c = _db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, at, actor, action, target, detail FROM audit_log ORDER BY id DESC LIMIT $take";
+        cmd.CommandText = "SELECT id, at, actor, action, target, detail FROM audit_log"
+            + (actionPrefix is null ? "" : " WHERE substr(action, 1, length($prefix)) = $prefix") + " ORDER BY id DESC LIMIT $take";
         cmd.Parameters.AddWithValue("$take", Math.Clamp(take, 1, 1000));
+        if (actionPrefix is not null) cmd.Parameters.AddWithValue("$prefix", actionPrefix);
         using var r = cmd.ExecuteReader();
         var list = new List<AuditEntry>();
         while (r.Read())

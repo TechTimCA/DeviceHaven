@@ -477,6 +477,17 @@ public static partial class PolicyCatalog
         "sleep-plugged", "sleep-battery", "screen-off-plugged", "screen-off-battery", "lid-close", "power-button",
         "wu-target-version", "wu-defer-feature", "wu-defer-quality", "wu-no-drivers", "wu-active-hours", "wu-no-pause",
         "wu-auto-mode", "wu-install-time", "wu-deadline", "wu-deadline-feature",
+        "min-telemetry", "no-ad-id", "no-tailored", "no-activity-history", "location-off", "no-web-search", "no-recent-files",
+        "no-copilot", "no-recall", "no-click-to-do", "no-widgets", "no-game-bar", "onedrive-off",
+        "edge-first-run", "edge-homepage", "edge-search", "edge-plain-new-tab", "edge-no-sidebar", "edge-no-shopping", "edge-smartscreen",
+        "edge-no-passwords", "edge-signin", "edge-no-background",
+        "chrome-homepage", "chrome-safe-browsing", "chrome-no-passwords", "chrome-signin", "chrome-no-background",
+        "defender-on", "defender-cloud-level", "network-protection", "controlled-folders", "firewall-on", "uac-on", "uac-admin-prompt",
+        "uac-users-no-elevate", "rdp-off", "remote-assistance-off", "usb-block", "usb-read-only", "autorun-off", "camera-off", "store-off",
+        "printer-drivers-admin", "insecure-guest-off", "llmnr-off",
+        "legal-notice-title", "legal-notice-text", "require-cad", "hide-last-user", "no-fast-user-switching", "block-ms-accounts",
+        "no-lock-camera", "no-lock-notifications", "block-settings", "block-task-manager", "block-regedit", "block-cmd",
+        "screensaver-no-change", "no-theme-change",
     };
 
     /// <summary>The id a device policy gives the same registry value ("M|SOFTWARE\...|NAME" or "U|...|NAME").</summary>

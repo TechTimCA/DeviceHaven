@@ -11,10 +11,12 @@ public sealed record SettingOption(string Value, string Label);
 /// <summary>
 /// A setting a policy can enforce. Kind says what value it takes:
 /// number (whole number from Min to Max, in Unit), choice (one of Options), hours ("8-17": two hours of the day)
-/// or text (matching Pattern). Leaving a setting out of a policy means "not managed".
+/// or text (matching Pattern, at most MaxLength characters; TextHelp says what's wanted, in words; Upper: stored in capitals).
+/// Leaving a setting out of a policy means "not managed".
 /// </summary>
 public sealed record PolicySettingDef(string Id, string Area, string Title, string Help, string Kind, string Default,
-    int Min = 0, int Max = 0, string? Unit = null, IReadOnlyList<SettingOption>? Options = null, string? Pattern = null, string? Note = null)
+    int Min = 0, int Max = 0, string? Unit = null, IReadOnlyList<SettingOption>? Options = null, string? Pattern = null, string? Note = null,
+    int MaxLength = 100, bool Upper = false, string? TextHelp = null)
 {
     [JsonIgnore] internal Func<string, IReadOnlyList<PolicyValue>> Values { get; init; } = _ => [];
 }
@@ -22,18 +24,25 @@ public sealed record PolicySettingDef(string Id, string Area, string Title, stri
 public sealed record PolicyArea(string Id, string Title, string Help);
 
 /// <summary>
-/// The settings DeviceHaven policies can enforce: screen lock, power and Windows Update. Every one is a
-/// Windows policy (the same values gpedit.msc writes), so Windows greys it out on the PC.
+/// The settings DeviceHaven policies can enforce. Every one is a Windows policy (the same values gpedit.msc
+/// writes), so Windows greys it out on the PC. Screen lock, power and Windows Update are here; the other
+/// areas are in PolicySettings.Areas.cs.
 /// </summary>
 public static partial class PolicySettings
 {
-    public const string Lock = "lock", Power = "power", Updates = "updates";
+    public const string Lock = "lock", Power = "power", Updates = "updates",
+        Privacy = "privacy", Edge = "edge", Chrome = "chrome", Security = "security", SignIn = "signin";
 
     public static readonly IReadOnlyList<PolicyArea> Areas =
     [
         new(Lock, "Screen lock", "When the PC locks itself, and the screen saver."),
         new(Power, "Power", "When the screen turns off and the PC sleeps, and what the lid and power button do."),
         new(Updates, "Windows Update", "How Windows installs updates, when it may restart, and how long it waits."),
+        new(Privacy, "Privacy and Windows extras", "What Windows sends Microsoft, and the ads, suggestions and extras it adds."),
+        new(Edge, "Microsoft Edge", "Home page, search, safe browsing and what people can change in Edge."),
+        new(Chrome, "Google Chrome", "The same for Chrome, on PCs that have it."),
+        new(Security, "Security", "Defender, firewall, SmartScreen, admin prompts, Remote Desktop, USB drives and BitLocker."),
+        new(SignIn, "Sign-in and restrictions", "The sign-in screen, accounts, and parts of Windows people can't open."),
     ];
 
     private const string Sys = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
@@ -52,6 +61,7 @@ public static partial class PolicySettings
     private static PolicyValue M(string key, string name, int value) => new(false, key, name, "DWORD", value.ToString(CultureInfo.InvariantCulture));
     private static PolicyValue M(string key, string name, string value) => new(false, key, name, "SZ", value);
     private static PolicyValue U(string key, string name, string value) => new(true, key, name, "SZ", value);
+    private static PolicyValue U(string key, string name, int value) => new(true, key, name, "DWORD", value.ToString(CultureInfo.InvariantCulture));
     private static int N(string value) => int.Parse(value, CultureInfo.InvariantCulture);
 
     private static readonly IReadOnlyList<SettingOption> PowerActions =
@@ -134,10 +144,12 @@ public static partial class PolicySettings
         { Values = _ => [M(Wu, "SetDisablePauseUXAccess", 1)] },
         new("stay-on-version", Updates, "Stay on a Windows 11 version",
             "New Windows versions stop at this one until you change it. Monthly security updates keep coming.",
-            "text", "25H2", Pattern: @"^\d{2}H[12]$")
+            "text", "25H2", Pattern: @"^\d{2}H[12]$", MaxLength: 4, Upper: true, TextHelp: "a version like 25H2")
         { Values = v => [M(Wu, "TargetReleaseVersion", 1), M(Wu, "ProductVersion", "Windows 11"), M(Wu, "TargetReleaseVersionInfo", v.ToUpperInvariant())] },
         new("drivers", Updates, "Drivers from Windows Update", "", "choice", "blocked", Options: [new("blocked", "Not allowed")])
         { Values = _ => [M(Wu, "ExcludeWUDriversInQualityUpdate", 1)] },
+
+        .. PrivacySettings(), .. EdgeSettings(), .. ChromeSettings(), .. SecuritySettings(), .. SignInSettings(),
     ];
 
     private static readonly Dictionary<string, PolicySettingDef> ById = All.ToDictionary(s => s.Id, StringComparer.Ordinal);
@@ -162,7 +174,9 @@ public static partial class PolicySettings
             case "hours":
                 return Hours(value) is { } h ? $"{h.Start}-{h.End}" : null;
             case "text":
-                return value.Length is > 0 and <= 100 && Regex.IsMatch(value, s.Pattern!, RegexOptions.IgnoreCase) ? value.ToUpperInvariant() : null;
+                return value.Length > 0 && value.Length <= s.MaxLength && !value.Any(char.IsControl)
+                    && (s.Pattern is null || Regex.IsMatch(value, s.Pattern, RegexOptions.IgnoreCase))
+                    ? (s.Upper ? value.ToUpperInvariant() : value) : null;
             default:
                 return null;
         }
@@ -188,7 +202,7 @@ public static partial class PolicySettings
         {
             "number" => $"{s.Title}: a whole number from {s.Min} to {s.Max}{(s.Unit is null ? "" : " " + s.Unit)}.",
             "hours" => $"{s.Title}: two different hours, at most 18 hours apart.",
-            "text" => $"{s.Title}: a version like 25H2.",
+            "text" => $"{s.Title}: {s.TextHelp ?? $"at most {s.MaxLength} characters"}.",
             _ => $"{s.Title}: pick one of the choices.",
         };
     }

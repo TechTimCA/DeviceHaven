@@ -967,3 +967,31 @@ body.technician .full-admin-only { display: none !important; }
 .pol-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 12px; }
 .pol-head .btn { margin-left: auto; }
 @media (max-width: 640px) { .pol-row { grid-template-columns: 1fr; } .pol-control { justify-content: flex-start; } }
+
+/* Policies: page tabs, editor areas and search, PCs overview, history */
+.page-tabs { align-self: flex-start; }
+#po-pane-list, #po-pane-pcs, #po-pane-history { display: flex; flex-direction: column; gap: 18px; }
+#po-pane-list[hidden], #po-pane-pcs[hidden], #po-pane-history[hidden] { display: none; }
+.pol-control input.text { width: 300px; max-width: 100%; }
+.pol-search { position: sticky; top: -1px; z-index: 2; background: var(--surface); padding: 6px 0 10px; display: flex; gap: 10px; align-items: center; }
+.pol-search input { flex: 1; }
+.pol-form details.pol-area { border: 1px solid var(--line); border-radius: 10px; padding: 0 14px; }
+.pol-form details.pol-area > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 10px; padding: 12px 0; font-weight: 600; color: var(--ink); }
+.pol-form details.pol-area > summary::-webkit-details-marker { display: none; }
+.pol-form details.pol-area > summary .i { transition: transform 0.15s; color: var(--muted); }
+.pol-form details.pol-area[open] > summary .i { transform: rotate(90deg); }
+.pol-form details.pol-area > summary .pill { margin-left: auto; }
+.pol-form details.pol-area > p { margin: 0 0 6px; }
+.pol-form details.pol-area[open] { padding-bottom: 4px; }
+.pol-row.managed .pol-label strong::after { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 7px; vertical-align: middle; }
+.pol-row[hidden], details.pol-area[hidden] { display: none; }
+.pol-counts { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+.pol-counts:empty { display: none; }
+.pol-history { display: flex; flex-direction: column; padding: 0 20px 6px; }
+.pol-change { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.pol-change:first-child { border-top: 0; }
+.pol-change .when { color: var(--muted); font-size: 12.5px; }
+.pol-change ul { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
+.pol-change li { margin: 1px 0; }
+.pre-line { white-space: pre-line; }
+@media (max-width: 640px) { .pol-change { grid-template-columns: 1fr; } }

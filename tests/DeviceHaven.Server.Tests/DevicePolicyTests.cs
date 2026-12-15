@@ -5,6 +5,7 @@ using DeviceHaven.Agent;
 using DeviceHaven.Agent.Inventory;
 using DeviceHaven.Agent.Updates;
 using DeviceHaven.Server.Data;
+using DeviceHaven.Server.Imaging;
 using DeviceHaven.Server.Policies;
 using DeviceHaven.Shared;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -160,6 +161,13 @@ public sealed class DevicePolicyTests : IDisposable
     [InlineData("screen-saver", "evil.scr")]
     [InlineData("stay-on-version", "Windows 12")]
     [InlineData("no-such-setting", "1")]
+    [InlineData("edge-homepage", "javascript:alert(1)")]
+    [InlineData("edge-homepage", "https://a b.example")]
+    [InlineData("chrome-search", "altavista")]
+    [InlineData("settings-pages", "windowsupdate")]
+    [InlineData("settings-pages", "hide:windows update")]
+    [InlineData("signin-title", "")]
+    [InlineData("signin-text", "two\nlines")]
     public void Values_windows_wont_take_are_refused(string id, string value) => Assert.NotNull(PolicySettings.Problem(id, value));
 
     [Fact]
@@ -171,6 +179,40 @@ public sealed class DevicePolicyTests : IDisposable
         Assert.Contains(new PolicyValue(true, Desktop, "ScreenSaveTimeOut", "SZ", "300"), PolicySettings.Find("screen-saver-after")!.Values("5"));
         Assert.Contains(new PolicyValue(false, @"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate", "ActiveHoursEnd", "DWORD", "2"),
             PolicySettings.Find("active-hours")!.Values("8-2"));   // across midnight
+        Assert.Equal([new PolicyValue(false, @"SOFTWARE\Policies\Microsoft\Edge", "ForceYouTubeRestrict", "DWORD", "2")], PolicySettings.Find("edge-youtube")!.Values("2"));
+        Assert.Contains(new PolicyValue(false, @"SOFTWARE\Policies\Google\Chrome\RestoreOnStartupURLs", "1", "SZ", "https://example.com/Home"),
+            PolicySettings.Find("chrome-homepage")!.Values("https://example.com/Home"));
+        Assert.Equal([new PolicyValue(true, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "DisableTaskMgr", "DWORD", "1")],
+            PolicySettings.Find("block-task-manager")!.Values("on"));
+        Assert.Equal([new PolicyValue(false, @"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services", "fDenyTSConnections", "DWORD", "1")],
+            PolicySettings.Find("remote-desktop")!.Values("off"));
+    }
+
+    [Fact]
+    public void Text_keeps_its_case_except_where_windows_wants_capitals()
+    {
+        Assert.Equal("https://Example.com/Start", PolicySettings.Normalize("edge-homepage", " https://Example.com/Start "));
+        Assert.Equal("Welcome to the Smith PC", PolicySettings.Normalize("signin-title", "Welcome to the Smith PC"));
+        Assert.Equal("24H2", PolicySettings.Normalize("stay-on-version", "24h2"));
+        Assert.Null(PolicySettings.Normalize("signin-title", new string('x', 81)));
+        Assert.Equal("signin-title: up to 80 characters.".Replace("signin-title", PolicySettings.Find("signin-title")!.Title),
+            PolicySettings.Problem("signin-title", new string('x', 81)));
+    }
+
+    [Fact]
+    public void Old_group_settings_moved_to_policies_are_covered_by_a_policy_setting()
+    {
+        // Every value a moved item wrote under a policy key is one some policy setting can write, so nothing is lost by moving.
+        var covered = PolicySettings.All
+            .SelectMany(s => (s.Kind == "choice" ? s.Options!.Select(o => o.Value) : [s.Default]).SelectMany(v => s.Values(PolicySettings.Normalize(s.Id, v)!)))
+            .Select(v => v.Id).ToHashSet();
+        foreach (var id in PolicyCatalog.MovedToPolicies)
+        {
+            var item = PolicyCatalog.Find(id);
+            Assert.True(item is not null, $"{id} isn't an old group setting");
+            foreach (var v in item!.Values.Where(PolicyCatalog.IsPolicyPath))
+                Assert.True(covered.Contains(PolicyCatalog.DevicePolicyId(v)), $"{id}: {v.Path}\\{v.Name} has no policy setting");
+        }
     }
 
     // ---------- Policies on PCs ----------
@@ -266,6 +308,71 @@ public sealed class DevicePolicyTests : IDisposable
         await SyncAsync(worker);
         Assert.Equal(("DWORD", "120"), host.Machine[$@"{Sys}|InactivityTimeoutSecs"]);
         Assert.Equal("Strict", Setting(await PcPolicyAsync(id), "lock-after").GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public async Task New_areas_reach_the_pc_user_and_computer_alike()
+    {
+        var (worker, _, host, id) = await CreateAgentAsync();
+        await CreatePolicyAsync("Kids", new Dictionary<string, string>
+        {
+            ["edge-homepage"] = "https://Example.com/Kids", ["edge-youtube"] = "2", ["block-task-manager"] = "on", ["remote-desktop"] = "off",
+        });
+        await SyncAsync(worker);
+
+        Assert.Equal(("SZ", "https://Example.com/Kids"), host.Machine[@"SOFTWARE\Policies\Microsoft\Edge|HomepageLocation"]);
+        Assert.Equal(("DWORD", "2"), host.Machine[@"SOFTWARE\Policies\Microsoft\Edge|ForceYouTubeRestrict"]);
+        Assert.Equal(("DWORD", "1"), host.Machine[@"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services|fDenyTSConnections"]);
+        Assert.Contains(host.UserPol, e => e.ValueName == "DisableTaskMgr");
+        Assert.Equal("applied", (await PcPolicyAsync(id)).GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Every_pc_is_listed_with_its_policy_status_problems_first()
+    {
+        var (worker, _, _, id) = await CreateAgentAsync();
+        await CreatePolicyAsync("Office", new Dictionary<string, string> { ["lock-after"] = "10" });
+        var waiting = Assert.Single((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies/devices")).EnumerateArray());
+        Assert.Equal("pending", waiting.GetProperty("status").GetString());
+
+        await SyncAsync(worker);
+        await _admin.PutAsJsonAsync($"/api/admin/devices/{id}/policy/sleep-plugged", new { value = "20" });
+        var pc = Assert.Single((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies/devices")).EnumerateArray());
+        Assert.Equal(id, pc.GetProperty("id").GetGuid());
+        Assert.Equal(2, pc.GetProperty("settings").GetInt32());
+        Assert.Equal(1, pc.GetProperty("ownValues").GetInt32());
+        Assert.Equal("Office", Assert.Single(pc.GetProperty("policies").EnumerateArray()).GetString());
+    }
+
+    [Fact]
+    public async Task History_shows_who_changed_what_from_and_to()
+    {
+        var (_, _, _, id) = await CreateAgentAsync();
+        var office = await CreatePolicyAsync("Office", new Dictionary<string, string> { ["lock-after"] = "10", ["copilot"] = "on" });
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/policies/{office}",
+            new { name = "Office PCs", settings = new Dictionary<string, string> { ["lock-after"] = "15", ["edge-youtube"] = "2" }, targets = new[] { new { kind = "all" } } })).StatusCode);
+        await _admin.PutAsJsonAsync($"/api/admin/devices/{id}/policy/lock-after", new { value = "30" });
+        await _admin.PutAsJsonAsync($"/api/admin/devices/{id}/policy/lock-after", new { value = "45" });
+
+        var history = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies/history")).EnumerateArray().ToList();
+        Assert.All(history, h => Assert.StartsWith("policy.", h.GetProperty("action").GetString()));
+        var changes = history.Select(h => (Action: h.GetProperty("action").GetString(), Lines: h.GetProperty("changes").EnumerateArray().Select(l => l.GetString()).ToList())).ToList();
+        Assert.Equal("policy.pc_value_set", changes[0].Action);
+        Assert.Equal(["Lock after no use: 30 minutes → 45 minutes"], changes[0].Lines);
+        var changed = changes.Single(c => c.Action == "policy.changed").Lines;
+        Assert.Contains("Name: Office → Office PCs", changed);
+        Assert.Contains("Lock after no use: 10 minutes → 15 minutes", changed);
+        Assert.Contains("Copilot in Windows: Off → not managed", changed);
+        Assert.Contains("YouTube Restricted Mode: not managed → Strict", changed);
+        Assert.DoesNotContain(changed, l => l.StartsWith("For:"));
+        var created = changes.Single(c => c.Action == "policy.created").Lines;
+        Assert.Equal(["Lock after no use: 10 minutes", "Copilot in Windows: Off", "For: Every PC"], created);
+
+        // Saving with nothing changed adds nothing.
+        var count = history.Count;
+        await _admin.PutAsJsonAsync($"/api/admin/policies/{office}",
+            new { name = "Office PCs", settings = new Dictionary<string, string> { ["lock-after"] = "15", ["edge-youtube"] = "2" }, targets = new[] { new { kind = "all" } } });
+        Assert.Equal(count, (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies/history")).GetArrayLength());
     }
 
     [Fact]
