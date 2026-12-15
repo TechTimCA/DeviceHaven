@@ -62,6 +62,7 @@ New in 0.13:
 
 New in 0.12:
 
+- **Policies**: screen lock, power and Windows Update settings enforced as Windows policy, so people see them greyed out. Each setting is either left alone or set to the value you choose; start from a template (Secure office, Kids' PCs, Always-on PC, Laptops) and change anything. Aim policies at every PC, groups or smart groups and put them in order; the higher one wins setting by setting. One PC can have its own value. Each PC reports every setting as applied, put back or failed, and anything changed on the PC is put back within 15 minutes.
 - **Configurations**: build a set of settings once (Windows settings, Windows Update control, printers, Wi-Fi, certificates, browser, admin rights, programs and USB drives, admin password, remote access) and deploy it to groups and single PCs, with exclusions, priority, pausing and a status for every PC. Settings that groups held before 0.12 move into configurations automatically, with the same values.
 - **Device list for big fleets**: choose and order columns (hardware, signed-in user, disk, BitLocker, Defender, updates waiting and more), sort by any of them, save views for yourself or share them with every technician, and export what you see to CSV.
 - **Bulk deploy**: select PCs in the device list and deploy a configuration to them, or leave them out of one.
