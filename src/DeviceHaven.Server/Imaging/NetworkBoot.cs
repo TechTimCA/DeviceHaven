@@ -186,6 +186,8 @@ public sealed class NetworkBoot(
                 return File.OpenRead(helper.ShimPath);
             case IpxeName or "ipxe.efi" when helper.HasIpxe:
                 return File.OpenRead(helper.IpxePath);
+            case ScriptName when helper.HasIpxe && JustInstalled(client):
+                return new MemoryStream(System.Text.Encoding.ASCII.GetBytes(LocalDiskScript));
             case ScriptName when helper.HasIpxe && _http is not null && pe.ReadyPath(sourceId) is not null:
                 return new MemoryStream(System.Text.Encoding.ASCII.GetBytes(IpxeScript(ServerAddressFor(client), _http.Port)));
             case @"boot\bcd":
@@ -236,6 +238,24 @@ public sealed class NetworkBoot(
             "prompt --timeout 60000 Press any key to go on to the next way of starting this PC... ||",
             "exit 1",
             "");
+    }
+
+    /// <summary>How long after a network install finishes the PC is sent to its own disk if it starts from the network again.</summary>
+    public static readonly TimeSpan AfterInstall = TimeSpan.FromHours(2);
+
+    /// <summary>
+    /// For a PC that has just been installed: leave iPXE, so the firmware goes on to its next way of starting
+    /// (the disk with the new Windows). Without this, a PC whose firmware puts the network first loops back
+    /// into the installer instead of finishing Windows setup.
+    /// </summary>
+    internal const string LocalDiskScript = "#!ipxe\necho\necho DeviceHaven: Windows was just installed on this PC. Starting it from its own disk...\nsleep 2\nexit 1\n";
+
+    /// <summary>A PC at this address finished a network install in the last two hours.</summary>
+    internal bool JustInstalled(IPAddress client)
+    {
+        var ip = client.ToString();
+        var since = time.GetUtcNow() - AfterInstall;
+        return _sessions.Values.Any(s => s.Ip == ip && s.Status == BootStatus.Approved && s.Percent == 100 && !s.Failed && s.LastSeen >= since);
     }
 
     /// <summary>The address of this server that a PC on that network reaches it at.</summary>

@@ -1303,6 +1303,23 @@ public sealed class ImagingTests : IDisposable
         Assert.Contains("devicehaven-shimx64.efi", names);
         Assert.Contains("boot.wim", names);
 
+        // Once Windows is installed, the same PC starting from the network again is sent to its own disk,
+        // not back into the installer (some firmware keeps the network first in the start order).
+        var hello = await (await _admin.PostAsJsonAsync("/api/boot/hello", new BootHello("Dell Inc.", "Latitude 5501", "BNK0001", ["C0-3E-BA-00-00-01"], [new BootDisk(0, "NVMe", 512_000_000_000)])))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.BootHelloResponse);
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsJsonAsync($"/api/admin/imaging/network/{hello!.SessionId}/approve", new { imageId, diskNumber = 0 })).StatusCode);
+        Assert.Contains("wimboot", Encoding.ASCII.GetString((await TftpClient.GetAsync(port, "autoexec.ipxe"))!), StringComparison.Ordinal);   // not finished yet
+        using (var done = new HttpRequestMessage(HttpMethod.Post, $"/api/boot/{hello.SessionId}/progress") { Content = JsonContent.Create(new BootProgress("Restarting into Windows", 100), ProtocolJson.Default.BootProgress) })
+        {
+            done.Headers.Add("X-Boot-Token", hello.Token);
+            await _admin.SendAsync(done);
+        }
+        var again = Encoding.ASCII.GetString((await TftpClient.GetAsync(port, "autoexec.ipxe"))!);
+        Assert.Equal(NetworkBoot.LocalDiskScript, again);
+        Assert.DoesNotContain("wimboot", again, StringComparison.Ordinal);
+        _factory.Time.Advance(NetworkBoot.AfterInstall + TimeSpan.FromMinutes(1));
+        Assert.Contains("wimboot", Encoding.ASCII.GetString((await TftpClient.GetAsync(port, "autoexec.ipxe"))!), StringComparison.Ordinal);   // later it can be installed again
+
         // Off means off: neither port answers.
         await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = false });
         await Assert.ThrowsAsync<HttpRequestException>(() => http.GetStringAsync("wimboot"));

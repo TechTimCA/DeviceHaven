@@ -432,11 +432,36 @@ internal static class Program
         await RunAsync("diskpart.exe", ["/s", script]).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Puts Windows Boot Manager first in the firmware's start order, so the PC doesn't start from the network
+    /// again after the restart. Some firmware (Dell's included) keeps the network first otherwise.
+    /// Best effort: the server also sends a just-installed PC to its disk.
+    /// </summary>
+    private static async Task StartWindowsFirstAsync()
+    {
+        try
+        {
+            var list = await OutputAsync("bcdedit.exe", ["/enum", "firmware"]).ConfigureAwait(false);
+            string? id = null;
+            foreach (var block in list.Replace("\r", "", StringComparison.Ordinal).Split("\n\n"))
+            {
+                if (!block.Contains(@"\EFI\Microsoft\Boot\bootmgfw.efi", StringComparison.OrdinalIgnoreCase)) continue;
+                var line = block.Split('\n').FirstOrDefault(l => l.TrimStart().StartsWith("identifier", StringComparison.OrdinalIgnoreCase));
+                if (line?.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() is { } found && found.StartsWith('{')) { id = found; break; }
+            }
+            if (id is null) return;
+            await RunAsync("bcdedit.exe", ["/set", "{fwbootmgr}", "displayorder", id, "/addfirst"]).ConfigureAwait(false);
+            await RunAsync("bcdedit.exe", ["/set", "{fwbootmgr}", "bootsequence", id]).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+    }
+
     /// <summary>Makes the disk start Windows and leaves what its first start needs.</summary>
     private static async Task FinishAsync(string? answerFile, string? wifiProfile, string? usbImageName)
     {
         await StepAsync("Making the disk start Windows", 90).ConfigureAwait(false);
         await RunAsync("bcdboot.exe", [@"W:\Windows", "/s", "S:", "/f", "UEFI"]).ConfigureAwait(false);
+        await StartWindowsFirstAsync().ConfigureAwait(false);
         if (answerFile is { Length: > 0 })
         {
             Directory.CreateDirectory(@"W:\Windows\Panther");
@@ -605,6 +630,16 @@ internal static class Program
         using var process = Process.Start(start) ?? throw new IOException($"{file} didn't start.");
         await process.WaitForExitAsync().ConfigureAwait(false);
         if (process.ExitCode is not (0 or 3010)) throw new IOException($"{file} failed (exit code {process.ExitCode}).");
+    }
+
+    private static async Task<string> OutputAsync(string file, string[] args)
+    {
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, file)) { UseShellExecute = false, RedirectStandardOutput = true };
+        foreach (var a in args) start.ArgumentList.Add(a);
+        using var process = Process.Start(start) ?? throw new IOException($"{file} didn't start.");
+        var text = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+        await process.WaitForExitAsync().ConfigureAwait(false);
+        return text;
     }
 
     private static void Reboot()
