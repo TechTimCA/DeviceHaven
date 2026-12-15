@@ -475,13 +475,15 @@ internal static class Program
                         RemoteCertificateValidationCallback = (_, cert, _, _) => Fingerprint.Matches(cert, config.Fingerprint),
                     },
                 };
-                var http = new HttpClient(handler) { BaseAddress = new Uri(url.TrimEnd('/') + "/"), Timeout = TimeSpan.FromSeconds(30) };
+                // No time limit on the client itself (downloads take a while, and it can't be changed after the
+                // first request); the check below gives up after 30 seconds on its own.
+                var http = new HttpClient(handler) { BaseAddress = new Uri(url.TrimEnd('/') + "/"), Timeout = Timeout.InfiniteTimeSpan };
                 try
                 {
-                    using var r = await http.GetAsync("api/health").ConfigureAwait(false);
+                    using var check = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    using var r = await http.GetAsync("api/health", check.Token).ConfigureAwait(false);
                     if (r.IsSuccessStatusCode)
                     {
-                        http.Timeout = Timeout.InfiniteTimeSpan;
                         _http = http;
                         return url;
                     }
