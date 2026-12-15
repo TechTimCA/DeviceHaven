@@ -436,7 +436,7 @@ jobs:
           foreach ($f in 'setup.exe', 'efi\boot\bootx64.efi', 'sources\install.wim', 'sources\boot.wim', 'DeviceHaven\usb.json') { if (-not (Test-Path "$img\usb\$f")) { throw "The USB files are missing $f" } }
           if (Test-Path "$img\usb\autounattend.xml") { throw 'The USB drive still has an answer file for Windows Setup' }
           $plan = Get-Content "$img\usb\DeviceHaven\usb.json" -Raw | ConvertFrom-Json
-          if ($plan.answerFile -notmatch 'ENROLLCODE="') { throw 'The answer file has no enrolment code' }
+          if ($plan.answerFile -notmatch '/v EnrollmentCode ') { throw 'The answer file has no enrolment code' }
           if ($plan.answerFile -match 'WillWipeDisk') { throw 'The answer file still erases a disk by itself' }
           if ($plan.answerFile -notmatch '<Name>CI user</Name>') { throw 'The extra account is missing from the answer file' }
           if ($plan.wifiProfile -notmatch '<name>CI-WiFi</name>' -or $plan.computerNamePattern -ne 'CI-{serial}') { throw "The USB plan is missing the Wi-Fi network or name pattern: $($plan | ConvertTo-Json -Compress)" }
