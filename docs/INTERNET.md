@@ -182,7 +182,8 @@ Network installs use TFTP on UDP port 69 on your own network only. Don't forward
 |---|---|
 | `devicehaven-server setup-code` | The one-time code for creating the first admin |
 | `devicehaven-server fingerprint` | The certificate fingerprint agents need |
-| `devicehaven-server reset-admin --username tim` | A new temporary password and two-step sign-in, if you're locked out |
+| `devicehaven-server reset-mfa --username alex` | Lost your phone or passkey: clears two-step sign-in so you set it up again. Your password stays |
+| `devicehaven-server reset-admin --username alex` | A new temporary password and two-step sign-in, if you're locked out |
 | `devicehaven-server create-api-key --name "Home Assistant" --role viewer` | A key for other tools |
 | `journalctl -u devicehaven-server -f` | The server's log |
 | `apt remove devicehaven-server` | Uninstall, keeping your data |

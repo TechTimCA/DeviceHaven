@@ -751,6 +751,34 @@ public sealed class Database
             policies.ExecuteNonQuery();
         }
 
+        // Version 0.14: passkeys and recovery codes, as more ways to do two-step sign-in.
+        using (var signIn = connection.CreateCommand())
+        {
+            signIn.CommandText = """
+                CREATE TABLE IF NOT EXISTS user_passkeys (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    credential_id TEXT NOT NULL UNIQUE,
+                    public_key    BLOB NOT NULL,
+                    alg           INTEGER NOT NULL,
+                    sign_count    INTEGER NOT NULL DEFAULT 0,
+                    name          TEXT NOT NULL,
+                    rp_id         TEXT NOT NULL,
+                    created_at    TEXT NOT NULL,
+                    last_used_at  TEXT
+                );
+                CREATE INDEX IF NOT EXISTS user_passkeys_user ON user_passkeys (user_id);
+                CREATE TABLE IF NOT EXISTS user_recovery_codes (
+                    user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    code_hash TEXT NOT NULL,
+                    used_at   TEXT,
+                    PRIMARY KEY (user_id, code_hash)
+                );
+                """;
+            signIn.ExecuteNonQuery();
+        }
+        AddColumnIfMissing(connection, "users", "webauthn_handle", "TEXT");
+
         // Version 0.7: your own MSI/EXE packages.
         using var packages = connection.CreateCommand();
         packages.CommandText = """

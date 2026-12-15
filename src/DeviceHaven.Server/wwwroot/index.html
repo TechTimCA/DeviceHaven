@@ -59,6 +59,8 @@
 <symbol id="i-external-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6" /> <path d="M10 14 21 3" /> <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></symbol>
 <symbol id="i-log-out" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m16 17 5-5-5-5" /> <path d="M21 12H9" /> <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /></symbol>
 <symbol id="i-key-round" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /> <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" /></symbol>
+<symbol id="i-smartphone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2" /> <path d="M12 18h.01" /></symbol>
+<symbol id="i-fingerprint" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4" /> <path d="M14 13.12c0 2.38 0 6.38-1 8.88" /> <path d="M17.29 21.02c.12-.6.43-2.3.5-3.02" /> <path d="M2 12a10 10 0 0 1 18-6" /> <path d="M2 16h.01" /> <path d="M21.8 16c.2-2 .131-5.354 0-6" /> <path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2" /> <path d="M8.65 22c.21-.66.45-1.32.57-2" /> <path d="M9 6.8a6 6 0 0 1 9 5.2v2" /></symbol>
 <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2" /> <path d="M7 11V7a5 5 0 0 1 10 0v4" /></symbol>
 <symbol id="i-filter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z" /></symbol>
 <symbol id="i-circle-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /> <path d="m16 9-5.5 5.5L8 12" /></symbol>
@@ -138,6 +140,10 @@
         <label>Username <input id="li-user" autocomplete="username" required></label>
         <label>Password <input id="li-pass" type="password" autocomplete="current-password" required></label>
         <button class="btn primary" type="submit">Continue</button>
+        <div id="li-pk" hidden>
+          <div class="or-line"><span>or</span></div>
+          <button class="btn" type="button" id="li-passkey"><svg class="i"><use href="#i-key-round"/></svg>Sign in with a passkey</button>
+        </div>
         <div id="li-ms" hidden>
           <div class="or-line"><span>or</span></div>
           <a class="btn ms-btn" href="/api/auth/microsoft/start"><svg class="i" viewBox="0 0 21 21" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>Sign in with Microsoft</a>
@@ -145,11 +151,36 @@
       </form>
 
       <form id="f-code" class="auth-form" hidden>
-        <h1>Enter your code</h1>
-        <p>Open your authenticator app and enter the 6-digit code for DeviceHaven.</p>
-        <label>Code <input id="co-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
-        <button class="btn primary" type="submit">Sign in</button>
+        <h1>Confirm it's you</h1>
+        <div id="co-app" class="auth-form">
+          <p>Open your authenticator app and enter the 6-digit code for DeviceHaven.</p>
+          <label>Code <input id="co-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
+          <button class="btn primary" type="submit">Sign in</button>
+        </div>
+        <div id="co-pk-wrap" class="auth-form" hidden>
+          <div class="or-line" id="co-or"><span>or</span></div>
+          <button class="btn" type="button" id="co-passkey"><svg class="i"><use href="#i-key-round"/></svg>Use a passkey</button>
+        </div>
+        <p class="muted small" id="co-pk-away" hidden>Your passkeys work when you open the console at its web address with a name, not an IP address.</p>
+        <button class="btn ghost" type="button" id="co-recovery" hidden>Use a recovery code</button>
         <button class="btn ghost" type="button" id="co-back">Use a different account</button>
+      </form>
+
+      <form id="f-recovery" class="auth-form" hidden>
+        <h1>Use a recovery code</h1>
+        <p>Enter one of the recovery codes you saved when you set up two-step sign-in. Each code works once.</p>
+        <label>Recovery code <input id="rc-code" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" maxlength="40" required></label>
+        <button class="btn primary" type="submit">Sign in</button>
+        <button class="btn ghost" type="button" id="rc-back">Back</button>
+      </form>
+
+      <form id="f-codes" class="auth-form" hidden>
+        <h1>Save your recovery codes</h1>
+        <p>If you lose your phone or passkey, each of these codes lets you sign in once. Keep them somewhere safe, like a password manager or a printed copy. They won't be shown again.</p>
+        <ol class="recovery-codes" id="cs-list"></ol>
+        <div class="row-actions left" id="cs-actions"></div>
+        <label class="check"><input type="checkbox" id="cs-saved" required> I've saved my recovery codes</label>
+        <button class="btn primary" type="submit">Continue</button>
       </form>
 
       <form id="f-enroll" class="auth-form" hidden>
@@ -159,6 +190,11 @@
         <details><summary>Can't scan it?</summary><p class="muted small">Enter this key in your app instead:</p><code id="en-secret" class="wrap"></code></details>
         <label>Code from the app <input id="en-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>
         <button class="btn primary" type="submit">Finish</button>
+        <div id="en-pk-wrap" class="auth-form" hidden>
+          <div class="or-line"><span>or</span></div>
+          <p class="muted small">Use a passkey instead: Windows Hello, your phone, a password manager or a security key.</p>
+          <button class="btn" type="button" id="en-passkey"><svg class="i"><use href="#i-key-round"/></svg>Set up a passkey</button>
+        </div>
       </form>
 
       <p id="auth-error" class="auth-error" role="alert" hidden></p>
@@ -236,7 +272,7 @@
         <div class="popover" id="me-menu" role="menu" hidden>
           <div class="pop-head"><strong id="me-name"></strong><span class="muted small" id="me-role"></span></div>
           <div class="pop-sep"></div>
-          <button type="button" class="pop-item" id="me-password" role="menuitem"><svg class="i sm"><use href="#i-key-round"/></svg>Change password</button>
+          <button type="button" class="pop-item" id="me-security" role="menuitem"><svg class="i sm"><use href="#i-key-round"/></svg>Sign-in and security</button>
           <button type="button" class="pop-item" id="me-compact" role="menuitemcheckbox" aria-checked="false"><svg class="i sm"><use href="#i-list"/></svg>Compact lists</button>
           <a class="pop-item admin-only" href="#people" role="menuitem"><svg class="i sm"><use href="#i-users"/></svg>Technicians</a>
           <div class="pop-sep"></div>

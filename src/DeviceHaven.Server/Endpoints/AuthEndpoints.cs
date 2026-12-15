@@ -8,7 +8,12 @@ public sealed record SetupRequest(string? Username, string? Password, string? Se
 public sealed record LoginRequest(string? Username, string? Password);
 public sealed record CodeRequest(string? Code);
 public sealed record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
-public sealed record AuthStatus(bool SetupRequired, bool SetupAllowedHere, string? Username, string? Role, string? Stage, bool Microsoft = false);
+/// <summary>
+/// Methods: at the second step, the ways this account can finish signing in ("app", "passkey", "recovery").
+/// Passkeys: passkeys can be used at this web address (it has a name, not a bare IP address).
+/// </summary>
+public sealed record AuthStatus(bool SetupRequired, bool SetupAllowedHere, string? Username, string? Role, string? Stage, bool Microsoft = false,
+    IReadOnlyList<string>? Methods = null, bool Passkeys = false);
 public sealed record MfaSetup(string Secret, string Uri, string QrPng);
 
 /// <summary>
@@ -43,7 +48,9 @@ public static class AuthEndpoints
             var session = users.GetSession(http.Request.Cookies[SessionCookie]);
             var setup = !users.AnyUsers();
             if (setup) setupCode.Get();   // make sure there's a code to read on the server
-            return new AuthStatus(setup, setup && IsLocal(http), session?.Username, session?.Role, session is null ? null : StageName(session.Stage), !setup && entra.Ready);
+            return new AuthStatus(setup, setup && IsLocal(http), session?.Username, session?.Role, session is null ? null : StageName(session.Stage), !setup && entra.Ready,
+                session is { Stage: SessionStage.NeedsMfa } ? MethodNames(users.Methods(session.UserId)) : null,
+                WebAuthn.RpId(http.Request.Host.Host) is not null);
         });
 
         // Sign in with Microsoft Entra ID: off to Microsoft, then back here with a code.
@@ -99,10 +106,10 @@ public static class AuthEndpoints
                     store.Audit(who, "signin.failed", null, Ip(http));
                     return AgentEndpoints.Error(StatusCodes.Status401Unauthorized, "invalid", "That username and password don't match.");
             }
-            var enrolled = users.ListUsers().First(u => u.Id == userId).MfaEnrolled;
-            var stage = enrolled ? SessionStage.NeedsMfa : SessionStage.NeedsMfaEnrollment;
+            var methods = users.Methods(userId);
+            var stage = methods.Any ? SessionStage.NeedsMfa : SessionStage.NeedsMfaEnrollment;
             StartSession(http, users, userId, stage);
-            return Results.Ok(new { stage = StageName(stage) });
+            return Results.Ok(new { stage = StageName(stage), methods = stage == SessionStage.NeedsMfa ? MethodNames(methods) : null });
         }).RequireRateLimiting(LoginRateLimit);
 
         auth.MapPost("/verify", (CodeRequest request, HttpContext http, AuthService users, Store store) =>
@@ -142,9 +149,11 @@ public static class AuthEndpoints
                 return AgentEndpoints.Error(StatusCodes.Status400BadRequest, "invalid_code", "That code isn't right. Check the time on your phone and try the newest code.");
             users.SetSessionStage(token!, SessionStage.Complete);
             users.RecordLogin(session.UserId);
-            store.Audit(session.Username, "mfa.enrolled", session.Username, Ip(http));
-            return Results.Ok(new { stage = StageName(SessionStage.Complete) });
+            store.Audit(session.Username, "mfa.enrolled", session.Username, $"Authenticator app ({Ip(http)})");
+            return Results.Ok(new { stage = StageName(SessionStage.Complete), recoveryCodes = users.NewRecoveryCodes(session.UserId) });
         }).RequireRateLimiting(LoginRateLimit);
+
+        SignInMethodEndpoints.Map(auth);
 
         auth.MapPost("/logout", (HttpContext http, AuthService users) =>
         {
@@ -167,6 +176,9 @@ public static class AuthEndpoints
         });
     }
 
+    internal static IReadOnlyList<string> MethodNames(SignInMethods m) =>
+        [.. m.App ? ["app"] : Array.Empty<string>(), .. m.Passkeys > 0 ? ["passkey"] : Array.Empty<string>(), .. m.RecoveryCodes > 0 ? ["recovery"] : Array.Empty<string>()];
+
     /// <summary>The person or API key behind an admin API request, or null.</summary>
     public static Principal? Resolve(HttpContext http, AuthService users)
     {
@@ -178,7 +190,7 @@ public static class AuthEndpoints
         return session is { Stage: SessionStage.Complete } ? new Principal(session.UserId, session.Username, session.Role, false, session.Scope) : null;
     }
 
-    private static void StartSession(HttpContext http, AuthService users, long userId, SessionStage stage)
+    internal static void StartSession(HttpContext http, AuthService users, long userId, SessionStage stage)
     {
         if (http.Request.Cookies[SessionCookie] is { } old) users.EndSession(old);
         var token = users.CreateSession(userId, stage, Ip(http));
@@ -196,9 +208,9 @@ public static class AuthEndpoints
 
     internal static bool IsLocal(HttpContext http) => http.Connection.RemoteIpAddress is { } ip && IPAddress.IsLoopback(ip);
 
-    private static string? Ip(HttpContext http) => AgentEndpoints.ClientIp(http);
+    internal static string? Ip(HttpContext http) => AgentEndpoints.ClientIp(http);
 
-    private static string StageName(SessionStage stage) => stage switch
+    internal static string StageName(SessionStage stage) => stage switch
     {
         SessionStage.NeedsMfa => "code",
         SessionStage.NeedsMfaEnrollment => "enroll",

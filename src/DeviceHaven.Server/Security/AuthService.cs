@@ -1,6 +1,7 @@
 using System.Globalization;
 using DeviceHaven.Server.Data;
 using Microsoft.AspNetCore.DataProtection;
+using System.Security.Cryptography;
 using Microsoft.Data.Sqlite;
 
 namespace DeviceHaven.Server.Security;
@@ -34,6 +35,16 @@ public sealed record Principal(long? UserId, string Name, string Role, bool IsAp
 
 public sealed record UserInfo(long Id, string Username, string Role, bool MfaEnrolled, DateTimeOffset CreatedAt, DateTimeOffset? LastLoginAt, bool Locked,
     IReadOnlyList<long>? Scope = null, bool Microsoft = false);
+
+/// <summary>How an account can do the second step: authenticator app, how many passkeys, how many unused recovery codes.</summary>
+public sealed record SignInMethods(bool App, int Passkeys, int RecoveryCodes)
+{
+    public bool Any => App || Passkeys > 0;
+}
+
+public sealed record PasskeyInfo(long Id, string Name, string CredentialId, string RpId, DateTimeOffset CreatedAt, DateTimeOffset? LastUsedAt);
+
+public sealed record StoredPasskey(long Id, long UserId, string Username, byte[] PublicKey, int Alg, uint SignCount, string RpId, string Name);
 
 public sealed record ApiKeyInfo(long Id, string Name, string Role, DateTimeOffset CreatedAt, string CreatedBy, DateTimeOffset? LastUsedAt);
 
@@ -97,7 +108,7 @@ public sealed class AuthService(Database db, TimeProvider time, IDataProtectionP
     {
         using var c = db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, username, role, totp_secret IS NOT NULL, created_at, last_login_at, locked_until, scope, entra_oid IS NOT NULL FROM users ORDER BY username COLLATE NOCASE";
+        cmd.CommandText = "SELECT id, username, role, (totp_secret IS NOT NULL OR EXISTS (SELECT 1 FROM user_passkeys p WHERE p.user_id = users.id)), created_at, last_login_at, locked_until, scope, entra_oid IS NOT NULL FROM users ORDER BY username COLLATE NOCASE";
         using var r = cmd.ExecuteReader();
         var list = new List<UserInfo>();
         while (r.Read())
@@ -114,7 +125,9 @@ public sealed class AuthService(Database db, TimeProvider time, IDataProtectionP
         return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
-    public bool DeleteUser(long id) => Exec("DELETE FROM users WHERE id = $id; DELETE FROM sessions WHERE user_id = $id", ("$id", id)) > 0;
+    public bool DeleteUser(long id) =>
+        Exec("DELETE FROM user_passkeys WHERE user_id = $id; DELETE FROM user_recovery_codes WHERE user_id = $id; DELETE FROM sessions WHERE user_id = $id; DELETE FROM users WHERE id = $id",
+            ("$id", id)) > 0;
 
     public bool SetRole(long id, string role) => Exec("UPDATE users SET role = $r WHERE id = $id", ("$id", id), ("$r", role)) > 0;
 
@@ -130,9 +143,15 @@ public sealed class AuthService(Database db, TimeProvider time, IDataProtectionP
         catch (System.Text.Json.JsonException) { return []; }   // unreadable: no groups, never every group
     }
 
-    /// <summary>Clears two-step sign-in so the person sets it up again at next sign-in, and signs them out.</summary>
+    /// <summary>
+    /// Clears two-step sign-in (authenticator app, passkeys and recovery codes) so the person sets it up again
+    /// at next sign-in, and signs them out.
+    /// </summary>
     public bool ResetMfa(long id) =>
-        Exec("UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_last_step = 0 WHERE id = $id; DELETE FROM sessions WHERE user_id = $id", ("$id", id)) > 0;
+        Exec("""
+            DELETE FROM user_passkeys WHERE user_id = $id; DELETE FROM user_recovery_codes WHERE user_id = $id; DELETE FROM sessions WHERE user_id = $id;
+            UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_last_step = 0 WHERE id = $id
+            """, ("$id", id)) > 0;
 
     public bool SetPassword(long id, string password) =>
         Exec("UPDATE users SET password_hash = $p, failed_logins = 0, locked_until = NULL WHERE id = $id; DELETE FROM sessions WHERE user_id = $id",
@@ -205,7 +224,8 @@ public sealed class AuthService(Database db, TimeProvider time, IDataProtectionP
         using var c = db.Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
-            SELECT s.user_id, u.username, u.role, s.stage, u.totp_secret IS NOT NULL, s.created_at, s.expires_at, u.scope
+            SELECT s.user_id, u.username, u.role, s.stage, (u.totp_secret IS NOT NULL OR EXISTS (SELECT 1 FROM user_passkeys p WHERE p.user_id = u.id)),
+              s.created_at, s.expires_at, u.scope
             FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $h
             """;
         cmd.Parameters.AddWithValue("$h", Secrets.Hash(token));
@@ -275,6 +295,148 @@ public sealed class AuthService(Database db, TimeProvider time, IDataProtectionP
         byte[]? Unprotect(int i) => r.IsDBNull(i) ? null : Convert.FromBase64String(_secrets.Unprotect(r.GetString(i)));
         return (Unprotect(0), Unprotect(1), r.GetInt64(2));
     }
+
+    /// <summary>Takes the authenticator app off an account (only when it has a passkey too: never the last way in).</summary>
+    public bool RemoveApp(long userId) =>
+        Exec("UPDATE users SET totp_secret = NULL, totp_pending = NULL WHERE id = $id AND EXISTS (SELECT 1 FROM user_passkeys WHERE user_id = $id)", ("$id", userId)) > 0;
+
+    /// <summary>The ways an account can do the second step of signing in.</summary>
+    public SignInMethods Methods(long userId)
+    {
+        using var c = db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT totp_secret IS NOT NULL,
+              (SELECT COUNT(*) FROM user_passkeys WHERE user_id = $id),
+              (SELECT COUNT(*) FROM user_recovery_codes WHERE user_id = $id AND used_at IS NULL)
+            FROM users WHERE id = $id
+            """;
+        cmd.Parameters.AddWithValue("$id", userId);
+        using var r = cmd.ExecuteReader();
+        return r.Read() ? new SignInMethods(r.GetBoolean(0), r.GetInt32(1), r.GetInt32(2)) : new SignInMethods(false, 0, 0);
+    }
+
+    // ---------- Passkeys ----------
+
+    public const int MaxPasskeys = 20;
+
+    /// <summary>The random id passkeys know this account by (never the username, which can change).</summary>
+    public byte[] PasskeyHandle(long userId)
+    {
+        using (var c = db.Open())
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "SELECT webauthn_handle FROM users WHERE id = $id";
+            cmd.Parameters.AddWithValue("$id", userId);
+            if (cmd.ExecuteScalar() is string existing && WebAuthn.FromBase64Url(existing) is { } bytes) return bytes;
+        }
+        var handle = RandomNumberGenerator.GetBytes(32);
+        Exec("UPDATE users SET webauthn_handle = $h WHERE id = $id AND webauthn_handle IS NULL", ("$id", userId), ("$h", WebAuthn.Base64Url(handle)));
+        return PasskeyHandle(userId);
+    }
+
+    public IReadOnlyList<PasskeyInfo> ListPasskeys(long userId)
+    {
+        using var c = db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id, name, credential_id, rp_id, created_at, last_used_at FROM user_passkeys WHERE user_id = $u ORDER BY id";
+        cmd.Parameters.AddWithValue("$u", userId);
+        using var r = cmd.ExecuteReader();
+        var list = new List<PasskeyInfo>();
+        while (r.Read()) list.Add(new PasskeyInfo(r.GetInt64(0), r.GetString(1), r.GetString(2), r.GetString(3), Date(r, 4)!.Value, Date(r, 5)));
+        return list;
+    }
+
+    /// <summary>Keeps a new passkey. False when the account has as many as it may, or the passkey is already someone's.</summary>
+    public bool AddPasskey(long userId, PasskeyKey key, string name, string rpId)
+    {
+        if (ListPasskeys(userId).Count >= MaxPasskeys) return false;
+        using var c = db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO user_passkeys (user_id, credential_id, public_key, alg, sign_count, name, rp_id, created_at)
+            VALUES ($u, $cid, $pk, $alg, $count, $name, $rp, $now) ON CONFLICT(credential_id) DO NOTHING
+            """;
+        cmd.Parameters.AddWithValue("$u", userId);
+        cmd.Parameters.AddWithValue("$cid", WebAuthn.Base64Url(key.CredentialId));
+        cmd.Parameters.AddWithValue("$pk", key.PublicKey);
+        cmd.Parameters.AddWithValue("$alg", key.Alg);
+        cmd.Parameters.AddWithValue("$count", (long)key.SignCount);
+        cmd.Parameters.AddWithValue("$name", name);
+        cmd.Parameters.AddWithValue("$rp", rpId);
+        cmd.Parameters.AddWithValue("$now", Iso(Now));
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    /// <summary>A passkey by the id the browser sends, with its owner.</summary>
+    public StoredPasskey? FindPasskey(string? credentialId)
+    {
+        if (string.IsNullOrEmpty(credentialId) || credentialId.Length > 1400) return null;
+        using var c = db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT p.id, p.user_id, u.username, p.public_key, p.alg, p.sign_count, p.rp_id, p.name
+            FROM user_passkeys p JOIN users u ON u.id = p.user_id WHERE p.credential_id = $cid
+            """;
+        cmd.Parameters.AddWithValue("$cid", credentialId);
+        using var r = cmd.ExecuteReader();
+        return r.Read()
+            ? new StoredPasskey(r.GetInt64(0), r.GetInt64(1), r.GetString(2), (byte[])r[3], r.GetInt32(4), (uint)r.GetInt64(5), r.GetString(6), r.GetString(7))
+            : null;
+    }
+
+    public void PasskeyUsed(long passkeyId, uint signCount) =>
+        Exec("UPDATE user_passkeys SET sign_count = $c, last_used_at = $now WHERE id = $id", ("$id", passkeyId), ("$c", (long)signCount), ("$now", Iso(Now)));
+
+    public bool RenamePasskey(long userId, long passkeyId, string name) =>
+        Exec("UPDATE user_passkeys SET name = $n WHERE id = $id AND user_id = $u", ("$id", passkeyId), ("$u", userId), ("$n", name)) > 0;
+
+    /// <summary>Removes a passkey, unless it's the account's last way to do the second step.</summary>
+    public bool RemovePasskey(long userId, long passkeyId) =>
+        Exec("""
+            DELETE FROM user_passkeys WHERE id = $id AND user_id = $u
+              AND ((SELECT totp_secret FROM users WHERE id = $u) IS NOT NULL OR (SELECT COUNT(*) FROM user_passkeys WHERE user_id = $u) > 1)
+            """, ("$id", passkeyId), ("$u", userId)) > 0;
+
+    // ---------- Recovery codes ----------
+
+    public const int RecoveryCodeCount = 10;
+
+    /// <summary>Ten new one-time codes, replacing any the account had. Shown once; only their hashes are kept.</summary>
+    public IReadOnlyList<string> NewRecoveryCodes(long userId)
+    {
+        var codes = Enumerable.Range(0, RecoveryCodeCount).Select(_ => Secrets.NewEnrollmentCode()).ToList();
+        using var c = db.Open();
+        using var tx = c.BeginTransaction();
+        using (var del = c.CreateCommand())
+        {
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM user_recovery_codes WHERE user_id = $u";
+            del.Parameters.AddWithValue("$u", userId);
+            del.ExecuteNonQuery();
+        }
+        foreach (var code in codes)
+        {
+            using var ins = c.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = "INSERT OR IGNORE INTO user_recovery_codes (user_id, code_hash) VALUES ($u, $h)";
+            ins.Parameters.AddWithValue("$u", userId);
+            ins.Parameters.AddWithValue("$h", RecoveryHash(code));
+            ins.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return codes;
+    }
+
+    /// <summary>Uses up one recovery code. True if it was one of the account's unused codes.</summary>
+    public bool UseRecoveryCode(long userId, string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code) || code.Length > 64) return false;
+        return Exec("UPDATE user_recovery_codes SET used_at = $now WHERE user_id = $u AND code_hash = $h AND used_at IS NULL",
+            ("$u", userId), ("$h", RecoveryHash(code)), ("$now", Iso(Now))) > 0;
+    }
+
+    private static string RecoveryHash(string code) => Secrets.Hash("recovery:" + Secrets.NormalizeEnrollmentCode(code));
 
     // ---------- API keys ----------
 

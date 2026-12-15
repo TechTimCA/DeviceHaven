@@ -7,12 +7,13 @@ namespace DeviceHaven.Server;
 /// Break-glass tools, run on the server from an administrator prompt. They
 /// work only for someone who can already open the server's locked-down data
 /// folder, so they add no new way in.
-///   DeviceHaven.Server.exe reset-admin --username tim
+///   DeviceHaven.Server.exe reset-admin --username alex
+///   DeviceHaven.Server.exe reset-mfa --username alex
 ///   DeviceHaven.Server.exe create-api-key --name "Backup script" --role viewer
 /// </summary>
 public static class ServerCli
 {
-    public static bool IsCommand(string arg) => arg is "reset-admin" or "create-api-key" or "setup-code" or "fingerprint" or "backup" or "restore" or "help" or "--help";
+    public static bool IsCommand(string arg) => arg is "reset-admin" or "reset-mfa" or "create-api-key" or "setup-code" or "fingerprint" or "backup" or "restore" or "help" or "--help";
 
     public static int Run(string[] args, IServiceProvider services)
     {
@@ -40,6 +41,22 @@ public static class ServerCli
                 store.Audit("server-console", "user.reset_from_server", name, "Password and two-step sign-in reset");
                 Console.WriteLine($"Account '{name}' reset. Temporary password: {password}");
                 Console.WriteLine("Sign in with it, set up two-step sign-in again, then change the password.");
+                return 0;
+            }
+
+            case "reset-mfa":
+            {
+                if (!options.TryGetValue("username", out var name))
+                {
+                    var people = users.ListUsers().Select(u => u.Username).ToList();
+                    Console.WriteLine(people.Count == 0 ? "There are no accounts yet." : $"Accounts: {string.Join(", ", people)}\nRun again with --username <name>.");
+                    return people.Count == 0 ? 0 : 2;
+                }
+                if (users.FindUserId(name) is not { } id) { Console.Error.WriteLine($"No account called '{name}'."); return 1; }
+                users.ResetMfa(id);
+                store.Audit("server-console", "user.mfa_reset_from_server", name, "Authenticator app, passkeys and recovery codes removed; password kept");
+                Console.WriteLine($"Two-step sign-in reset for '{name}'. Their password is unchanged.");
+                Console.WriteLine("Sign in with it and set up an authenticator app or a passkey again.");
                 return 0;
             }
 
@@ -115,7 +132,9 @@ public static class ServerCli
                     DeviceHaven Server tools (run from an administrator prompt):
                       setup-code                        The one-time code for creating the first admin from another PC
                       fingerprint                       The server's certificate fingerprint (agents need it)
-                      reset-admin --username <name>     New temporary password and two-step sign-in for that account
+                      reset-mfa --username <name>       Removes that account's authenticator app, passkeys and recovery codes;
+                                                        the password stays, and they set up two-step sign-in again
+                      reset-admin --username <name>     New temporary password and two-step sign-in, and makes the account an admin
                       backup --file <path> [--packages] An encrypted backup of the server (asks for a password)
                       restore --file <path>             Gets a backup ready; it's applied when the server next starts
                       create-api-key --name <name> [--role admin|viewer]

@@ -1,5 +1,5 @@
 #!/bin/sh
-# DeviceHaven Server tools: setup-code, fingerprint, reset-admin, create-api-key.
+# DeviceHaven Server tools: setup-code, fingerprint, reset-mfa, reset-admin, create-api-key.
 # Runs the server's own tool as the service account, so files keep the right owner.
 set -e
 if [ "$(id -u)" -ne 0 ]; then

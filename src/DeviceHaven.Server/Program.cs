@@ -47,6 +47,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(new Database(dataDirectory));
 builder.Services.AddSingleton<Store>();
 builder.Services.AddSingleton<AuthService>();
+builder.Services.AddSingleton<PasskeyChallenges>();
 builder.Services.AddSingleton<SetupCode>();
 
 // Alerts: Discord, Teams, webhooks (Home Assistant etc.) and email. Nothing is sent until you add a destination.

@@ -400,7 +400,7 @@
   });
   $('me-menu').addEventListener('click', (e) => { if (e.target.closest('.pop-item')) $('me-menu').hidden = true; });
   $('me-menu').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('me-menu').hidden = true; $('me-avatar').focus(); } });
-  $('me-password').addEventListener('click', () => openDrawer($('password-form'), 'Change your password'));
+  $('me-security').addEventListener('click', () => openSecurity());
 
   // ---------- Data shared by every page ----------
 
@@ -6862,9 +6862,9 @@
 
   // ---------- Signing in ----------
 
-  async function authCall(path, body) {
+  async function authCall(path, body, method) {
     const res = await fetch(`/api/auth/${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
+      method: method ?? (body === undefined ? 'GET' : 'POST'),
       headers: { 'Content-Type': 'application/json', 'X-DeviceHaven': '1' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -6874,7 +6874,9 @@
     return data;
   }
 
-  const authForms = ['f-setup', 'f-login', 'f-code', 'f-enroll'];
+  const authForms = ['f-setup', 'f-login', 'f-code', 'f-recovery', 'f-codes', 'f-enroll'];
+  // Passkeys work only at a named address (not an IP) and in a browser that has them.
+  let passkeysHere = false;
   function authShow(id, error) {
     $('shell').hidden = true;
     $('auth').hidden = false;
@@ -6889,6 +6891,8 @@
     let status;
     try { status = await authCall('status'); } catch (e) { authShow('f-login', e.message); return; }
     $('li-ms').hidden = !status.microsoft;
+    passkeysHere = !!status.passkeys && passkeySupported();
+    $('li-pk').hidden = !passkeysHere;
     // Back from Microsoft with a problem: say what it was, once.
     const params = new URLSearchParams(location.search);
     const msError = params.get('signin_error');
@@ -6900,7 +6904,7 @@
       authShow('f-setup');
       return;
     }
-    if (status.stage === 'code') { authShow('f-code'); return; }
+    if (status.stage === 'code') { showCode(status.methods); return; }
     if (status.stage === 'enroll') { await showEnroll(); return; }
     if (status.stage === 'done') { await enterConsole(); return; }
     authShow('f-login');
@@ -6911,33 +6915,157 @@
       const setup = await authCall('mfa/setup');
       $('en-qr').src = setup.qrPng;
       $('en-secret').textContent = setup.secret.replace(/(.{4})/g, '$1 ').trim();
+      $('en-pk-wrap').hidden = !passkeysHere;
       authShow('f-enroll');
     } catch (e) { authShow('f-login', e.message); }
   }
 
-  function next(stage) {
-    if (stage === 'code') authShow('f-code');
-    else if (stage === 'enroll') showEnroll();
-    else enterConsole();
+  /** Where to go after each sign-in step. r is the server's answer: { stage, methods?, recoveryCodes?, recoveryCodesLeft? }. */
+  function next(r) {
+    if (r.recoveryCodes) { showCodes(r.recoveryCodes); return; }
+    if (r.stage === 'code') showCode(r.methods);
+    else if (r.stage === 'enroll') showEnroll();
+    else enterConsole().then(() => {
+      if (r.recoveryCodesLeft != null && r.recoveryCodesLeft <= 3) {
+        toast(r.recoveryCodesLeft === 0
+          ? 'That was your last recovery code. Make new ones in Sign-in and security, under your name at the top right.'
+          : `You have ${plural(r.recoveryCodesLeft, 'recovery code')} left. Make new ones in Sign-in and security.`, 'info', true);
+      }
+    });
   }
+
+  /** The second step, offering each way this person has set up. */
+  function showCode(methods) {
+    const has = (m) => (methods ?? ['app']).includes(m);
+    $('co-app').hidden = !has('app');
+    $('co-code').required = has('app');
+    $('co-pk-wrap').hidden = !(has('passkey') && passkeysHere);
+    $('co-or').hidden = !has('app');
+    $('co-pk-away').hidden = !(has('passkey') && !passkeysHere);
+    $('co-pk-away').textContent = passkeySupported()
+      ? 'Your passkeys work when you open the console at its web address with a name, not an IP address.'
+      : 'This browser can\'t use passkeys. Try another browser, or use another way below.';
+    $('co-recovery').hidden = !has('recovery');
+    authShow('f-code');
+  }
+
+  // ---------- Passkeys in the browser ----------
+
+  const passkeySupported = () => !!(window.isSecureContext && window.PublicKeyCredential && navigator.credentials?.create);
+  function fromB64u(text) {
+    const b = text.replace(/-/g, '+').replace(/_/g, '/');
+    return Uint8Array.from(atob(b + '='.repeat((4 - (b.length % 4)) % 4)), (c) => c.charCodeAt(0));
+  }
+  function toB64u(buf) {
+    let t = '';
+    for (const b of new Uint8Array(buf)) t += String.fromCharCode(b);
+    return btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function passkeyProblem(e) {
+    if (e?.name === 'NotAllowedError' || e?.name === 'AbortError') return 'The passkey request was cancelled or timed out.';
+    if (e?.name === 'InvalidStateError') return 'That passkey is already added to your account.';
+    if (e?.name === 'SecurityError') return 'This browser won\'t use passkeys at this address. Open the console at its web address with a name.';
+    return e?.message || 'The passkey didn\'t work.';
+  }
+  /** Asks the browser for a passkey and returns what the server checks. */
+  async function passkeyGet(o) {
+    let c;
+    try {
+      c = await navigator.credentials.get({ publicKey: {
+        challenge: fromB64u(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: o.userVerification,
+        allowCredentials: o.allowCredentials.map((x) => ({ type: x.type, id: fromB64u(x.id) })),
+      } });
+    } catch (e) { throw new Error(passkeyProblem(e)); }
+    if (!c) throw new Error('No passkey was chosen.');
+    return { id: c.id, clientDataJson: toB64u(c.response.clientDataJSON), authenticatorData: toB64u(c.response.authenticatorData), signature: toB64u(c.response.signature) };
+  }
+  /** Makes a new passkey in the browser (Windows Hello, a phone, a password manager, a security key). */
+  async function passkeyCreate(o) {
+    let c;
+    try {
+      c = await navigator.credentials.create({ publicKey: {
+        ...o, challenge: fromB64u(o.challenge), user: { ...o.user, id: fromB64u(o.user.id) },
+        excludeCredentials: o.excludeCredentials.map((x) => ({ type: x.type, id: fromB64u(x.id) })),
+      } });
+    } catch (e) { throw new Error(passkeyProblem(e)); }
+    if (!c) throw new Error('No passkey was made.');
+    return { id: c.id, clientDataJson: toB64u(c.response.clientDataJSON), attestationObject: toB64u(c.response.attestationObject) };
+  }
+
+  async function passkeySignIn(form) {
+    try {
+      const options = await authCall('passkey/signin-options', {});
+      next(await authCall('passkey/signin', await passkeyGet(options)));
+    } catch (err) { authShow(form, err.message); }
+  }
+  $('li-passkey').addEventListener('click', () => passkeySignIn('f-login'));
+  $('co-passkey').addEventListener('click', () => passkeySignIn('f-code'));
+
+  $('en-passkey').addEventListener('click', async () => {
+    try {
+      const options = await authCall('passkey/register-options', {});
+      next(await authCall('passkey/register', { ...await passkeyCreate(options), name: null }));
+    } catch (err) { authShow('f-enroll', err.message); }
+  });
+
+  // ---------- Recovery codes ----------
+
+  $('co-recovery').addEventListener('click', () => authShow('f-recovery'));
+  $('rc-back').addEventListener('click', () => authShow('f-code'));
+  $('f-recovery').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { next(await authCall('recovery', { code: $('rc-code').value })); }
+    catch (err) { authShow('f-recovery', err.message); }
+    $('rc-code').value = '';
+  });
+
+  /** The list of new recovery codes, with Copy and Download. */
+  function codesBlock(codes, username) {
+    const text = () => [`DeviceHaven recovery codes for ${username} at ${location.host}`, `Made ${new Date().toLocaleString()}`,
+      'Each code signs you in once, instead of your authenticator app or passkey.', '', ...codes].join('\r\n');
+    return [
+      el('ol', { class: 'recovery-codes' }, ...codes.map((c) => el('li', {}, el('code', {}, c)))),
+      el('div', { class: 'row-actions left' },
+        el('button', { type: 'button', class: 'btn small', onclick: () => copyText(text(), 'Recovery codes') }, icon('copy', 'sm'), 'Copy'),
+        el('button', { type: 'button', class: 'btn small', onclick: () => saveText(text(), 'devicehaven-recovery-codes.txt') }, icon('download', 'sm'), 'Download')),
+    ];
+  }
+  function saveText(text, name) {
+    const a = el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })), download: name });
+    document.body.append(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+
+  let codesUser = '';
+  function showCodes(codes) {
+    const [list, actions] = codesBlock(codes, codesUser || 'you');
+    $('cs-list').replaceChildren(...list.children);
+    $('cs-actions').replaceChildren(...actions.children);
+    $('cs-saved').checked = false;
+    authShow('f-codes');
+  }
+  $('f-codes').addEventListener('submit', (e) => { e.preventDefault(); enterConsole(); });
 
   $('f-setup').addEventListener('submit', async (e) => {
     e.preventDefault();
     if ($('su-pass').value !== $('su-pass2').value) { authShow('f-setup', 'The two passwords don\'t match.'); return; }
-    try { next((await authCall('setup', { username: $('su-user').value, password: $('su-pass').value, setupCode: $('su-code').value.trim() || null })).stage); }
+    codesUser = $('su-user').value;
+    try { next(await authCall('setup', { username: $('su-user').value, password: $('su-pass').value, setupCode: $('su-code').value.trim() || null })); }
     catch (err) { authShow('f-setup', err.message); }
   });
 
   $('f-login').addEventListener('submit', async (e) => {
     e.preventDefault();
-    try { next((await authCall('login', { username: $('li-user').value, password: $('li-pass').value })).stage); }
+    codesUser = $('li-user').value;
+    try { next(await authCall('login', { username: $('li-user').value, password: $('li-pass').value })); }
     catch (err) { authShow('f-login', err.message); }
     $('li-pass').value = '';
   });
 
   $('f-code').addEventListener('submit', async (e) => {
     e.preventDefault();
-    try { next((await authCall('verify', { code: $('co-code').value })).stage); }
+    try { next(await authCall('verify', { code: $('co-code').value })); }
     catch (err) { authShow('f-code', err.message); }
     $('co-code').value = '';
   });
@@ -6946,7 +7074,7 @@
 
   $('f-enroll').addEventListener('submit', async (e) => {
     e.preventDefault();
-    try { next((await authCall('mfa/enroll', { code: $('en-code').value })).stage); }
+    try { next(await authCall('mfa/enroll', { code: $('en-code').value })); }
     catch (err) { authShow('f-enroll', err.message); }
     $('en-code').value = '';
   });
@@ -7154,7 +7282,7 @@
   }
 
   async function resetMfa(p) {
-    if (!await ask(`Reset two-step sign-in for ${p.username}?`, 'They set it up again with their phone the next time they sign in.', { ok: 'Reset two-step sign-in' })) return;
+    if (!await ask(`Reset two-step sign-in for ${p.username}?`, 'Their authenticator app, passkeys and recovery codes are removed. They set it up again the next time they sign in. Their password stays the same.', { ok: 'Reset two-step sign-in' })) return;
     await api(`users/${p.id}/reset-mfa`, { method: 'POST' });
     toast(`${p.username} will set up two-step sign-in again at their next sign-in.`, 'ok');
     loadPeople();
@@ -7204,6 +7332,166 @@
       closeDrawer();
     } catch (err) { toast(err.message, 'error'); }
   });
+
+  // ---------- Your own sign-in and security ----------
+  // Password, authenticator app, passkeys and recovery codes. Each change asks for the password again.
+
+  /** Asks for the password (and, for a new passkey, a name) in the confirm box. Resolves null when cancelled. */
+  function askPassword(title, text, { ok = 'Continue', danger = false, name = null } = {}) {
+    const pass = el('input', { type: 'password', autocomplete: 'current-password', 'aria-label': 'Your password' });
+    const nameBox = name === null ? null : el('input', { type: 'text', value: name, maxlength: '64', spellcheck: 'false' });
+    const done = ask(title, '', { ok, danger });
+    $('cf-text').replaceWith(el('div', { id: 'cf-text', class: 'cf-fields' },
+      text ? el('p', {}, text) : null,
+      nameBox ? el('label', {}, 'Name', nameBox, el('small', {}, 'So you can tell your passkeys apart, like "Work laptop" or "My phone".')) : null,
+      el('label', {}, 'Your password', pass)));
+    setTimeout(() => (nameBox ?? pass).focus(), 30);
+    for (const box of [pass, nameBox]) box?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('cf-ok').click(); } });
+    return done.then((yes) => {
+      $('cf-text').replaceWith(el('p', { id: 'cf-text' }));
+      return yes ? { password: pass.value, name: nameBox?.value.trim() || null } : null;
+    });
+  }
+
+  async function openSecurity() {
+    const body = el('div', { class: 'dest-form sec-panel' }, el('p', { class: 'muted' }, 'Loading…'));
+    openDrawer(body, 'Sign-in and security');
+    await drawSecurity(body);
+  }
+
+  async function drawSecurity(body, notice = null) {
+    let a;
+    try { a = await authCall('account'); } catch (e) { body.replaceChildren(el('p', { class: 'muted' }, e.message)); return; }
+    if (!inDrawer(body)) return;
+    const redraw = (n) => drawSecurity(body, n);
+    const attempt = async (work) => { try { await work(); } catch (e) { toast(e.message, 'error'); } };
+    const section = (iconName, title, status, ...rest) => el('section', { class: 'sec-block' },
+      el('div', { class: 'sec-head' }, icon(iconName), el('h3', {}, title), status ? el('span', { class: `pill ${status.cls}` }, status.text) : null),
+      ...rest);
+    const methods = (a.app ? 1 : 0) + a.passkeys.length;
+
+    // Password
+    const password = section('lock', 'Password', null,
+      el('p', { class: 'muted small' }, a.microsoft
+        ? 'This account is also linked to Microsoft. Signing in with Microsoft uses your organisation\'s own security; everything here is for signing in with your DeviceHaven password.'
+        : 'Changing it signs you out everywhere else.'),
+      el('div', { class: 'row-actions left' },
+        el('button', { type: 'button', class: 'btn small', onclick: () => openDrawer($('password-form'), 'Change your password') }, 'Change password')));
+
+    // Authenticator app
+    const appBlock = section('smartphone', 'Authenticator app', a.app ? { cls: 'ok', text: 'Set up' } : { cls: '', text: 'Not set up' },
+      el('p', { class: 'muted small' }, 'A 6-digit code from an app such as Microsoft Authenticator, Google Authenticator or 1Password.'));
+    const appActions = el('div', { class: 'row-actions left' },
+      el('button', { type: 'button', class: 'btn small', onclick: () => attempt(changeApp) }, a.app ? 'Move to a new phone or app' : 'Set up an app'),
+      a.app && a.passkeys.length ? el('button', { type: 'button', class: 'btn small ghost danger', onclick: () => attempt(removeApp) }, 'Remove') : null);
+    appBlock.append(appActions);
+
+    async function changeApp() {
+      const r = await askPassword(a.app ? 'Move to a new authenticator app?' : 'Set up an authenticator app?',
+        a.app ? 'Your current app keeps working until you enter a code from the new one.' : '', { ok: 'Continue' });
+      if (!r) return;
+      const setup = await authCall('account/app', { password: r.password });
+      const code = el('input', { inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '7', required: true });
+      const form = el('form', { class: 'sec-setup' },
+        el('p', { class: 'small' }, 'Scan this with the new app, then enter the code it shows.'),
+        el('img', { src: setup.qrPng, alt: 'QR code for your authenticator app', class: 'qr' }),
+        el('details', {}, el('summary', {}, 'Can\'t scan it?'), el('code', { class: 'wrap' }, setup.secret.replace(/(.{4})/g, '$1 ').trim())),
+        el('label', {}, 'Code from the app', code),
+        el('div', { class: 'row-actions left' },
+          el('button', { type: 'submit', class: 'btn primary small' }, 'Save'),
+          el('button', { type: 'button', class: 'btn small ghost', onclick: () => redraw() }, 'Cancel')));
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        attempt(async () => {
+          await authCall('account/app/confirm', { code: code.value });
+          toast(a.app ? 'Your new authenticator app is set up. The old one no longer works.' : 'Authenticator app set up.', 'ok');
+          redraw();
+        });
+      });
+      appActions.replaceWith(form);
+      code.focus();
+    }
+
+    async function removeApp() {
+      const r = await askPassword('Remove the authenticator app?', 'You\'ll use a passkey or a recovery code for the second step instead.', { ok: 'Remove app', danger: true });
+      if (!r) return;
+      await authCall('account/app/remove', { password: r.password });
+      toast('Authenticator app removed.', 'ok');
+      redraw();
+    }
+
+    // Passkeys
+    const canAdd = a.passkeysHere && passkeySupported();
+    const keys = a.passkeys.length
+      ? el('ul', { class: 'sec-list' }, ...a.passkeys.map((k) => el('li', {},
+        el('div', { class: 'grow' },
+          el('strong', {}, k.name),
+          el('div', { class: 'muted small' }, `Added ${ago(k.createdAt)} · Last used ${ago(k.lastUsedAt).toLowerCase()}`),
+          k.elsewhere ? el('div', { class: 'muted small' }, `Works at ${k.elsewhere}, not this address.`) : null),
+        el('button', { type: 'button', class: 'btn icon ghost small', title: 'Rename', 'aria-label': `Rename ${k.name}`, onclick: () => attempt(() => renameKey(k)) }, icon('pencil', 'sm')),
+        el('button', { type: 'button', class: 'btn icon ghost small', title: 'Remove', 'aria-label': `Remove ${k.name}`, onclick: () => attempt(() => removeKey(k)) }, icon('trash-2', 'sm')))))
+      : el('p', { class: 'muted small' }, 'None yet.');
+    const passkeys = section('fingerprint', 'Passkeys', a.passkeys.length ? { cls: 'ok', text: plural(a.passkeys.length, 'passkey') } : null,
+      el('p', { class: 'muted small' }, 'Sign in with Windows Hello, your phone, a password manager or a security key. A passkey that asks for your PIN, fingerprint or face signs you in without your password.'),
+      keys,
+      canAdd
+        ? el('div', { class: 'row-actions left' }, el('button', { type: 'button', class: 'btn small', onclick: () => attempt(addKey) }, icon('plus', 'sm'), 'Add a passkey'))
+        : el('p', { class: 'sec-note small' }, a.passkeysHere
+          ? 'This browser can\'t make passkeys. Try another browser.'
+          : `Passkeys need the console's web address with a name, not an IP address like ${a.address}. Open the console that way to add one.`));
+
+    async function addKey() {
+      const r = await askPassword('Add a passkey', '', { ok: 'Continue', name: defaultKeyName() });
+      if (!r) return;
+      const options = await authCall('passkey/register-options', { password: r.password });
+      await authCall('passkey/register', { ...await passkeyCreate(options), name: r.name });
+      toast('Passkey added.', 'ok');
+      redraw();
+    }
+    async function renameKey(k) {
+      const name = await askText('Rename passkey', 'Name', k.name);
+      if (!name || name === k.name) return;
+      await authCall(`account/passkeys/${k.id}`, { name }, 'PUT');
+      redraw();
+    }
+    async function removeKey(k) {
+      if (methods <= 1) { toast('This is your only way to do the second step of signing in. Add another passkey or an authenticator app first.', 'error'); return; }
+      const r = await askPassword(`Remove "${k.name}"?`, 'It won\'t sign you in to DeviceHaven any more. Delete it from the device or password manager too.', { ok: 'Remove passkey', danger: true });
+      if (!r) return;
+      await authCall(`account/passkeys/${k.id}/remove`, { password: r.password });
+      toast('Passkey removed.', 'ok');
+      redraw();
+    }
+
+    // Recovery codes
+    const left = a.recoveryCodesLeft;
+    const recovery = section('shield-check', 'Recovery codes',
+      left === 0 ? { cls: 'warn', text: 'None left' } : { cls: left <= 3 ? 'warn' : 'ok', text: `${left} left` },
+      el('p', { class: 'muted small' }, 'One-time codes for when you don\'t have your phone or passkey. Making new ones stops the old ones working.'),
+      el('div', { class: 'row-actions left' }, el('button', { type: 'button', class: 'btn small', onclick: () => attempt(newCodes) }, 'Make new codes')));
+
+    async function newCodes() {
+      const r = await askPassword('Make new recovery codes?', 'Your old codes stop working.', { ok: 'Make codes' });
+      if (!r) return;
+      const { recoveryCodes } = await authCall('account/recovery-codes', { password: r.password });
+      redraw({ codes: recoveryCodes });
+    }
+
+    const shown = notice?.codes ? el('section', { class: 'sec-block sec-codes' },
+      el('h3', {}, 'Your new recovery codes'),
+      el('p', { class: 'small' }, 'Save them somewhere safe now. They won\'t be shown again.'),
+      ...codesBlock(notice.codes, a.username)) : null;
+    body.replaceChildren(...[shown, password, appBlock, passkeys, recovery].filter(Boolean));
+  }
+
+  function defaultKeyName() {
+    const p = `${navigator.userAgentData?.platform ?? navigator.platform ?? ''}`.toLowerCase();
+    if (p.includes('win')) return 'Windows Hello';
+    if (p.includes('android')) return 'Android phone';
+    if (/iphone|ipad|ios/.test(p)) return 'iPhone';
+    if (p.includes('mac')) return 'Mac';
+    return 'Passkey';
+  }
 
   function syncPersonForm() {
     $('np-scope-wrap').hidden = $('np-role').value === 'admin';
