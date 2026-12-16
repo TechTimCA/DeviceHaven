@@ -3122,12 +3122,13 @@
   function policySummary(p) {
     const meta = policyMetaCache;
     const parts = meta.areas.map((a) => [a, meta.settings.filter((s) => s.area === a.id && p.settings[s.id] !== undefined).length]).filter(([, n]) => n);
+    if (p.custom?.length) parts.push([{ title: 'Registry' }, p.custom.length]);
     return parts.length ? el('span', { class: 'chips static' }, ...parts.map(([a, n]) => el('span', { class: 'pill tag' }, `${a.title} ${n}`)))
       : el('span', { class: 'muted' }, 'Nothing managed');
   }
 
   async function loadPolicies() {
-    const [meta, list, corrections] = await Promise.all([policyMeta(), api('policies'), api('policies/corrections'),
+    const [meta, list, corrections, conflicts] = await Promise.all([policyMeta(), api('policies'), api('policies/corrections'), api('policies/conflicts'),
       state.groups.length ? null : api('groups').then((g) => { state.groups = g; }),
       state.smartGroups ? null : api('smart-groups').then((g) => { state.smartGroups = g; }).catch(() => { state.smartGroups = []; })]);
     state.policies = list;
@@ -3140,8 +3141,8 @@
           onclick: (e) => { e.stopPropagation(); movePolicy(i, 1); } }, icon('arrow-down', 'sm'))) : null,
         el('span', { class: 'muted' }, String(i + 1))),
       el('td', {}, el('span', { class: 'name' }, p.name), p.description ? el('span', { class: 'sub-line' }, p.description) : null),
-      el('td', {}, p.targets.length ? p.targets.map((t) => t.name).join(', ') : el('span', { class: 'muted' }, 'No PCs yet')),
-      el('td', {}, policySummary(p)),
+      el('td', {}, policyTargetText(p.targets) || el('span', { class: 'muted' }, 'No PCs yet')),
+      el('td', {}, policySummary(p), p.conflicts?.length ? el('span', { class: 'sub-line warn' }, `${plural(p.conflicts.length, 'conflict')} with other policies`) : null),
       el('td', {}, statusBar(p)),
       el('td', { class: 'nowrap' }, ago(p.updatedAt), el('span', { class: 'sub-line' }, p.updatedBy)),
       el('td', { class: 'actions-cell' }, moreMenu([
@@ -3153,6 +3154,12 @@
         admin ? { label: 'Delete policy', icon: 'trash-2', danger: true, onclick: () => deletePolicy(p) } : null,
       ], `Actions for ${p.name}`))), () => (admin ? openPolicy(p) : openPolicyStatus(p)))));
     $('po-empty').hidden = list.length > 0;
+    $('po-conflicts-card').hidden = conflicts.length === 0;
+    $('po-conflicts').replaceChildren(...conflicts.map((c) => el('tr', {},
+      el('td', {}, el('strong', {}, c.title)),
+      el('td', {}, ...c.policies.map((x) => el('div', {}, x.id === c.winnerId ? el('span', { class: 'pill ok' }, 'Wins') : null, ' ', x.name, ': ',
+        el('span', { class: 'muted' }, policyValueText(policyDef(c.settingId), x.value))))),
+      el('td', {}, plural(c.pcs, 'PC')))));
     $('po-templates').replaceChildren(...meta.templates.map((t) => el('button', { type: 'button', class: 'type-card', onclick: () => openPolicy(null, t.id) },
       el('span', { class: 'item-icon' }, icon(t.id === 'blank' ? 'plus' : 'lock')), el('span', {}, el('strong', {}, t.name), el('span', { class: 'small muted' }, t.description)))));
     $('po-corrections').replaceChildren(...corrections.slice(0, 100).map((c) => el('tr', {},
@@ -3240,109 +3247,499 @@
       control.node);
   }
 
-  /** The editor. A new policy without a template starts by picking one. */
+  /** One registry value a setting writes, as regedit would show it. */
+  const regLine = (w) => el('div', { class: 'reg-line' },
+    el('code', { class: 'reg-path' }, w.path),
+    el('span', {}, el('code', {}, w.name), el('span', { class: 'muted' }, ` ${w.type} `), el('code', {}, w.data === '' ? '(empty)' : w.data)));
+
+  /** What a setting writes with a value, from the server, remembered. */
+  const policyWritesCache = new Map();
+  function policyWrites(id, value) {
+    const key = `${id}\n${value}`;
+    if (!policyWritesCache.has(key)) {
+      policyWritesCache.set(key, api('policy-settings/preview', { method: 'POST', body: JSON.stringify({ id, value }) })
+        .catch(() => { policyWritesCache.delete(key); return { problem: 'Couldn\'t check this value.' }; }));
+    }
+    return policyWritesCache.get(key);
+  }
+
+  /** The value box for a setting a policy manages: no "Not managed" here, you remove the setting instead. */
+  function settingInput(def, value) {
+    value ??= def.default;
+    if (def.kind === 'choice') {
+      const sel = el('select', { 'aria-label': def.title }, ...def.options.map((o) => el('option', { value: o.value }, o.label)));
+      sel.value = def.options.some((o) => o.value === value) ? value : def.options[0].value;
+      return { node: sel, get: () => sel.value };
+    }
+    if (def.kind === 'number') {
+      const n = el('input', { type: 'number', min: def.min, max: def.max, step: 1, value, 'aria-label': `${def.title} (${def.unit ?? 'number'})`, required: true });
+      return { node: el('span', { class: 'pol-inputs' }, n, el('span', { class: 'muted small' }, def.unit ?? '')), get: () => n.value.trim() };
+    }
+    if (def.kind === 'hours') {
+      const [a, b] = value.split('-');
+      const hour = (v, label) => {
+        const s = el('select', { 'aria-label': label }, ...Array.from({ length: 24 }, (_, i) => el('option', { value: String(i) }, hourText(i))));
+        s.value = String(Number(v));
+        return s;
+      };
+      const from = hour(a, `${def.title}: from`);
+      const to = hour(b, `${def.title}: to`);
+      return { node: el('span', { class: 'pol-inputs' }, from, el('span', { class: 'muted small' }, 'to'), to), get: () => `${from.value}-${to.value}` };
+    }
+    const t = el('input', { type: 'text', value, maxlength: def.maxLength, placeholder: def.default, 'aria-label': def.title, required: true,
+      class: def.maxLength <= 10 ? 'short' : 'text' });
+    return { node: t, get: () => t.value.trim() };
+  }
+
+  /** Everything about a setting in words: what it does, notes, which PCs it works on, what's allowed. */
+  function settingAbout(def, withHelp = true) {
+    return el('div', { class: 'pol-about' },
+      withHelp && def.help ? el('p', {}, def.help) : null,
+      def.note ? el('p', { class: 'muted' }, def.note) : null,
+      def.textHelp ? el('p', { class: 'muted' }, def.textHelp) : null,
+      el('dl', {},
+        el('dt', {}, 'Works on'), el('dd', {}, def.appliesTo),
+        def.kind === 'number' ? [el('dt', {}, 'Allowed'), el('dd', {}, `${def.min} to ${def.max} ${def.unit ?? ''}`.trim())] : null,
+        def.kind === 'hours' ? [el('dt', {}, 'Allowed'), el('dd', {}, 'Up to 18 hours apart')] : null,
+        def.conflictsWithUpdateControl ? [el('dt', {}, 'Skipped'), el('dd', {}, 'On PCs where DeviceHaven installs Windows updates itself (Windows Update control): Windows\' own automatic updates stay off there.')] : null,
+        el('dt', {}, 'Kept as'), el('dd', {}, 'Local Group Policy. People see it greyed out in Settings and can\'t change it; DeviceHaven puts it back if something does.')));
+  }
+
+  /** For a list setting, each choice and what it writes; for the others, what the default writes. */
+  function settingExamples(def) {
+    return el('div', { class: 'pol-examples' }, ...def.examples.map((x) => el('div', { class: 'pol-example' },
+      el('strong', {}, x.label),
+      x.values.length ? x.values.map(regLine) : el('span', { class: 'muted small' }, 'Writes nothing: Windows\' own behaviour.'))));
+  }
+
+  const policyTargetKey = (t) => `${t.kind}:${t.id ?? ''}`;
+  /** "Office, Kids except Reception-PC" */
+  function policyTargetText(targets) {
+    const inc = targets.filter((t) => !t.exclude).map((t) => t.name);
+    const exc = targets.filter((t) => t.exclude).map((t) => t.name);
+    if (!inc.length) return '';
+    return exc.length ? `${inc.join(', ')}, except ${exc.join(', ')}` : inc.join(', ');
+  }
+
+  /**
+   * The editor, in tabs like the image editor: Basics, Settings (only the ones you add, from a catalog
+   * with every setting explained), your own registry values, who it's for (with exclusions), and a review.
+   * A new policy without a template starts by picking one.
+   */
   async function openPolicy(p, templateId = null) {
     const meta = await policyMeta();
-    const form = el('form', { class: 'dest-form pol-form', novalidate: true });
     if (!p && !templateId) {
-      form.append(el('p', { class: 'muted' }, 'Start from one of these. You can change anything before saving.'),
+      const start = el('div', { class: 'pol-start' },
+        el('p', { class: 'muted' }, 'Start empty and add the settings you want, or start from one of these and change anything before saving.'),
         el('div', { class: 'type-grid' }, ...meta.templates.map((t) => el('button', { type: 'button', class: 'type-card', onclick: () => openPolicy(null, t.id) },
           el('span', { class: 'item-icon' }, icon(t.id === 'blank' ? 'plus' : 'lock')), el('span', {}, el('strong', {}, t.name), el('span', { class: 'small muted' }, t.description))))));
-      openDrawer(form, 'New policy', { wide: true });
+      openDrawer(start, 'New policy', { wide: true });
       return;
     }
+    if (!state.devices.length) state.devices = await api('devices').catch(() => []);
     const template = meta.templates.find((t) => t.id === templateId);
-    const values = { ...(p?.settings ?? template?.settings ?? {}) };
-    const name = el('input', { required: true, maxlength: 64, value: p?.name ?? (template && template.id !== 'blank' ? template.name : '') });
-    const description = el('input', { maxlength: 500, value: p?.description ?? '', placeholder: 'Optional: what it\'s for' });
-    // Each area folds away, with how many settings it manages; areas the policy uses start open.
-    const controls = new Map();
-    const areas = meta.areas.map((a) => {
-      const defs = meta.settings.filter((s) => s.area === a.id);
-      const count = el('span', { class: 'pill tag' });
-      const rows = defs.map((def) => {
-        const c = policyControl(def, values[def.id]);
-        controls.set(def.id, c);
-        const row = policyRow(def, c);
-        row.dataset.find = `${def.title} ${def.help} ${def.note ?? ''} ${a.title}`.toLowerCase();
-        return row;
-      });
-      const box = el('details', { class: 'pol-area' }, el('summary', {}, icon('chevron-right', 'sm'), a.title, count), el('p', { class: 'muted small' }, a.help), ...rows);
-      const recount = () => {
-        let n = 0;
-        defs.forEach((def, i) => { const on = controls.get(def.id).get() != null; rows[i].classList.toggle('managed', on); if (on) n++; });
-        count.textContent = n ? `${n} managed` : 'None managed';
-        count.className = n ? 'pill ok' : 'pill tag';
-        return n;
-      };
-      box.addEventListener('change', recount);
-      box.open = recount() > 0;
-      return { box, rows, recount };
-    });
-    const find = el('input', { type: 'search', placeholder: `Find a setting (${meta.settings.length} in ${meta.areas.length} areas)`, 'aria-label': 'Find a setting' });
-    const managedOnly = el('input', { type: 'checkbox' });
-    const filter = () => {
-      const term = find.value.trim().toLowerCase();
-      for (const a of areas) {
-        let shown = 0;
-        for (const r of a.rows) {
-          r.hidden = (term && !r.dataset.find.includes(term)) || (managedOnly.checked && !r.classList.contains('managed'));
-          if (!r.hidden) shown++;
-        }
-        a.box.hidden = shown === 0;
-        if (term || managedOnly.checked) a.box.open = shown > 0;
-      }
-    };
-    find.addEventListener('input', filter);
-    managedOnly.addEventListener('change', filter);
-    const search = el('div', { class: 'pol-search' }, find, el('label', { class: 'check nowrap' }, managedOnly, 'Only managed'),
-      el('button', { type: 'button', class: 'btn small ghost', onclick: () => { const open = !areas.every((a) => a.box.open); for (const a of areas) a.box.open = open; } }, 'Open or close all'));
+    const values = new Map(Object.entries(p?.settings ?? template?.settings ?? {}));
+    const custom = (p?.custom ?? []).map((c) => ({ ...c }));
+    const others = (state.policies ?? []).filter((x) => x.id !== p?.id);
 
-    // Who it's for.
-    const chosen = new Set((p?.targets ?? []).map((t) => `${t.kind}:${t.id ?? ''}`));
-    const every = el('input', { type: 'checkbox' });
-    every.checked = chosen.has('all:');
-    const box = (kind, id, label) => {
-      const b = el('input', { type: 'checkbox', value: `${kind}:${id}` });
-      b.checked = chosen.has(`${kind}:${id}`);
-      return el('label', { class: 'check' }, b, label);
-    };
-    const groupList = el('div', { class: 'check-list scroll' }, ...state.groups.map((g) => box('group', g.id, g.name)));
-    const smartList = el('div', { class: 'check-list scroll' }, ...(state.smartGroups ?? []).map((g) => box('smart', g.id, g.name)));
-    const syncEvery = () => { for (const b of [...groupList.querySelectorAll('input'), ...smartList.querySelectorAll('input')]) b.disabled = every.checked; };
-    every.addEventListener('change', syncEvery);
-    syncEvery();
-    const targets = el('fieldset', { class: 'toggles' }, el('legend', {}, 'For'),
-      el('label', { class: 'check' }, every, 'Every PC'),
-      el('div', { class: 'target-grid' },
-        el('div', {}, el('strong', { class: 'small' }, 'Groups'), groupList),
-        (state.smartGroups ?? []).length ? el('div', {}, el('strong', { class: 'small' }, 'Smart groups'), smartList) : null));
-
+    const form = el('form', { class: 'image-editor pol-editor', novalidate: true });
+    const wiz = el('div', { class: 'wiz' });
+    const panels = [
+      ['basics', 'info', 'Basics'], ['settings', 'sliders', 'Settings'], ['custom', 'file', 'Registry values'],
+      ['assign', 'users', 'Assignments'], ['review', 'circle-check', 'Review and save'],
+    ];
+    const counts = {};
+    const nav = el('nav', { class: 'wiz-nav', role: 'tablist', 'aria-label': 'Policy' }, ...panels.map(([id, ic, label]) => {
+      counts[id] = el('span', { class: 'count' });
+      return el('button', { type: 'button', role: 'tab', 'data-panel': id }, icon(ic), el('span', {}, label), counts[id]);
+    }));
+    const section = (id, title, lead, ...children) => el('section', { class: 'wiz-panel', 'data-panel': id }, el('h3', {}, title), el('p', { class: 'panel-lead' }, lead), ...children);
+    const next = el('button', { type: 'button', class: 'btn' }, 'Next', icon('chevron-right', 'sm'));
     const save = el('button', { type: 'submit', class: 'btn primary' }, p?.id ? 'Save changes' : 'Create policy');
-    form.append(
-      el('label', {}, 'Name', name),
-      el('label', {}, 'Description', description),
-      search,
-      ...areas.map((a) => a.box),
-      targets,
-      el('div', { class: 'row-actions' }, save, el('button', { type: 'button', class: 'btn', onclick: () => closeDrawer() }, 'Cancel')));
+
+    // ----- Basics -----
+    const name = el('input', { required: true, maxlength: 64, value: p?.name ?? (template && template.id !== 'blank' ? template.name : ''), placeholder: 'e.g. Finance laptops baseline' });
+    const description = el('input', { maxlength: 500, value: p?.description ?? '', placeholder: 'Optional: what it\'s for and who asked for it' });
+    const basics = section('basics', 'Basics', 'A policy is a set of Windows settings DeviceHaven keeps on the PCs it\'s assigned to, as Windows policy. It manages only the settings you add; everything else stays as the person using the PC left it.',
+      el('label', {}, 'Name', name), el('label', {}, 'Description', description),
+      el('div', { class: 'pol-how' }, el('h5', {}, 'How policies work'), el('ul', {},
+        el('li', {}, 'Each PC gets every policy assigned to it. When two set the same thing differently, the one higher in the Policies list wins, and the Policies page shows it as a conflict.'),
+        el('li', {}, 'Settings are written as local Group Policy, the same place a domain\'s Group Policy writes them. If something changes one on the PC, DeviceHaven puts it back and tells you.'),
+        el('li', {}, 'Removing a setting, or the policy, takes its values off the PCs again.'))));
+
+    // ----- Settings: the ones this policy manages -----
+    const inputs = new Map();
+    const configured = el('div', { class: 'pol-configured' });
+    const cfgFind = el('input', { type: 'search', placeholder: 'Find in this policy', 'aria-label': 'Find in this policy\'s settings' });
+    const addButton = () => el('button', { type: 'button', class: 'btn primary', onclick: openPicker }, icon('plus'), 'Add settings');
+    const cfgView = el('div', { class: 'pol-cfg-view' }, el('div', { class: 'pol-cfg-tools' }, addButton(), cfgFind), configured);
+    const pickerView = el('div', { class: 'pk', hidden: true });
+    const settingsPanel = section('settings', 'Settings', `Add settings from the catalog: ${meta.settings.length} Windows, Edge and Chrome settings, each with what it does, which PCs it works on and exactly what it writes.`,
+      cfgView, pickerView);
+    const keepValues = () => { for (const [id, c] of inputs) values.set(id, c.get()); };
+    const alsoSetBy = (id) => others.filter((x) => x.settings[id] !== undefined && x.settings[id] !== values.get(id));
+    function configuredCard(def) {
+      const input = settingInput(def, values.get(def.id));
+      inputs.set(def.id, input);
+      const writes = el('div', { class: 'pol-writes' }, el('span', { class: 'muted small' }, 'Checking…'));
+      let timer;
+      const card = el('div', { class: 'pol-cfg' });
+      const check = () => {
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+          const r = await policyWrites(def.id, input.get());
+          card.classList.toggle('invalid', !!r.problem);
+          writes.replaceChildren(...(r.problem ? [el('span', { class: 'bad-text small' }, r.problem)]
+            : r.values.length ? r.values.map(regLine) : [el('span', { class: 'muted small' }, 'Nothing: with this value Windows does its own thing, and DeviceHaven removes any value it set before.')]));
+        }, 200);
+      };
+      input.node.addEventListener('input', check);
+      input.node.addEventListener('change', check);
+      check();
+      const clash = alsoSetBy(def.id);
+      const more = el('details', { class: 'pol-more' }, el('summary', {}, 'About this setting'), settingAbout(def, false));
+      card.dataset.find = `${def.title} ${def.help} ${def.category} ${def.id}`.toLowerCase();
+      card.dataset.id = def.id;
+      card.append(...[
+        el('div', { class: 'pol-cfg-head' },
+          el('div', { class: 'pol-label' }, el('strong', {}, def.title), el('small', {}, def.help)),
+          el('div', { class: 'pol-control' }, input.node),
+          el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': `Remove ${def.title}`, title: 'Remove from this policy',
+            onclick: () => { inputs.delete(def.id); values.delete(def.id); keepValues(); drawConfigured(); } }, icon('x'))),
+        el('div', { class: 'pol-cfg-writes' }, el('span', { class: 'pol-cfg-what' }, 'Writes'), writes),
+        clash.length ? el('div', { class: 'finding warn small' }, icon('triangle-alert', 'sm'),
+          el('span', {}, `Also set by ${clash.map((x) => `${x.name} (${policyValueText(def, x.settings[def.id])})`).join(', ')}. On PCs both reach, the policy higher in the list wins.`)) : null,
+        more].filter(Boolean));
+      return card;
+    }
+    function drawConfigured() {
+      keepValues();
+      inputs.clear();
+      const defs = meta.settings.filter((d) => values.has(d.id));
+      counts.settings.textContent = defs.length || '';
+      if (!defs.length) {
+        configured.replaceChildren(el('div', { class: 'empty-state' }, icon('sliders'), el('strong', {}, 'No settings yet'),
+          el('span', {}, 'Add the settings this policy should enforce. Anything you don\'t add is left alone.')));
+        return;
+      }
+      configured.replaceChildren(...meta.areas.map((a) => [a, defs.filter((d) => d.area === a.id)]).filter(([, l]) => l.length).map(([a, list]) =>
+        el('section', { class: 'pol-cfg-area' }, el('h4', {}, a.title, el('span', { class: 'pill tag' }, String(list.length))), ...list.map(configuredCard))));
+      filterConfigured();
+    }
+    function filterConfigured() {
+      const term = cfgFind.value.trim().toLowerCase();
+      for (const area of configured.querySelectorAll('.pol-cfg-area')) {
+        let shown = 0;
+        for (const c of area.querySelectorAll('.pol-cfg')) { c.hidden = !!term && !c.dataset.find.includes(term); if (!c.hidden) shown++; }
+        area.hidden = shown === 0;
+      }
+    }
+    cfgFind.addEventListener('input', filterConfigured);
+
+    // The catalog picker: area and heading on the left, settings in the middle, everything about one on the right.
+    const findText = new Map(meta.settings.map((d) => [d.id, [d.title, d.help, d.note, d.category, d.id,
+      meta.areas.find((a) => a.id === d.area)?.title, ...d.examples.flatMap((x) => x.values.flatMap((v) => [v.path, v.name]))].join(' ').toLowerCase()]));
+    function openPicker() {
+      keepValues();
+      const picked = new Set();
+      let area = null;
+      let cat = null;
+      let focus = null;
+      const search = el('input', { type: 'search', placeholder: 'Search by name, description, or registry key or value name', 'aria-label': 'Search the settings catalog' });
+      const tree = el('nav', { class: 'pk-tree', 'aria-label': 'Areas' });
+      const list = el('div', { class: 'pk-list' });
+      const detail = el('div', { class: 'pk-detail' });
+      const status = el('span', { class: 'muted small' });
+      const add = el('button', { type: 'button', class: 'btn primary' });
+      const selectShown = el('button', { type: 'button', class: 'btn small ghost' }, 'Select all shown');
+      const matches = () => {
+        const term = search.value.trim().toLowerCase();
+        if (!term) return meta.settings;
+        const words = term.split(/\s+/);
+        // Settings whose name has the words come first, then those that only mention them.
+        const inTitle = (d) => words.every((w) => d.title.toLowerCase().includes(w));
+        const found = meta.settings.filter((d) => words.every((w) => findText.get(d.id).includes(w)));
+        return [...found.filter(inTitle), ...found.filter((d) => !inTitle(d))];
+      };
+      const shown = () => matches().filter((d) => (!area || d.area === area) && (!cat || d.category === cat));
+      const drawTree = () => {
+        const m = matches();
+        const item = (label, n, on, onclick, cls = '') => el('button', { type: 'button', class: `pk-node ${cls}`, 'aria-current': on ? 'true' : null, onclick },
+          el('span', {}, label), el('span', { class: 'count' }, String(n)));
+        tree.replaceChildren(item('All settings', m.length, !area, () => { area = null; cat = null; draw(); }),
+          ...meta.areas.flatMap((a) => {
+            const inArea = m.filter((d) => d.area === a.id);
+            if (!inArea.length) return [];
+            const cats = [...new Set(inArea.map((d) => d.category))];
+            return [item(a.title, inArea.length, area === a.id && !cat, () => { area = a.id; cat = null; draw(); }, 'area'),
+              ...(area === a.id && cats.length > 1 ? cats.map((c) => item(c, inArea.filter((d) => d.category === c).length, cat === c, () => { cat = c; draw(); }, 'cat')) : [])];
+          }));
+      };
+      const drawDetail = () => {
+        const def = meta.settings.find((d) => d.id === focus);
+        if (!def) { detail.replaceChildren(el('p', { class: 'muted small' }, 'Pick a setting to see what it does, which PCs it works on, and exactly what it writes for each choice.')); return; }
+        detail.replaceChildren(
+          el('div', { class: 'pk-crumb' }, `${meta.areas.find((a) => a.id === def.area)?.title} › ${def.category}`),
+          el('h4', {}, def.title), settingAbout(def),
+          el('h5', {}, def.kind === 'choice' ? 'Each choice writes' : 'What it writes'), settingExamples(def));
+      };
+      const draw = () => {
+        drawTree();
+        const items = shown();
+        list.replaceChildren(...(items.length ? items.map((d) => {
+          const have = values.has(d.id);
+          const box = el('input', { type: 'checkbox', 'aria-label': `Select ${d.title}` });
+          box.checked = have || picked.has(d.id);
+          box.disabled = have;
+          box.addEventListener('change', () => { if (box.checked) picked.add(d.id); else picked.delete(d.id); focus = d.id; drawCount(); drawDetail(); markFocus(); });
+          const row = el('div', { class: 'pk-item', 'data-id': d.id, onclick: (e) => { if (e.target !== box) { focus = d.id; drawDetail(); markFocus(); } } },
+            box, el('div', {}, el('strong', {}, d.title), el('small', {}, `${area ? '' : `${meta.areas.find((a) => a.id === d.area)?.title} › `}${d.category}`)),
+            have ? el('span', { class: 'pill ok' }, 'Added') : null);
+          return row;
+        }) : [el('p', { class: 'muted small pk-none' }, 'No settings match. Try fewer words, or add it as your own registry value on the Registry values tab.')]));
+        markFocus();
+        drawCount();
+      };
+      const markFocus = () => { for (const r of list.querySelectorAll('.pk-item')) r.classList.toggle('focus', r.dataset.id === focus); };
+      const drawCount = () => {
+        status.textContent = `${plural(shown().length, 'setting')} shown`;
+        add.textContent = picked.size ? `Add ${plural(picked.size, 'setting')}` : 'Add settings';
+        add.disabled = picked.size === 0;
+      };
+      selectShown.addEventListener('click', () => { for (const d of shown()) if (!values.has(d.id)) picked.add(d.id); draw(); });
+      search.addEventListener('input', () => { if (search.value.trim()) { area = null; cat = null; } draw(); });
+      const close = () => { pickerView.hidden = true; cfgView.hidden = false; wiz.classList.remove('picking'); };
+      add.addEventListener('click', () => {
+        for (const id of picked) values.set(id, meta.settings.find((d) => d.id === id).default);
+        close();
+        drawConfigured();
+        toast(`Added ${plural(picked.size, 'setting')}. Check each value, then save.`, 'ok');
+      });
+      pickerView.replaceChildren(
+        el('div', { class: 'pk-head' }, el('h4', {}, 'Add settings'), search),
+        el('div', { class: 'pk-body' }, tree, el('div', { class: 'pk-mid' }, el('div', { class: 'pk-mid-head' }, status, selectShown), list), detail),
+        el('div', { class: 'pk-foot' }, add, el('button', { type: 'button', class: 'btn', onclick: close }, 'Cancel')));
+      cfgView.hidden = true;
+      wiz.classList.add('picking');
+      pickerView.hidden = false;
+      form.closest('.drawer-body')?.scrollTo({ top: 0 });
+      draw();
+      drawDetail();
+      setTimeout(() => search.focus(), 30);
+    }
+
+    // ----- Your own registry values -----
+    const customList = el('div', { class: 'pol-custom' });
+    const regText = el('textarea', { class: 'mono', rows: 6, placeholder: 'Windows Registry Editor Version 5.00\n\n[HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Contoso\\App]\n"DisableUpdates"=dword:00000001\n"Server"="app.contoso.com"', 'aria-label': 'A .reg file\'s text' });
+    const regImport = el('details', { class: 'pol-more' }, el('summary', {}, 'Paste from a .reg file'),
+      el('p', { class: 'muted small' }, 'Values under the policy keys are added; anything else is listed as left out. Only DWORD and string values.'),
+      regText, el('div', { class: 'row-actions' }, el('button', { type: 'button', class: 'btn small', onclick: importReg }, 'Add these values')));
+    const isPolicyKey = (k) => /^software\\(policies|microsoft\\windows\\currentversion\\policies)\\/i.test(k);
+    function customCard(c) {
+      const field = (label, input, cls = '') => el('label', { class: cls }, label, input);
+      const bind = (input, key, fix = (v) => v) => { input.addEventListener('input', () => { c[key] = fix(input.value); check(); }); return input; };
+      const title = bind(el('input', { maxlength: 100, value: c.title ?? '', placeholder: 'e.g. Contoso app: no auto-update', required: true }), 'title');
+      const hive = el('select', {}, el('option', { value: 'm' }, 'Computer (HKLM)'), el('option', { value: 'u' }, 'Each user (HKCU)'));
+      hive.value = c.user ? 'u' : 'm';
+      hive.addEventListener('change', () => { c.user = hive.value === 'u'; check(); });
+      const key = bind(el('input', { value: c.key ?? '', placeholder: 'SOFTWARE\\Policies\\Contoso\\App', class: 'mono', required: true, spellcheck: 'false' }), 'key',
+        (v) => v.trim().replace(/^(HKLM|HKCU|HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER)\\/i, ''));
+      const valueName = bind(el('input', { maxlength: 128, value: c.name ?? '', placeholder: 'DisableUpdates', class: 'mono', required: true, spellcheck: 'false' }), 'name');
+      const type = el('select', {}, el('option', { value: 'DWORD' }, 'REG_DWORD (number)'), el('option', { value: 'SZ' }, 'REG_SZ (text)'));
+      type.value = c.type === 'SZ' ? 'SZ' : 'DWORD';
+      c.type = type.value;
+      type.addEventListener('change', () => { c.type = type.value; check(); });
+      const data = bind(el('input', { maxlength: 1024, value: c.data ?? '', placeholder: '1', class: 'mono', spellcheck: 'false' }), 'data');
+      const result = el('div', { class: 'pol-cfg-writes' });
+      const check = () => {
+        const problems = [];
+        if (c.key && !isPolicyKey(c.key)) problems.push('The key must be under SOFTWARE\\Policies or SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies, where Windows keeps policies.');
+        if (c.type === 'DWORD' && c.data !== '' && !/^\d+$/.test(c.data ?? '')) problems.push('A DWORD is a whole number from 0, e.g. 1.');
+        if (c.type === 'DWORD' && Number(c.data) > 4294967295) problems.push('A DWORD is at most 4294967295.');
+        card.classList.toggle('invalid', problems.length > 0);
+        result.replaceChildren(el('span', { class: 'pol-cfg-what' }, 'Writes'), problems.length ? el('span', { class: 'bad-text small' }, problems.join(' '))
+          : regLine({ path: `${c.user ? 'HKCU' : 'HKLM'}\\${c.key || '…'}`, name: c.name || '…', type: c.type === 'SZ' ? 'REG_SZ' : 'REG_DWORD', data: c.data ?? '' }));
+      };
+      const card = el('div', { class: 'pol-cfg custom' },
+        el('div', { class: 'pol-custom-grid' },
+          field('Name', title, 'span2'), field('Where', hive),
+          field('Key', key, 'span2'), field('Value name', valueName),
+          field('Type', type), field('Data', data, 'span2'),
+          el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': 'Remove this value', title: 'Remove',
+            onclick: () => { custom.splice(custom.indexOf(c), 1); drawCustom(); } }, icon('x'))),
+        result);
+      check();
+      return card;
+    }
+    function drawCustom() {
+      counts.custom.textContent = custom.length || '';
+      customList.replaceChildren(...(custom.length ? custom.map(customCard)
+        : [el('div', { class: 'empty-state' }, icon('file'), el('strong', {}, 'No registry values'),
+          el('span', {}, 'For anything the catalog doesn\'t have: an app\'s own policy values, or Windows policies from its ADMX files.'))]));
+    }
+    function importReg() {
+      let hiveUser = null;
+      let keyPath = null;
+      const left = [];
+      let added = 0;
+      for (const raw of regText.value.split(/\r?\n/)) {
+        const line = raw.trim();
+        const head = /^\[(-?)(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKLM|HKCU)\\(.+)\]$/i.exec(line);
+        if (head) { hiveUser = /CURRENT_USER|HKCU/i.test(head[2]); keyPath = head[1] ? null : head[3]; continue; }
+        const v = /^"((?:[^"\\]|\\.)*)"=(dword:([0-9a-f]{1,8})|"((?:[^"\\]|\\.)*)")$/i.exec(line);
+        if (!v || !keyPath) { if (line && !line.startsWith(';') && !/^Windows Registry Editor/i.test(line) && !line.startsWith('[')) left.push(line); continue; }
+        if (!isPolicyKey(keyPath)) { left.push(`${keyPath}\\${v[1]}`); continue; }
+        const unescape = (s) => s.replace(/\\(.)/g, '$1');
+        custom.push({ title: `${keyPath.split('\\').pop()}: ${unescape(v[1])}`.slice(0, 100), user: hiveUser, key: keyPath, name: unescape(v[1]),
+          type: v[3] ? 'DWORD' : 'SZ', data: v[3] ? String(parseInt(v[3], 16)) : unescape(v[4]) });
+        added++;
+      }
+      drawCustom();
+      regText.value = '';
+      regImport.open = false;
+      toast(`Added ${plural(added, 'value')}.${left.length ? ` Left out ${left.length}: ${left.slice(0, 3).join('; ')}${left.length > 3 ? '…' : ''}` : ''}`, left.length ? 'warn' : 'ok');
+    }
+    const customPanel = section('custom', 'Registry values', 'Your own policy values, for anything the catalog doesn\'t cover. They\'re written as local Group Policy, like the catalog\'s settings, and only under the policy keys (SOFTWARE\\Policies and SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies). If a catalog setting writes the same value on a PC, the catalog setting wins.',
+      el('div', { class: 'pol-cfg-tools' }, el('button', { type: 'button', class: 'btn', onclick: () => { custom.push({ title: '', user: false, key: '', name: '', type: 'DWORD', data: '1' }); drawCustom(); customList.lastElementChild?.querySelector('input')?.focus(); } }, icon('plus'), 'Add a value')),
+      regImport, customList);
+
+    // ----- Assignments: include and exclude -----
+    const chosen = new Map((p?.targets ?? template?.targets ?? []).map((t) => [policyTargetKey(t), t.exclude ? 'exclude' : 'include']));
+    const every = el('input', { type: 'checkbox' });
+    every.checked = chosen.get('all:') === 'include';
+    const pcs = state.devices.filter((d) => !d.revoked).sort((a, b) => a.hostname.localeCompare(b.hostname));
+    const kinds = [['group', 'Groups', state.groups.map((g) => [g.id, g.name])], ['smart', 'Smart groups', (state.smartGroups ?? []).map((g) => [g.id, g.name])],
+      ['device', 'PCs', pcs.map((d) => [d.id, d.hostname])]];
+    const boxes = { include: [], exclude: [] };
+    const targetColumn = (side) => {
+      const find = el('input', { type: 'search', placeholder: 'Find', 'aria-label': `Find a group or PC to ${side}` });
+      const lists = kinds.filter(([, , items]) => items.length).map(([kind, label, items]) => el('div', { class: 'pol-target-kind' }, el('h5', {}, label),
+        el('div', { class: 'check-list scroll' }, ...items.map(([id, text]) => {
+          const b = el('input', { type: 'checkbox', value: `${kind}:${id}` });
+          b.checked = chosen.get(`${kind}:${id}`) === side;
+          b.addEventListener('change', syncTargets);
+          boxes[side].push(b);
+          const row = el('label', { class: 'check' }, b, text);
+          row.dataset.find = text.toLowerCase();
+          return row;
+        }))));
+      find.addEventListener('input', () => { const t = find.value.trim().toLowerCase(); for (const r of col.querySelectorAll('label.check[data-find]')) r.hidden = !!t && !r.dataset.find.includes(t); });
+      const col = el('div', { class: `pol-target-col ${side}` }, find, ...lists);
+      return col;
+    };
+    const assignSummary = el('p', { class: 'pol-assign-summary' });
+    const includeCol = targetColumn('include');
+    const excludeCol = targetColumn('exclude');
+    function pickedTargets() {
+      const of = (side) => boxes[side].filter((b) => b.checked && !b.disabled).map((b) => { const [kind, id] = b.value.split(/:(.*)/s); return { kind, id, exclude: side === 'exclude' }; });
+      return [...(every.checked ? [{ kind: 'all' }] : of('include')), ...of('exclude')];
+    }
+    const targetName = (t) => (t.kind === 'all' ? 'Every PC' : kinds.find(([k]) => k === t.kind)[2].find(([id]) => String(id) === t.id)?.[1] ?? t.id);
+    function syncTargets() {
+      // The same group or PC can't be both: ticking one side greys it out on the other.
+      for (const b of boxes.include) b.disabled = every.checked || boxes.exclude.some((x) => x.value === b.value && x.checked);
+      for (const b of boxes.exclude) b.disabled = boxes.include.some((x) => x.value === b.value && x.checked && !every.checked);
+      const t = pickedTargets();
+      const inc = t.filter((x) => !x.exclude);
+      counts.assign.textContent = inc.length ? '' : '!';
+      assignSummary.replaceChildren(inc.length ? `Assigned to ${policyTargetText(t.map((x) => ({ ...x, name: targetName(x) })))}.`
+        : el('span', { class: 'bad-text' }, 'Not assigned to any PCs yet: it won\'t do anything until you include some.'));
+    }
+    every.addEventListener('change', syncTargets);
+    const assignPanel = section('assign', 'Assignments', 'Which PCs get this policy. Excluded groups and PCs never get it, even when an included group has them, the same as an Intune exclusion.',
+      assignSummary,
+      el('div', { class: 'pol-targets' },
+        el('div', {}, el('h4', {}, icon('circle-check', 'sm'), 'Include'), el('label', { class: 'check every' }, every, el('span', {}, 'Every PC', el('small', {}, 'Including PCs enrolled later.'))), includeCol),
+        el('div', {}, el('h4', {}, icon('ban', 'sm'), 'Exclude'), el('p', { class: 'muted small' }, 'For the PCs that must stay different: a kiosk, a test PC, the server room.'), excludeCol)));
+    syncTargets();
+
+    // ----- Review -----
+    const reviewBody = el('div', { class: 'pol-review' });
+    const reviewPanel = section('review', 'Review and save', 'Everything this policy will do, exactly as it will be written on the PCs.', reviewBody);
+    async function drawReview() {
+      keepValues();
+      const defs = meta.settings.filter((d) => values.has(d.id));
+      const targets = pickedTargets().map((t) => ({ ...t, name: targetName(t) }));
+      const rows = defs.map((def) => {
+        const writes = el('div', {}, el('span', { class: 'muted small' }, '…'));
+        policyWrites(def.id, values.get(def.id)).then((r) => writes.replaceChildren(...(r.problem ? [el('span', { class: 'bad-text small' }, r.problem)] : r.values.length ? r.values.map(regLine) : [el('span', { class: 'muted small' }, 'Nothing (Windows\' own behaviour)')])));
+        const clash = alsoSetBy(def.id);
+        return el('tr', {},
+          el('td', {}, el('strong', {}, def.title), el('span', { class: 'sub-line' }, `${meta.areas.find((a) => a.id === def.area)?.title} › ${def.category}`),
+            clash.length ? el('span', { class: 'sub-line warn-text' }, `Also set by ${clash.map((x) => x.name).join(', ')}`) : null),
+          el('td', {}, policyValueText(def, values.get(def.id))),
+          el('td', { class: 'wrap-cell' }, writes));
+      });
+      for (const c of custom) {
+        rows.push(el('tr', {}, el('td', {}, el('strong', {}, c.title || '(no name)'), el('span', { class: 'sub-line' }, 'Your own registry value')),
+          el('td', {}, c.data), el('td', { class: 'wrap-cell' }, regLine({ path: `${c.user ? 'HKCU' : 'HKLM'}\\${c.key}`, name: c.name, type: c.type === 'SZ' ? 'REG_SZ' : 'REG_DWORD', data: c.data }))));
+      }
+      const conflicts = p?.conflicts ?? [];
+      reviewBody.replaceChildren(...[
+        el('dl', { class: 'pol-review-facts' },
+          el('dt', {}, 'Name'), el('dd', {}, name.value.trim() || el('span', { class: 'bad-text' }, 'Give it a name on Basics')),
+          el('dt', {}, 'Assigned to'), el('dd', {}, targets.some((t) => !t.exclude) ? policyTargetText(targets) : el('span', { class: 'bad-text' }, 'No PCs yet')),
+          el('dt', {}, 'Manages'), el('dd', {}, `${plural(defs.length, 'setting')}${custom.length ? ` and ${plural(custom.length, 'registry value')}` : ''}`)),
+        conflicts.length ? el('div', { class: 'findings' }, ...conflicts.map((c) => el('div', { class: 'finding warn' }, icon('triangle-alert', 'sm'),
+          el('span', {}, `${c.title}: ${c.policies.map((x) => `${x.name} sets ${policyValueText(policyDef(c.settingId), x.value)}`).join(', ')} on ${plural(c.pcs, 'PC')}. ${c.policies.find((x) => x.id === c.winnerId)?.name} wins.`)))) : null,
+        rows.length ? simpleTable(['Setting', 'Value', 'Written on the PC'], rows)
+          : el('div', { class: 'empty-state' }, icon('sliders'), el('strong', {}, 'Nothing to manage yet'), el('span', {}, 'Add settings on the Settings tab.'))].filter(Boolean));
+    }
+
+    // ----- Tabs -----
+    const order = panels.map(([id]) => id);
+    const panelNodes = [basics, settingsPanel, customPanel, assignPanel, reviewPanel];
+    function show(id) {
+      for (const b of nav.querySelectorAll('[data-panel]')) b.setAttribute('aria-selected', String(b.dataset.panel === id));
+      for (const s of panelNodes) s.hidden = s.dataset.panel !== id;
+      next.hidden = id === 'review';
+      if (id === 'review') drawReview();
+      if (id === 'settings') drawConfigured();
+      form.closest('.drawer-body')?.scrollTo({ top: 0 });
+    }
+    nav.addEventListener('click', (e) => { const b = e.target.closest('[data-panel]'); if (b) show(b.dataset.panel); });
+    next.addEventListener('click', () => { const now = nav.querySelector('[aria-selected=true]')?.dataset.panel; show(order[Math.min(order.indexOf(now) + 1, order.length - 1)]); });
+
+    form.append(wiz);
+    wiz.append(nav, el('div', { class: 'wiz-panels' }, ...panelNodes,
+      el('div', { class: 'row-actions wiz-actions' }, save, next, el('button', { type: 'button', class: 'btn ghost', onclick: () => closeDrawer() }, 'Cancel'))));
+    drawConfigured();
+    drawCustom();
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const settings = {};
-      for (const [id, c] of controls) { const v = c.get(); if (v != null) settings[id] = v; }
-      const picked = every.checked ? [{ kind: 'all' }]
-        : [...form.querySelectorAll('.target-grid input:checked')].map((b) => { const [kind, id] = b.value.split(':'); return { kind, id }; });
+      if (!pickerView.hidden) return;
+      if (!name.value.trim()) { show('basics'); name.reportValidity(); return; }
+      keepValues();
+      const settings = Object.fromEntries(values);
+      const checks = await Promise.all(Object.entries(settings).map(async ([id, v]) => [id, await policyWrites(id, v)]));
+      const bad = checks.filter(([, r]) => r.problem);
+      if (bad.length) {
+        show('settings');
+        const card = configured.querySelector(`.pol-cfg[data-id="${bad[0][0]}"]`);
+        card?.scrollIntoView({ block: 'center' });
+        toast(`${policyDef(bad[0][0])?.title}: ${bad[0][1].problem}`, 'error');
+        return;
+      }
+      if (custom.some((c) => !c.title?.trim() || !c.key || !c.name)) {
+        show('custom');
+        toast('Give each registry value a name, a key and a value name.', 'error');
+        return;
+      }
+      const targets = pickedTargets();
       save.disabled = true;
       try {
         await api(p?.id ? `policies/${p.id}` : 'policies', { method: p?.id ? 'PUT' : 'POST',
-          body: JSON.stringify({ name: name.value, description: description.value, settings, targets: picked }) });
+          body: JSON.stringify({ name: name.value, description: description.value, settings, custom, targets }) });
       } catch { save.disabled = false; return; }
       closeDrawer();
-      toast(picked.length ? `Saved ${name.value.trim()}. Connected PCs apply it within a minute; the rest at their next check-in.`
-        : `Saved ${name.value.trim()}. It isn't for any PCs yet: tick Every PC or some groups.`, 'ok');
+      toast(targets.some((t) => !t.exclude) ? `Saved ${name.value.trim()}. Connected PCs apply it within a minute; the rest at their next check-in.`
+        : `Saved ${name.value.trim()}. It isn't assigned to any PCs yet: include some on Assignments.`, 'ok');
       loadPolicies();
     });
-    openDrawer(form, p?.id ? `Edit ${p.name}` : p?.copiedFrom ? `Copy of ${p.copiedFrom}` : template && template.id !== 'blank' ? `New policy from ${template.name}` : 'New policy', { wide: true });
+    openDrawer(form, p?.id ? `Edit ${p.name}` : p?.copiedFrom ? `Copy of ${p.copiedFrom}` : template && template.id !== 'blank' ? `New policy from ${template.name}` : 'New policy');
+    drawer?.panel.classList.add('xwide');
+    show(p?.id || template?.id === 'blank' ? (p?.id ? 'settings' : 'basics') : 'basics');
   }
 
   async function openPolicyStatus(p) {
@@ -3350,15 +3747,22 @@
     const rows = r.devices.map((d) => el('tr', {},
       el('td', {}, el('a', { href: `#device/${d.id}`, onclick: () => closeDrawer() }, d.hostname), el('span', { class: 'sub-line' }, d.group)),
       el('td', {}, el('span', { class: `pill ${policyStateClass[d.status] ?? ''}` }, d.statusText)),
-      el('td', { class: 'wrap-cell small' }, ...d.failed.map((f) => el('div', {}, f)), ...d.elsewhere.map((x) => el('div', { class: 'muted' }, x))),
+      el('td', { class: 'wrap-cell small' },
+        d.settings.length ? el('details', { class: 'pol-pc-settings' }, el('summary', {}, plural(d.settings.length, 'setting')),
+          el('ul', {}, ...d.settings.map((s) => el('li', {}, el('span', { class: `pill ${policyStateClass[s.state] ?? ''}` }, policyStateText[s.state] ?? s.state), ' ', s.title,
+            s.detail ? el('span', { class: 'sub-line' }, s.detail) : null)))) : null,
+        ...d.failed.map((f) => el('div', {}, f)), ...d.elsewhere.map((x) => el('div', { class: 'muted' }, x))),
       el('td', { class: 'nowrap' }, ago(d.lastSeen))));
     const node = el('div', {},
-      el('p', { class: 'muted' }, `For ${r.targets.length ? r.targets.map((t) => t.name).join(', ') : 'no PCs yet'}.`),
-      rows.length ? simpleTable(['PC', 'Status', 'Details', 'Last seen'], rows)
-        : el('div', { class: 'empty-state' }, icon('monitor'), el('strong', {}, 'No PCs yet'), el('span', {}, 'Pick groups for this policy in Edit.')),
+      el('p', { class: 'muted' }, r.targets.some((t) => !t.exclude) ? `Assigned to ${policyTargetText(r.targets)}.` : 'Not assigned to any PCs yet.'),
+      r.conflicts.length ? el('div', { class: 'findings' }, ...r.conflicts.map((c) => el('div', { class: 'finding warn' }, icon('triangle-alert', 'sm'),
+        el('span', {}, `${c.title}: ${c.policies.map((x) => `${x.name} sets ${policyValueText(policyDef(c.settingId), x.value)}`).join(', ')} on ${plural(c.pcs, 'PC')}. ${c.policies.find((x) => x.id === c.winnerId)?.name} wins.`)))) : null,
+      rows.length ? simpleTable(['PC', 'Status', 'Settings', 'Last seen'], rows)
+        : el('div', { class: 'empty-state' }, icon('monitor'), el('strong', {}, 'No PCs yet'), el('span', {}, 'Assign this policy to groups or PCs in Edit.')),
       isFullAdmin() && rows.length ? el('button', { type: 'button', class: 'btn', onclick: () => applyPolicyNow(p) }, icon('refresh-cw'), 'Apply now') : null);
     openDrawer(node, `${p.name}: status on each PC`, { wide: true });
   }
+  const policyStateText = { applied: 'Applied', corrected: 'Put back', failed: 'Failed', pending: 'Waiting', 'old-agent': 'Agent too old', skipped: 'Skipped', none: 'None' };
 
   $('po-new').addEventListener('click', () => openPolicy(null));
 
@@ -3437,11 +3841,11 @@
           : { label: 'Don\'t manage on this PC', icon: 'ban', onclick: () => setPcValue(d, id, null, draw) },
       ], `Actions for ${policyDef(id)?.title ?? id}`) : null);
       const rows = r.settings.map((s) => el('tr', {},
-        el('td', {}, policyDef(s.id)?.title ?? s.id),
+        el('td', {}, s.title ?? policyDef(s.id)?.title ?? s.id),
         el('td', {}, policyValueText(policyDef(s.id), s.value)),
         el('td', {}, s.fromPc ? el('span', { class: 'pill tag' }, 'This PC only') : s.source),
         el('td', {}, el('span', { class: `pill ${policyStateClass[s.state] ?? ''}` }, s.stateText), s.detail ? el('span', { class: 'sub-line' }, s.detail) : null),
-        el('td', { class: 'actions-cell' }, menu(s.id))));
+        el('td', { class: 'actions-cell' }, policyDef(s.id) ? menu(s.id) : null)));
       for (const o of r.overrides.filter((x) => x.notManaged)) {
         rows.push(el('tr', {},
           el('td', {}, policyDef(o.settingId)?.title ?? o.settingId),

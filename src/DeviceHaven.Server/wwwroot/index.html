@@ -1450,7 +1450,7 @@
       <!-- Scheduled jobs -->
       <section id="view-policies" class="view" hidden>
         <div class="page-head">
-          <div><h1>Policies</h1><p>Windows settings enforced on your PCs as Windows policy: screen lock, power, updates, privacy, browsers, security and sign-in. People see them greyed out and can't change them.</p></div>
+          <div><h1>Policies</h1><p>Windows settings enforced on your PCs as Windows policy, picked from a catalog of Windows, Edge and Chrome settings or your own registry values, and assigned to groups and PCs with exclusions. People see them greyed out and can't change them.</p></div>
           <div class="page-actions full-admin-only"><button type="button" class="btn primary" id="po-new"><svg class="i"><use href="#i-plus"/></svg>New policy</button></div>
         </div>
         <div class="tabs page-tabs" id="po-tabs" role="tablist" aria-label="Policies">
@@ -1460,12 +1460,19 @@
         </div>
         <div id="po-pane-list">
         <div class="card">
-          <div class="card-head"><div><h2>Your policies</h2><p class="muted small">When two policies reach the same PC and set the same thing, the one higher in this list wins. Settings a policy leaves as "Not managed" are up to the person using the PC.</p></div></div>
+          <div class="card-head"><div><h2>Your policies</h2><p class="muted small">When two policies reach the same PC and set the same thing differently, the one higher in this list wins. Settings a policy doesn't include are up to the person using the PC.</p></div></div>
           <div class="table-wrap"><table class="dense">
             <thead><tr><th>Order</th><th>Policy</th><th>For</th><th>Settings</th><th>Status on PCs</th><th>Changed</th><th></th></tr></thead>
             <tbody id="po-rows"></tbody>
           </table></div>
           <div id="po-empty" class="empty-state" hidden><svg class="i"><use href="#i-lock"/></svg><strong>No policies yet</strong><span>Start from one of these, then change anything you like before saving.</span><div class="type-grid full-admin-only" id="po-templates"></div></div>
+        </div>
+        <div class="card" id="po-conflicts-card" hidden>
+          <div class="card-head"><div><h2>Conflicts</h2><p class="muted small">Settings two or more policies set differently on the same PCs. The policy higher in the list above wins; move it, or take the setting out of one of them.</p></div></div>
+          <div class="table-wrap"><table class="dense">
+            <thead><tr><th>Setting</th><th>Policies and values</th><th>On</th></tr></thead>
+            <tbody id="po-conflicts"></tbody>
+          </table></div>
         </div>
         </div>
         <div id="po-pane-pcs" hidden>
