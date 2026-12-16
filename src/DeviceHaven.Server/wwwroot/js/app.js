@@ -299,6 +299,43 @@
   };
   const oldViews = { console: 'overview', messages: 'devices' };
 
+  // Each page belongs to one area of the left menu; an area with more than one page has its own menu beside the page.
+  const areaOf = {
+    overview: 'home', reports: 'reports', groups: 'groups',
+    devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'devices',
+    schedules: 'devices', automations: 'devices', add: 'devices', imaging: 'devices',
+    apps: 'apps', packages: 'apps',
+    security: 'security', defender: 'security', vulnerabilities: 'security', baselines: 'security',
+    approvals: 'admin', settings: 'admin', people: 'admin', audit: 'admin', backup: 'admin',
+  };
+  const areaNames = { home: 'Home', devices: 'Devices', apps: 'Apps', security: 'Endpoint security', reports: 'Reports', groups: 'Groups', admin: 'Administration' };
+
+  function showArea(navView) {
+    const area = areaOf[navView] ?? 'home';
+    document.querySelectorAll('.nav.portal a').forEach((a) => {
+      const on = a.dataset.area === area;
+      a.classList.toggle('active', on);
+      if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+    });
+    let group = null;
+    document.querySelectorAll('.area-group').forEach((g) => { g.hidden = g.dataset.area !== area; if (!g.hidden) group = g; });
+    $('area-menu').hidden = !group;
+    $('blade').classList.toggle('no-menu', !group);
+    let here = null;
+    document.querySelectorAll('.area-menu a').forEach((a) => {
+      const on = a.dataset.view === navView;
+      a.classList.toggle('active', on);
+      if (on) { a.setAttribute('aria-current', 'page'); here = a.querySelector('span').textContent.trim(); } else a.removeAttribute('aria-current');
+    });
+    const crumbs = [el('a', { href: '#overview' }, 'Home')];
+    if (area !== 'home') {
+      const top = document.querySelector(`.nav.portal a[data-area="${area}"]`);
+      crumbs.push(el('a', { href: top ? top.getAttribute('href') : `#${navView}` }, areaNames[area]));
+      if (here && here !== areaNames[area]) crumbs.push(el('span', {}, here));
+    }
+    $('crumbs').replaceChildren(...crumbs.flatMap((c, i) => (i ? [el('span', { class: 'sep', 'aria-hidden': 'true' }, '›'), c] : [c])));
+  }
+
   function show(hash) {
     let [view, arg] = hash.split(/[/?]/);
     view = oldViews[view] ?? view;
@@ -307,12 +344,7 @@
     closeMenu();
     if (view !== 'device') { closeLive(); pageDevice = null; }
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== `view-${view}`; });
-    const navView = view === 'device' ? 'devices' : view;
-    document.querySelectorAll('.nav a').forEach((a) => {
-      const on = a.dataset.view === navView;
-      a.classList.toggle('active', on);
-      if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
-    });
+    showArea(view === 'device' ? 'devices' : view);
     document.title = `${titles[view]} | DeviceHaven`;
     $('shell').classList.remove('nav-open');
     window.scrollTo(0, 0);
@@ -472,6 +504,8 @@
     $('nav-threats').hidden = threats === 0;
     $('nav-alerts').textContent = problems.length;
     $('nav-alerts').hidden = problems.length === 0;
+    $('top-alerts').textContent = problems.length;
+    $('top-alerts').hidden = problems.length === 0;
   }
 
   /** Admins and technicians can work on PCs; only admins change groups, configurations and settings. */

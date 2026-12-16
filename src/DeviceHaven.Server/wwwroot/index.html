@@ -205,82 +205,88 @@
 
 <!-- The console -->
 <div class="shell" id="shell" hidden>
-  <nav class="side" aria-label="Main">
-    <a class="brand" href="#overview">
-      <img src="img/app-icon.png" alt="" class="brand-icon">
-      <div><div class="brand-name">Device<span class="teal">Haven</span></div><div class="brand-sub">Endpoint management</div></div>
-    </a>
-    <div class="nav">
-      <div class="nav-group">
-        <a href="#overview" data-view="overview"><svg class="i"><use href="#i-layout-dashboard"/></svg>Overview</a>
-        <a href="#devices" data-view="devices"><svg class="i"><use href="#i-monitor"/></svg>Devices <span id="nav-devices" class="badge" hidden></span></a>
-        <a href="#alerts" data-view="alerts"><svg class="i"><use href="#i-bell"/></svg>Alerts <span id="nav-alerts" class="badge warn" hidden></span></a>
-      </div>
-      <div class="nav-group">
-        <div class="nav-title">Software</div>
-        <a href="#updates" data-view="updates"><svg class="i"><use href="#i-refresh-cw"/></svg>Updates <span id="nav-updates" class="badge" hidden></span></a>
-        <a href="#apps" data-view="apps"><svg class="i"><use href="#i-app-window"/></svg>Apps</a>
-        <a href="#packages" data-view="packages"><svg class="i"><use href="#i-package"/></svg>Packages</a>
-      </div>
-      <div class="nav-group">
-        <div class="nav-title">Security</div>
-        <a href="#security" data-view="security"><svg class="i"><use href="#i-shield-check"/></svg>Security score</a>
-        <a href="#vulnerabilities" data-view="vulnerabilities"><svg class="i"><use href="#i-bug"/></svg>Vulnerabilities <span id="nav-vulns" class="badge bad" hidden></span></a>
-        <a href="#defender" data-view="defender"><svg class="i"><use href="#i-shield"/></svg>Defender <span id="nav-threats" class="badge warn" hidden></span></a>
-        <a href="#groups" data-view="groups"><svg class="i"><use href="#i-layers"/></svg>Groups</a>
-        <a href="#policies" data-view="policies"><svg class="i"><use href="#i-lock"/></svg>Policies</a>
-        <a href="#configurations" data-view="configurations" class="full-admin-only"><svg class="i"><use href="#i-sliders"/></svg>Configurations</a>
-        <a href="#baselines" data-view="baselines"><svg class="i"><use href="#i-badge-check"/></svg>Baselines <span id="nav-drift" class="badge warn" hidden></span></a>
-      </div>
-      <div class="nav-group">
-        <div class="nav-title">Automation</div>
-        <a href="#scripts" data-view="scripts"><svg class="i"><use href="#i-square-terminal"/></svg>Scripts</a>
-        <a href="#schedules" data-view="schedules" class="full-admin-only"><svg class="i"><use href="#i-calendar-clock"/></svg>Schedules</a>
-        <a href="#automations" data-view="automations" class="full-admin-only"><svg class="i"><use href="#i-zap"/></svg>Automations</a>
-      </div>
-      <div class="nav-group">
-        <div class="nav-title">Deployment</div>
-        <a href="#imaging" data-view="imaging" class="full-admin-only"><svg class="i"><use href="#i-disc-3"/></svg>Imaging</a>
-        <a href="#add" data-view="add" class="full-admin-only"><svg class="i"><use href="#i-plus"/></svg>Add devices</a>
-      </div>
-      <div class="nav-group">
-        <div class="nav-title">Administration</div>
-        <a href="#reports" data-view="reports"><svg class="i"><use href="#i-chart-column"/></svg>Reports</a>
-        <a href="#settings" data-view="settings" class="full-admin-only"><svg class="i"><use href="#i-settings"/></svg>Agent settings</a>
-        <a href="#approvals" data-view="approvals" class="admin-only"><svg class="i"><use href="#i-check"/></svg>Approvals <span id="nav-approvals" class="badge" hidden></span></a>
-        <a href="#people" data-view="people" id="nav-people" hidden><svg class="i"><use href="#i-users"/></svg>Technicians</a>
-        <a href="#audit" data-view="audit" class="full-admin-only"><svg class="i"><use href="#i-scroll-text"/></svg>Audit log</a>
-        <a href="#backup" data-view="backup" class="full-admin-only"><svg class="i"><use href="#i-database-backup"/></svg>Backup and restore</a>
+  <header class="topbar">
+    <button type="button" class="btn icon ghost menu-toggle" id="menu-toggle" aria-label="Menu"><svg class="i"><use href="#i-menu"/></svg></button>
+    <a class="brand" href="#overview"><img src="img/app-icon.png" alt="" class="brand-icon"><span class="brand-name">Device<span class="teal">Haven</span> <span class="brand-sub">admin center</span></span></a>
+    <div class="gsearch" id="gsearch">
+      <svg class="i"><use href="#i-search"/></svg>
+      <input type="search" id="gsearch-input" placeholder="Search PCs by name or IP address" autocomplete="off" spellcheck="false" aria-label="Search PCs">
+      <kbd>/</kbd>
+      <div class="popover" id="gsearch-results" role="listbox" hidden></div>
+    </div>
+    <span class="grow"></span>
+    <span class="conn" id="conn">Connected</span>
+    <a class="btn icon ghost top-alerts" href="#alerts" aria-label="Alerts" title="Alerts"><svg class="i"><use href="#i-bell"/></svg><span id="top-alerts" class="badge warn" hidden></span></a>
+    <button type="button" id="theme" class="btn icon ghost" aria-label="Switch to dark mode" title="Switch theme"><svg class="i"><use href="#i-moon"/></svg></button>
+    <div class="user-menu">
+      <button type="button" class="avatar" id="me-avatar" aria-haspopup="menu" aria-expanded="false" aria-label="Your account"></button>
+      <div class="popover" id="me-menu" role="menu" hidden>
+        <div class="pop-head"><strong id="me-name"></strong><span class="muted small" id="me-role"></span></div>
+        <div class="pop-sep"></div>
+        <button type="button" class="pop-item" id="me-security" role="menuitem"><svg class="i sm"><use href="#i-key-round"/></svg>Sign-in and security</button>
+        <button type="button" class="pop-item" id="me-compact" role="menuitemcheckbox" aria-checked="false"><svg class="i sm"><use href="#i-list"/></svg>Compact lists</button>
+        <a class="pop-item admin-only" href="#people" role="menuitem"><svg class="i sm"><use href="#i-users"/></svg>Technicians</a>
+        <div class="pop-sep"></div>
+        <button type="button" class="pop-item" id="sign-out" role="menuitem"><svg class="i sm"><use href="#i-log-out"/></svg>Sign out</button>
       </div>
     </div>
-    <div class="side-foot"><svg class="i"><use href="#i-shield"/></svg><span>Self-hosted</span><span class="grow"></span><span id="version">v0.1</span></div>
-  </nav>
+  </header>
 
-  <div class="main-col">
-    <header class="topbar">
-      <button type="button" class="btn icon ghost menu-toggle" id="menu-toggle" aria-label="Menu"><svg class="i"><use href="#i-menu"/></svg></button>
-      <div class="gsearch" id="gsearch">
-        <svg class="i"><use href="#i-search"/></svg>
-        <input type="search" id="gsearch-input" placeholder="Search PCs by name or IP address" autocomplete="off" spellcheck="false" aria-label="Search PCs">
-        <kbd>/</kbd>
-        <div class="popover" id="gsearch-results" role="listbox" hidden></div>
+  <div class="frame">
+    <nav class="side" aria-label="Main">
+      <div class="nav portal">
+        <a href="#overview" data-area="home"><svg class="i"><use href="#i-layout-dashboard"/></svg><span>Home</span></a>
+        <a href="#devices" data-area="devices"><svg class="i"><use href="#i-monitor"/></svg><span>Devices</span></a>
+        <a href="#apps" data-area="apps"><svg class="i"><use href="#i-app-window"/></svg><span>Apps</span></a>
+        <a href="#security" data-area="security"><svg class="i"><use href="#i-shield-check"/></svg><span>Endpoint security</span></a>
+        <a href="#reports" data-area="reports"><svg class="i"><use href="#i-chart-column"/></svg><span>Reports</span></a>
+        <a href="#groups" data-area="groups"><svg class="i"><use href="#i-users"/></svg><span>Groups</span></a>
+        <a href="#approvals" data-area="admin" class="admin-only"><svg class="i"><use href="#i-settings"/></svg><span>Administration</span></a>
       </div>
-      <span class="grow"></span>
-      <span class="conn" id="conn">Connected</span>
-      <button type="button" id="theme" class="btn icon ghost" aria-label="Switch to dark mode" title="Switch theme"><svg class="i"><use href="#i-moon"/></svg></button>
-      <div class="user-menu">
-        <button type="button" class="avatar" id="me-avatar" aria-haspopup="menu" aria-expanded="false" aria-label="Your account"></button>
-        <div class="popover" id="me-menu" role="menu" hidden>
-          <div class="pop-head"><strong id="me-name"></strong><span class="muted small" id="me-role"></span></div>
-          <div class="pop-sep"></div>
-          <button type="button" class="pop-item" id="me-security" role="menuitem"><svg class="i sm"><use href="#i-key-round"/></svg>Sign-in and security</button>
-          <button type="button" class="pop-item" id="me-compact" role="menuitemcheckbox" aria-checked="false"><svg class="i sm"><use href="#i-list"/></svg>Compact lists</button>
-          <a class="pop-item admin-only" href="#people" role="menuitem"><svg class="i sm"><use href="#i-users"/></svg>Technicians</a>
-          <div class="pop-sep"></div>
-          <button type="button" class="pop-item" id="sign-out" role="menuitem"><svg class="i sm"><use href="#i-log-out"/></svg>Sign out</button>
+      <div class="side-foot"><svg class="i"><use href="#i-shield"/></svg><span>Self-hosted</span><span class="grow"></span><span id="version">v0.1</span></div>
+    </nav>
+
+    <div class="main-col">
+      <div class="crumbs" id="crumbs" aria-label="Breadcrumb"></div>
+      <div class="blade" id="blade">
+      <nav class="area-menu" id="area-menu" aria-label="Section">
+        <div class="area-group" data-area="devices">
+          <div class="area-title">Devices</div>
+          <a href="#devices" data-view="devices"><svg class="i"><use href="#i-monitor"/></svg><span>All devices</span> <span id="nav-devices" class="badge" hidden></span></a>
+          <a href="#alerts" data-view="alerts"><svg class="i"><use href="#i-bell"/></svg><span>Alerts</span> <span id="nav-alerts" class="badge warn" hidden></span></a>
+          <div class="nav-title">Manage devices</div>
+          <a href="#policies" data-view="policies"><svg class="i"><use href="#i-lock"/></svg><span>Policies</span></a>
+          <a href="#configurations" data-view="configurations" class="full-admin-only"><svg class="i"><use href="#i-sliders"/></svg><span>Configurations</span></a>
+          <a href="#scripts" data-view="scripts"><svg class="i"><use href="#i-square-terminal"/></svg><span>Scripts</span></a>
+          <a href="#updates" data-view="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates</span> <span id="nav-updates" class="badge" hidden></span></a>
+          <div class="nav-title">Automation</div>
+          <a href="#schedules" data-view="schedules" class="full-admin-only"><svg class="i"><use href="#i-calendar-clock"/></svg><span>Schedules</span></a>
+          <a href="#automations" data-view="automations" class="full-admin-only"><svg class="i"><use href="#i-zap"/></svg><span>Automations</span></a>
+          <div class="nav-title full-admin-only">Device onboarding</div>
+          <a href="#add" data-view="add" class="full-admin-only"><svg class="i"><use href="#i-plus"/></svg><span>Enrolment</span></a>
+          <a href="#imaging" data-view="imaging" class="full-admin-only"><svg class="i"><use href="#i-disc-3"/></svg><span>Imaging</span></a>
         </div>
-      </div>
-    </header>
+        <div class="area-group" data-area="apps">
+          <div class="area-title">Apps</div>
+          <a href="#apps" data-view="apps"><svg class="i"><use href="#i-app-window"/></svg><span>All apps</span></a>
+          <a href="#packages" data-view="packages"><svg class="i"><use href="#i-package"/></svg><span>Packages</span></a>
+        </div>
+        <div class="area-group" data-area="security">
+          <div class="area-title">Endpoint security</div>
+          <a href="#security" data-view="security"><svg class="i"><use href="#i-shield-check"/></svg><span>Security score</span></a>
+          <a href="#defender" data-view="defender"><svg class="i"><use href="#i-shield"/></svg><span>Defender</span> <span id="nav-threats" class="badge warn" hidden></span></a>
+          <a href="#vulnerabilities" data-view="vulnerabilities"><svg class="i"><use href="#i-bug"/></svg><span>Vulnerabilities</span> <span id="nav-vulns" class="badge bad" hidden></span></a>
+          <a href="#baselines" data-view="baselines"><svg class="i"><use href="#i-badge-check"/></svg><span>Security baselines</span> <span id="nav-drift" class="badge warn" hidden></span></a>
+        </div>
+        <div class="area-group" data-area="admin">
+          <div class="area-title">Administration</div>
+          <a href="#approvals" data-view="approvals" class="admin-only"><svg class="i"><use href="#i-check"/></svg><span>Approvals</span> <span id="nav-approvals" class="badge" hidden></span></a>
+          <a href="#settings" data-view="settings" class="full-admin-only"><svg class="i"><use href="#i-settings"/></svg><span>Agent settings</span></a>
+          <a href="#people" data-view="people" id="nav-people" hidden><svg class="i"><use href="#i-users"/></svg><span>Technicians</span></a>
+          <a href="#audit" data-view="audit" class="full-admin-only"><svg class="i"><use href="#i-scroll-text"/></svg><span>Audit log</span></a>
+          <a href="#backup" data-view="backup" class="full-admin-only"><svg class="i"><use href="#i-database-backup"/></svg><span>Backup and restore</span></a>
+        </div>
+      </nav>
 
     <main>
 
@@ -2370,6 +2376,8 @@
         </form>
       </div>
     </main>
+      </div>
+    </div>
   </div>
 </div>
 
