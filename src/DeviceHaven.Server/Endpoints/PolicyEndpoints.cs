@@ -7,6 +7,18 @@ namespace DeviceHaven.Server.Endpoints;
 
 public sealed record PolicyOrderRequest(IReadOnlyList<long>? Ids);
 
+/// <summary>Link a GPO to a place (kind root, group or smart; Id the group's), or change the link.</summary>
+public sealed record PolicyLinkRequest(string? Kind, string? Id, bool Enforced = false, bool Enabled = true);
+
+/// <summary>The order of the GPOs linked to one place (first: link order 1).</summary>
+public sealed record LinkOrderRequest(string? Kind, string? Id, IReadOnlyList<long>? Ids);
+
+/// <summary>Where a group sits (ParentId null: the top level) and whether it blocks inheritance.</summary>
+public sealed record GroupPlacementRequest(long? ParentId, bool BlockInheritance);
+
+/// <summary>The order of the groups beside each other under a parent.</summary>
+public sealed record GroupOrderRequest(long? ParentId, IReadOnlyList<long>? Ids);
+
 /// <summary>A setting and a value, to see what it would write.</summary>
 public sealed record PolicyPreviewRequest(string? Id, string? Value);
 
@@ -68,12 +80,37 @@ public static class PolicyEndpoints
         }
     }
 
-    private static List<PcView> Views(Store store, IReadOnlyList<DevicePolicy> policies, Func<DeviceSummary, bool>? which = null)
+    /// <summary>
+    /// Which GPOs reach which PCs, worked out once per request: the group tree, and each PC's smart groups and
+    /// GPOs in their order there (winner first).
+    /// </summary>
+    internal sealed class Reach(Store store)
+    {
+        private readonly Dictionary<Guid, IReadOnlySet<long>> _smart = [];
+        private readonly Dictionary<Guid, IReadOnlyList<RankedPolicy>> _ranked = [];
+        private IReadOnlyList<DevicePolicy>? _all;
+        public GroupTree Tree { get; } = store.GroupTree();
+        public Store Store => store;
+
+        public IReadOnlySet<long> SmartOf(Guid id) => _smart.TryGetValue(id, out var s) ? s : _smart[id] = store.SmartGroupsOf(id);
+
+        /// <summary>Every GPO a PC gets, winner first, with the link each comes through.</summary>
+        public IReadOnlyList<RankedPolicy> For(DeviceSummary d, IReadOnlyList<DevicePolicy> policies)
+        {
+            if (!ReferenceEquals(policies, _all)) { _all = policies; _ranked.Clear(); }
+            return _ranked.TryGetValue(d.Id, out var r) ? r : _ranked[d.Id] = store.PoliciesFor(d.Id, d.GroupId, SmartOf(d.Id), policies, Tree);
+        }
+
+        public bool Reaches(DevicePolicy p, DeviceSummary d) => store.PoliciesFor(d.Id, d.GroupId, SmartOf(d.Id), [p], Tree).Count > 0;
+    }
+
+    private static List<PcView> Views(Store store, IReadOnlyList<DevicePolicy> policies, Func<DeviceSummary, bool>? which = null, GroupTree? tree = null)
     {
         var states = store.ListDevicePolicyStates();
+        tree ??= store.GroupTree();
         return store.ListDevices().Where(d => !d.Revoked && (which?.Invoke(d) ?? true)).Select(d =>
         {
-            var (settings, payload) = store.ResolveDevicePolicy(d.Id, policies);
+            var (settings, payload) = store.ResolveDevicePolicy(d.Id, policies, tree);
             return new PcView(d, settings, payload, states.GetValueOrDefault(d.Id));
         }).ToList();
     }
@@ -99,16 +136,17 @@ public static class PolicyEndpoints
         };
     }
 
-    private static bool Reaches(DevicePolicy p, DeviceSummary d, Store store) => Store.PolicyReaches(p, d.Id, d.GroupId, store.SmartGroupsOf(d.Id));
-
-    /// <summary>Settings two or more policies set differently on the same PCs, with the winner (highest priority) on each.</summary>
-    internal static List<PolicyConflict> Conflicts(Store store, IReadOnlyList<DevicePolicy> policies)
+    /// <summary>
+    /// Settings two or more GPOs set differently on the same PCs, with the winner there (the GPO first in that PC's
+    /// order). Sides are in that order, each with its place in it (1 wins).
+    /// </summary>
+    internal static List<PolicyConflict> Conflicts(Store store, IReadOnlyList<DevicePolicy> policies, Reach? reach = null)
     {
+        reach ??= new Reach(store);
         var found = new Dictionary<string, (string Setting, string Title, List<DevicePolicy> Sides, Dictionary<long, string> Values, int Pcs)>(StringComparer.Ordinal);
         foreach (var d in store.ListDevices().Where(d => !d.Revoked))
         {
-            var smart = store.SmartGroupsOf(d.Id);
-            var mine = policies.Where(p => Store.PolicyReaches(p, d.Id, d.GroupId, smart)).OrderBy(p => p.Priority).ThenBy(p => p.Id).ToList();
+            var mine = reach.For(d, policies).Select(x => x.Policy).ToList();
             if (mine.Count < 2) continue;
             var settings = mine.SelectMany(p => p.Settings.Select(kv => (Id: kv.Key, Title: PolicySettings.Find(kv.Key)?.Title ?? kv.Key, Value: Describe(PolicySettings.Find(kv.Key)!, kv.Value), Policy: p)))
                 .Concat(mine.SelectMany(p => (p.Custom ?? []).Select(c => (Id: c.SettingId, Title: $"{c.Title} (custom)", Value: $"{c.Type} {c.Data}", Policy: p))));
@@ -123,7 +161,7 @@ public static class PolicyEndpoints
             }
         }
         return found.Values.Select(c => new PolicyConflict(c.Setting, c.Title,
-            c.Sides.Select(p => new PolicyConflictSide(p.Id, p.Name, p.Priority, c.Values[p.Id])).ToList(), c.Sides[0].Id, c.Pcs))
+            c.Sides.Select((p, i) => new PolicyConflictSide(p.Id, p.Name, i + 1, c.Values[p.Id])).ToList(), c.Sides[0].Id, c.Pcs))
             .OrderBy(c => c.Title, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
@@ -167,18 +205,21 @@ public static class PolicyEndpoints
         admin.MapGet("/policies", (Store store) =>
         {
             var policies = store.ListDevicePolicies();
-            var views = Views(store, policies);
+            var reach = new Reach(store);
+            var views = Views(store, policies, tree: reach.Tree);
             var names = Names.Of(store);
-            var conflicts = Conflicts(store, policies);
+            var conflicts = Conflicts(store, policies, reach);
             return policies.Select(p =>
             {
                 var mine = views.Select(v => (v, s: v.Settings.Where(e => e.PolicyId == p.Id).ToList()))
-                    .Where(x => Reaches(p, x.v.Device, store)).ToList();
+                    .Where(x => reach.For(x.v.Device, policies).Any(r => r.Policy.Id == p.Id)).ToList();
                 var overall = mine.Select(x => x.s.Count == 0 ? States.Applied : x.v.Overall(x.s)).ToList();
                 return new
                 {
-                    p.Id, p.Name, p.Description, p.Priority, p.Settings, p.Custom, p.UpdatedAt, p.UpdatedBy,
+                    p.Id, p.Name, p.Description, p.Priority, p.Settings, p.Custom, p.UpdatedAt, p.UpdatedBy, p.Status,
+                    StatusText = StatusText(p.Status),
                     Targets = p.Targets.Select(t => Target(t, names)).ToList(),
+                    Links = Links(p, reach.Tree), LinkedTo = LinkNames(p, reach.Tree), AppliesTo = FilterNames(p, names),
                     Conflicts = conflicts.Where(c => c.Policies.Any(x => x.Id == p.Id)).ToList(),
                     Counts = new
                     {
@@ -197,7 +238,8 @@ public static class PolicyEndpoints
             var policies = store.ListDevicePolicies();
             if (policies.FirstOrDefault(p => p.Id == id) is not { } p) return Results.NotFound();
             var names = Names.Of(store);
-            var views = Views(store, policies, d => Reaches(p, d, store));
+            var reach = new Reach(store);
+            var views = Views(store, policies, d => reach.For(d, policies).Any(r => r.Policy.Id == p.Id), reach.Tree);
             var devices = views.Select(v =>
             {
                 var mine = v.Settings.Where(e => e.PolicyId == p.Id).ToList();
@@ -210,18 +252,23 @@ public static class PolicyEndpoints
                     .ToList();
                 var failed = mine.Where(e => v.SettingState(e) == States.Failed)
                     .Select(e => $"{Title(e.Id, p)}: {v.SettingDetail(e)}").ToList();
+                var ranked = reach.For(v.Device, policies);
+                var at = ranked.Select((r, i) => (r, i)).First(x => x.r.Policy.Id == p.Id);
                 return new
                 {
                     v.Device.Id, Hostname = v.Device.DisplayName ?? v.Device.Hostname, Group = v.Device.GroupName ?? "Everyone", v.Device.LastSeen,
                     Status = state, StatusText = StateText(state), Failed = failed, Elsewhere = elsewhere,
+                    Through = LinkText(at.r), Rank = at.i + 1, Of = ranked.Count,
                     Settings = mine.Select(e => new { e.Id, Title = Title(e.Id, p), State = v.SettingState(e), Detail = v.SettingDetail(e) }).ToList(),
                 };
             }).OrderBy(d => d.Status switch { States.Failed => 0, States.OldAgent => 1, States.Pending => 2, _ => 3 }).ThenBy(d => d.Hostname, StringComparer.OrdinalIgnoreCase).ToList();
             return Results.Ok(new
             {
-                p.Id, p.Name, p.Description, p.Priority, p.Settings, p.Custom, p.UpdatedAt, p.UpdatedBy,
+                p.Id, p.Name, p.Description, p.Priority, p.Settings, p.Custom, p.UpdatedAt, p.UpdatedBy, p.Status,
+                StatusText = StatusText(p.Status),
                 Targets = p.Targets.Select(t => Target(t, names)).ToList(), Devices = devices,
-                Conflicts = Conflicts(store, policies).Where(c => c.Policies.Any(x => x.Id == p.Id)).ToList(),
+                Links = Links(p, reach.Tree), LinkedTo = LinkNames(p, reach.Tree), AppliesTo = FilterNames(p, names),
+                Conflicts = Conflicts(store, policies, reach).Where(c => c.Policies.Any(x => x.Id == p.Id)).ToList(),
             });
         });
 
@@ -267,10 +314,10 @@ public static class PolicyEndpoints
             var policies = store.ListDevicePolicies();
             var corrected = store.ListPolicyCorrections(30).GroupBy(c => c.DeviceId).ToDictionary(g => g.Key, g => g.Count());
             var overrides = store.ListPolicyOverrideCounts();
-            return Views(store, policies).Select(v =>
+            var reach = new Reach(store);
+            return Views(store, policies, tree: reach.Tree).Select(v =>
             {
                 var status = v.Overall(v.Settings);
-                var smart = store.SmartGroupsOf(v.Device.Id);
                 return new
                 {
                     v.Device.Id, Hostname = v.Device.DisplayName ?? v.Device.Hostname, Group = v.Device.GroupName ?? "Everyone", v.Device.LastSeen,
@@ -280,7 +327,7 @@ public static class PolicyEndpoints
                     OwnValues = overrides.GetValueOrDefault(v.Device.Id),
                     Corrected = corrected.GetValueOrDefault(v.Device.Id),
                     CheckedAt = v.State?.Report?.At,
-                    Policies = policies.Where(p => Store.PolicyReaches(p, v.Device.Id, v.Device.GroupId, smart)).Select(p => p.Name).ToList(),
+                    Policies = reach.For(v.Device, policies).Select(r => r.Policy.Name).ToList(),
                 };
             }).OrderBy(d => d.Status switch { States.Failed => 0, States.OldAgent => 1, States.Pending => 2, States.Applied => 3, _ => 4 })
               .ThenBy(d => d.Hostname, StringComparer.OrdinalIgnoreCase).ToList();
@@ -310,10 +357,9 @@ public static class PolicyEndpoints
         {
             if (store.ListDevices().FirstOrDefault(d => d.Id == id && !d.Revoked) is not { } device) return Results.NotFound();
             var policies = store.ListDevicePolicies();
-            var view = Views(store, policies, d => d.Id == id).Single();
+            var reach = new Reach(store);
+            var view = Views(store, policies, d => d.Id == id, reach.Tree).Single();
             var overrides = store.GetPolicyOverrides(id);
-            var (groupId, _, _) = store.GetDeviceGroup(id);
-            var smart = store.SmartGroupsOf(id);
             var settings = view.Settings.Select(e => new
             {
                 e.Id, e.Value, Title = Title(e.Id, policies), Source = e.FromPc ? "This PC's own value" : e.PolicyName, e.PolicyId, e.FromPc,
@@ -324,12 +370,14 @@ public static class PolicyEndpoints
                 Status = view.Overall(view.Settings),
                 StatusText = StateText(view.Overall(view.Settings)),
                 CheckedAt = view.State?.Report?.At,
-                Policies = policies.Where(p => Store.PolicyReaches(p, id, groupId, smart)).Select(p => new { p.Id, p.Name, p.Priority }).ToList(),
+                Policies = reach.For(device, policies).Select((r, i) => new { r.Policy.Id, r.Policy.Name, Priority = i + 1, Through = LinkText(r), r.Link.Enforced }).ToList(),
                 Settings = settings,
                 Overrides = overrides.Select(o => new { o.SettingId, o.Value, NotManaged = o.Value is null, o.SetAt, o.SetBy }).ToList(),
                 Corrections = store.ListPolicyCorrections(30, id).Select(c => new { Setting = PolicySettings.Find(c.SettingId)?.Title ?? c.SettingId, c.At }).ToList(),
             });
         });
+
+        MapGroupPolicy(admin);
 
         admin.MapPut("/devices/{id:guid}/policy/{setting}", (Guid id, string setting, PolicyOverrideRequest request, Store store, LiveHub live) =>
         {
@@ -392,8 +440,7 @@ public static class PolicyEndpoints
         var lines = PolicySettings.All.Where(d => p.Settings.ContainsKey(d.Id)).Select(d => $"{d.Title}: {Describe(d, p.Settings[d.Id])}")
             .Concat((p.Custom ?? []).Select(c => $"{c.Title} (custom): {CustomText(c)}")).ToList();
         if (lines.Count == 0) lines.Add("No settings");
-        lines.Add($"For: {TargetNames(p, store)}");
-        return lines;
+        return [.. lines, .. ScopeLines(p, store)];
     }
 
     /// <summary>What changed, a line each: "Lock after no use: 10 minutes → 15 minutes".</summary>
@@ -418,9 +465,16 @@ public static class PolicyEndpoints
             if (was == now) continue;
             lines.Add($"{(now ?? was)!.Title} (custom): {(was is null ? "not set" : CustomText(was))} → {(now is null ? "removed" : CustomText(now))}");
         }
-        var (whoBefore, whoAfter) = (TargetNames(before, store), TargetNames(after, store));
-        if (whoBefore != whoAfter) lines.Add($"For: {whoBefore} → {whoAfter}");
+        var (scopeBefore, scopeAfter) = (ScopeLines(before, store), ScopeLines(after, store));
+        foreach (var label in new[] { "Linked to", "Applies to", "Excluded", "GPO status" })
+        {
+            var a = scopeBefore.FirstOrDefault(l => l.StartsWith(label + ": ", StringComparison.Ordinal))?[(label.Length + 2)..];
+            var b = scopeAfter.FirstOrDefault(l => l.StartsWith(label + ": ", StringComparison.Ordinal))?[(label.Length + 2)..];
+            if (a != b) lines.Add($"{label}: {a ?? Default(label)} → {b ?? Default(label)}");
+        }
         return lines;
+
+        static string Default(string label) => label switch { "Linked to" => "nowhere", "GPO status" => StatusText(GpoStatus.Enabled), _ => "none" };
     }
 
     /// <summary>A history entry's lines. Entries from before 0.13.115 kept a policy's settings on one line, split by "; ".</summary>
@@ -441,17 +495,209 @@ public static class PolicyEndpoints
     private static string Title(string id, IEnumerable<DevicePolicy> policies) =>
         PolicySettings.Find(id)?.Title ?? policies.SelectMany(x => x.Custom ?? []).FirstOrDefault(c => c.SettingId == id)?.Title ?? id;
 
-    private static string TargetNames(DevicePolicy p, Store store)
+    /// <summary>Where a GPO is linked, its filters and status, a line each ("Linked to: Every PC, Sales (enforced)").</summary>
+    private static List<string> ScopeLines(DevicePolicy p, Store store)
     {
-        if (!p.Targets.Any(t => !t.Exclude)) return "no PCs";
+        var tree = store.GroupTree();
         var names = Names.Of(store);
-        var text = string.Join(", ", p.Targets.Where(t => !t.Exclude).Select(t => TargetName(t, names)).Order(StringComparer.OrdinalIgnoreCase));
+        var lines = new List<string> { $"Linked to: {(p.Linked.Count == 0 ? "nowhere" : LinkNames(p, tree))}" };
+        if (FilterNames(p, names) is { } applies) lines.Add($"Applies to: {applies}");
         var excluded = p.Targets.Where(t => t.Exclude).Select(t => TargetName(t, names)).Order(StringComparer.OrdinalIgnoreCase).ToList();
-        return excluded.Count == 0 ? text : $"{text}, except {string.Join(", ", excluded)}";
+        if (excluded.Count > 0) lines.Add($"Excluded: {string.Join(", ", excluded)}");
+        if (p.Status != GpoStatus.Enabled) lines.Add($"GPO status: {StatusText(p.Status)}");
+        return lines;
     }
 
-    private static List<Guid> Reached(Store store, DevicePolicy p) =>
-        store.ListDevices().Where(d => !d.Revoked && Reaches(p, d, store)).Select(d => d.Id).ToList();
+    /// <summary>A GPO's Applies to in words, or null when it applies to every PC where it's linked.</summary>
+    private static string? FilterNames(DevicePolicy p, Names names)
+    {
+        var include = p.Targets.Where(t => !t.Exclude).Select(t => TargetName(t, names)).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        return include.Count == 0 ? null : string.Join(", ", include);
+    }
+
+    public static string StatusText(string status) => status switch
+    {
+        GpoStatus.ComputerDisabled => "Computer settings off",
+        GpoStatus.UserDisabled => "User settings off",
+        GpoStatus.Disabled => "All settings off",
+        _ => "Enabled",
+    };
+
+    /// <summary>The name of the place a link is to.</summary>
+    private static string PlaceName(string kind, string? id, GroupTree tree)
+    {
+        var n = long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var x) ? x : 0;
+        return kind switch
+        {
+            PolicyLinkKinds.Root => "Every PC",
+            PolicyLinkKinds.Group => tree.Get(n)?.Name ?? "(deleted group)",
+            _ => $"{tree.SmartName(n)} (smart group)",
+        };
+    }
+
+    private static List<object> Links(DevicePolicy p, GroupTree tree) =>
+        p.Linked.OrderBy(l => l.Kind == PolicyLinkKinds.Root ? 0 : l.Kind == PolicyLinkKinds.Group ? 1 : 2).ThenBy(l => PlaceName(l.Kind, l.Id, tree), StringComparer.OrdinalIgnoreCase)
+            .Select(l => (object)new { l.Kind, l.Id, l.Enforced, l.Enabled, l.Order, Name = PlaceName(l.Kind, l.Id, tree) }).ToList();
+
+    private static string LinkNames(DevicePolicy p, GroupTree tree) =>
+        string.Join(", ", p.Linked.OrderBy(l => l.Kind == PolicyLinkKinds.Root ? 0 : l.Kind == PolicyLinkKinds.Group ? 1 : 2)
+            .ThenBy(l => PlaceName(l.Kind, l.Id, tree), StringComparer.OrdinalIgnoreCase)
+            .Select(l => PlaceName(l.Kind, l.Id, tree) + (l.Enforced && !l.Enabled ? " (enforced, link off)" : l.Enforced ? " (enforced)" : !l.Enabled ? " (link off)" : "")));
+
+    /// <summary>How a GPO reaches a PC: "Sales, link order 2", "Every PC (enforced)".</summary>
+    private static string LinkText(RankedPolicy r) =>
+        $"{r.Where}{(r.Link.Kind == PolicyLinkKinds.Smart ? " (smart group)" : "")}, link order {r.Link.Order}{(r.Link.Enforced ? ", enforced" : "")}";
+
+    private static List<Guid> Reached(Store store, DevicePolicy p)
+    {
+        var reach = new Reach(store);
+        return store.ListDevices().Where(d => !d.Revoked && reach.Reaches(p, d)).Select(d => d.Id).ToList();
+    }
+
+    private static void WakeAll(Store store, LiveHub live) => Wake(live, store.ListDevices().Where(d => !d.Revoked).Select(d => d.Id));
+
+    /// <summary>
+    /// Group Policy management: the tree of groups with the GPOs linked at each place, links (Enforced, Link
+    /// enabled, link order), where groups sit and blocking inheritance, and what a group inherits.
+    /// </summary>
+    private static void MapGroupPolicy(RouteGroupBuilder admin)
+    {
+        admin.MapGet("/gp/tree", (Store store) =>
+        {
+            var tree = store.GroupTree();
+            var policies = store.ListDevicePolicies();
+            object LinksAt(string kind, string? id) => policies.SelectMany(p => p.Linked.Where(l => l.Kind == kind && (l.Id ?? "") == (id ?? "")).Select(l => (p, l)))
+                .OrderBy(x => x.l.Order).ThenBy(x => x.p.Id)
+                .Select(x => new { PolicyId = x.p.Id, x.p.Name, x.l.Enforced, x.l.Enabled, x.l.Order, x.p.Status, StatusText = StatusText(x.p.Status), Settings = x.p.Settings.Count + (x.p.Custom?.Count ?? 0) }).ToList();
+            return new
+            {
+                Root = new { Name = "Every PC", Links = LinksAt(PolicyLinkKinds.Root, null), Devices = store.ListDevices().Count(d => !d.Revoked) },
+                Groups = tree.All.OrderBy(g => g.Sort).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase).Select(g => new
+                {
+                    g.Id, g.Name, g.ParentId, g.Sort, g.BlockInheritance, g.IsDefault, g.DeviceCount,
+                    Depth = tree.PathTo(g.Id).Count,
+                    Links = LinksAt(PolicyLinkKinds.Group, g.Id.ToString(CultureInfo.InvariantCulture)),
+                }).ToList(),
+                Smart = store.ListSmartGroups().Select(g => new
+                {
+                    g.Id, g.Name, Links = LinksAt(PolicyLinkKinds.Smart, g.Id.ToString(CultureInfo.InvariantCulture)),
+                }).ToList(),
+                Policies = policies.Select(p => new { p.Id, p.Name, p.Status }).OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList(),
+            };
+        });
+
+        // What a PC in this group gets from links, winner first, and why (before each GPO's Applies to and Excluded).
+        admin.MapGet("/gp/groups/{id:long}/inheritance", (long id, Store store) =>
+        {
+            var tree = store.GroupTree();
+            if (tree.Get(id) is null) return Results.NotFound();
+            var policies = store.ListDevicePolicies();
+            var names = Names.Of(store);
+            var path = tree.PathTo(id);
+            var ranked = Store.RankLinks(path, new HashSet<long>(), policies, tree);
+            var blocked = policies.Where(p => p.Status != GpoStatus.Disabled && ranked.All(r => r.Policy.Id != p.Id))
+                .SelectMany(p => p.Linked.Where(l => l.Enabled && !l.Enforced && (l.Kind == PolicyLinkKinds.Root
+                    || l.Kind == PolicyLinkKinds.Group && long.TryParse(l.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var g) && path.Contains(g))).Select(l => (p, l)))
+                .Select(x => new { x.p.Id, x.p.Name, Where = PlaceName(x.l.Kind, x.l.Id, tree) }).DistinctBy(x => x.Id).ToList();
+            return Results.Ok(new
+            {
+                Path = path.Select(g => new { Id = g, tree.Get(g)!.Name, tree.Get(g)!.BlockInheritance }).ToList(),
+                Policies = ranked.Select((r, i) => new
+                {
+                    Precedence = i + 1, r.Policy.Id, r.Policy.Name, r.Where, r.Link.Enforced, r.Link.Order, r.Policy.Status, StatusText = StatusText(r.Policy.Status),
+                    Inherited = !(r.Link.Kind == PolicyLinkKinds.Group && r.Link.Id == id.ToString(CultureInfo.InvariantCulture)),
+                    AppliesTo = FilterNames(r.Policy, names),
+                    Excluded = r.Policy.Targets.Where(t => t.Exclude).Select(t => TargetName(t, names)).ToList(),
+                }).ToList(),
+                Blocked = blocked,
+            });
+        });
+
+        admin.MapPost("/policies/{id:long}/links", (long id, PolicyLinkRequest request, Store store, LiveHub live) =>
+        {
+            if (store.GetDevicePolicy(id) is not { } p) return Results.NotFound();
+            var tree = store.GroupTree();
+            if (LinkProblem(request.Kind, request.Id, store, tree) is { } problem) return AgentEndpoints.Error(400, "invalid_link", problem);
+            var id2 = request.Kind == PolicyLinkKinds.Root ? null : request.Id;
+            var existing = p.Linked.FirstOrDefault(l => l.Kind == request.Kind && (l.Id ?? "") == (id2 ?? ""));
+            if (existing is null && p.Linked.Count >= Store.MaxPolicyTargets) return AgentEndpoints.Error(400, "invalid_link", "A GPO can be linked to 50 places at most.");
+            store.SetPolicyLink(id, new PolicyLink(request.Kind!, id2, request.Enforced, request.Enabled, existing?.Order ?? 0));
+            var place = PlaceName(request.Kind!, id2, tree);
+            var flags = $"{(request.Enforced ? "enforced" : "not enforced")}, link {(request.Enabled ? "on" : "off")}";
+            if (existing is null) store.Audit(AdminEndpoints.Actor, "policy.linked", p.Name, $"Linked to: {place} ({flags})");
+            else if (existing.Enforced != request.Enforced || existing.Enabled != request.Enabled)
+                store.Audit(AdminEndpoints.Actor, "policy.link_changed", p.Name, $"Link to {place}: {flags}");
+            WakeAll(store, live);
+            return Results.NoContent();
+        });
+
+        admin.MapDelete("/policies/{id:long}/links", (long id, string? kind, string? target, Store store, LiveHub live) =>
+        {
+            if (store.GetDevicePolicy(id) is not { } p) return Results.NotFound();
+            var tree = store.GroupTree();
+            var t = kind == PolicyLinkKinds.Root ? null : target;
+            if (kind is null || !store.RemovePolicyLink(id, kind, t)) return Results.NotFound();
+            store.Audit(AdminEndpoints.Actor, "policy.unlinked", p.Name, $"Link to {PlaceName(kind, t, tree)} removed");
+            WakeAll(store, live);
+            return Results.NoContent();
+        });
+
+        admin.MapPut("/gp/links/order", (LinkOrderRequest request, Store store, LiveHub live) =>
+        {
+            var tree = store.GroupTree();
+            if (LinkProblem(request.Kind, request.Id, store, tree) is { } problem) return AgentEndpoints.Error(400, "invalid_link", problem);
+            var target = request.Kind == PolicyLinkKinds.Root ? null : request.Id;
+            var before = Order();
+            if (!store.OrderPolicyLinks(request.Kind!, target, request.Ids ?? [])) return Results.NotFound();
+            var after = Order();
+            if (!before.SequenceEqual(after))
+            {
+                store.Audit(AdminEndpoints.Actor, "policy.link_order", PlaceName(request.Kind!, target, tree), "Link order: " + string.Join(", ", after));
+                WakeAll(store, live);
+            }
+            return Results.NoContent();
+
+            List<string> Order() => store.ListDevicePolicies()
+                .SelectMany(p => p.Linked.Where(l => l.Kind == request.Kind && (l.Id ?? "") == (target ?? "")).Select(l => (p.Name, l.Order)))
+                .OrderBy(x => x.Order).Select(x => x.Name).ToList();
+        });
+
+        admin.MapPut("/gp/groups/{id:long}/placement", (long id, GroupPlacementRequest request, Store store, LiveHub live) =>
+        {
+            var tree = store.GroupTree();
+            if (tree.Get(id) is not { } g) return Results.NotFound();
+            if (store.PlaceGroup(id, request.ParentId, request.BlockInheritance) is { } problem) return AgentEndpoints.Error(400, "invalid_placement", problem);
+            var lines = new List<string>();
+            if (g.ParentId != request.ParentId)
+                lines.Add($"Inside: {(g.ParentId is { } a ? tree.Get(a)?.Name : "top level")} → {(request.ParentId is { } b ? tree.Get(b)?.Name : "top level")}");
+            if (g.BlockInheritance != request.BlockInheritance)
+                lines.Add(request.BlockInheritance ? "Blocks inheritance: GPOs linked above reach its PCs only when enforced" : "Inherits GPOs linked above again");
+            if (lines.Count > 0)
+            {
+                store.Audit(AdminEndpoints.Actor, "policy.group_placed", g.Name, string.Join('\n', lines));
+                WakeAll(store, live);
+            }
+            return Results.NoContent();
+        });
+
+        admin.MapPut("/gp/groups/order", (GroupOrderRequest request, Store store) =>
+        {
+            store.OrderGroups(request.ParentId, request.Ids ?? []);
+            return Results.NoContent();
+        });
+    }
+
+    private static string? LinkProblem(string? kind, string? id, Store store, GroupTree tree)
+    {
+        var n = long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var x) ? x : -1;
+        return kind switch
+        {
+            PolicyLinkKinds.Root => null,
+            PolicyLinkKinds.Group => tree.Get(n) is null ? "There's no such group." : null,
+            PolicyLinkKinds.Smart => store.ListSmartGroups().Any(g => g.Id == n) ? null : "There's no such smart group.",
+            _ => "Link a GPO to Every PC, a group or a smart group.",
+        };
+    }
 
     private static void Wake(LiveHub live, IEnumerable<Guid> devices)
     {

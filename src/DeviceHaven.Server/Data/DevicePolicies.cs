@@ -16,8 +16,39 @@ public static class PolicyTargetKinds
     public const string Device = "device";
 }
 
-/// <summary>Who a policy is for: every PC, a group, a smart group or one PC. Exclude: never these PCs, whatever else includes them.</summary>
+/// <summary>
+/// A filter on who gets a GPO, among the PCs its links reach: a group (and the groups inside it), a smart group or one PC.
+/// Included ones ("Applies to"): only PCs matching one of them get it; none means every PC the links reach.
+/// Exclude: never these PCs, whatever else says. (Kind "all" is how older saves said "every PC".)
+/// </summary>
 public sealed record PolicyTarget(string Kind, string? Id = null, bool Exclude = false);
+
+public static class PolicyLinkKinds
+{
+    public const string Root = "root";     // every PC: the top of the tree
+    public const string Group = "group";
+    public const string Smart = "smart";
+}
+
+/// <summary>
+/// A GPO linked to the top of the tree (every PC), a group (its PCs and the groups inside it) or a smart group.
+/// Order: the link order among the GPOs linked to the same place (1 wins). Enforced: wins over everything not
+/// enforced and goes through groups that block inheritance. Enabled false: the link is kept but does nothing.
+/// </summary>
+public sealed record PolicyLink(string Kind, string? Id = null, bool Enforced = false, bool Enabled = true, int Order = 0)
+{
+    public string Key => $"{Kind}:{Id ?? ""}";
+}
+
+/// <summary>A GPO's status, as in Group Policy Management: its user or computer half (or all of it) can be switched off.</summary>
+public static class GpoStatus
+{
+    public const string Enabled = "enabled";
+    public const string ComputerDisabled = "computer-disabled";
+    public const string UserDisabled = "user-disabled";
+    public const string Disabled = "disabled";
+    public static readonly string[] All = [Enabled, UserDisabled, ComputerDisabled, Disabled];
+}
 
 /// <summary>
 /// A registry value of your own in a policy, for anything the catalog doesn't have. Like every policy value it must sit
@@ -37,10 +68,18 @@ public sealed record PolicyCustomSetting(string Title, bool User, string Key, st
 /// same PC and set the same thing, the higher one wins, setting by setting.
 /// </summary>
 public sealed record DevicePolicy(long Id, string Name, string? Description, int Priority, IReadOnlyDictionary<string, string> Settings,
-    IReadOnlyList<PolicyTarget> Targets, DateTimeOffset UpdatedAt, string UpdatedBy, IReadOnlyList<PolicyCustomSetting>? Custom = null);
+    IReadOnlyList<PolicyTarget> Targets, DateTimeOffset UpdatedAt, string UpdatedBy, IReadOnlyList<PolicyCustomSetting>? Custom = null,
+    IReadOnlyList<PolicyLink>? Links = null, string Status = GpoStatus.Enabled)
+{
+    public IReadOnlyList<PolicyLink> Linked => Links ?? [];
+}
 
+/// <summary>
+/// A GPO to save. Links null: an older save, where Targets says who it's for ("all", groups, smart groups and PCs);
+/// it's then linked to the top of the tree with those as its Applies to, which reaches exactly the same PCs.
+/// </summary>
 public sealed record DevicePolicySave(string? Name, string? Description, Dictionary<string, string?>? Settings, List<PolicyTarget>? Targets,
-    List<PolicyCustomSetting>? Custom = null);
+    List<PolicyCustomSetting>? Custom = null, List<PolicyLink>? Links = null, string? Status = null);
 
 /// <summary>One PC's own value for a setting, over its policies. Value null: not managed on this PC.</summary>
 public sealed record PolicyOverride(string SettingId, string? Value, DateTimeOffset SetAt, string SetBy);
@@ -60,6 +99,9 @@ public sealed record DevicePolicyState(string HeldHash, DevicePolicyReport? Repo
 [JsonSerializable(typeof(List<PolicyCustomSetting>))]
 [JsonSerializable(typeof(DevicePolicyReport))]
 internal sealed partial class DevicePolicyJson : JsonSerializerContext;
+
+/// <summary>A GPO a PC gets, the link it comes through, and where that link is ("Finance", "Every PC").</summary>
+public sealed record RankedPolicy(DevicePolicy Policy, PolicyLink Link, string Where);
 
 public sealed partial class Store
 {
@@ -106,6 +148,9 @@ public sealed partial class Store
         var groups = ListGroups().Select(g => g.Id).ToHashSet();
         var smart = ListSmartGroups().Select(g => g.Id).ToHashSet();
         var pcs = ListDevices().Where(d => !d.Revoked).Select(d => d.Id).ToHashSet();
+        var status = string.IsNullOrEmpty(s.Status) ? GpoStatus.Enabled : s.Status;
+        if (!GpoStatus.All.Contains(status)) return (null, "GPO status must be enabled, user-disabled, computer-disabled or disabled.");
+
         var targets = new List<PolicyTarget>();
         foreach (var t in s.Targets ?? [])
         {
@@ -124,15 +169,44 @@ public sealed partial class Store
             targets.Add(target);
         }
         if (targets.Count > MaxPolicyTargets) return (null, $"A policy can be for up to {MaxPolicyTargets} groups and PCs.");
-        if (targets.Any(t => t.Kind == PolicyTargetKinds.All)) targets = [new PolicyTarget(PolicyTargetKinds.All), .. targets.Where(t => t.Exclude)];
-        return (new DevicePolicySave(name, description, settings, targets, custom), null);
+
+        List<PolicyLink> links;
+        if (s.Links is null)
+        {
+            // An older save: linked to every PC, applying only to what it included (nothing included: no link, so no PCs).
+            links = targets.Any(t => !t.Exclude) ? [new PolicyLink(PolicyLinkKinds.Root)] : [];
+            if (targets.Any(t => t.Kind == PolicyTargetKinds.All)) targets = [.. targets.Where(t => t.Exclude)];
+        }
+        else
+        {
+            targets = [.. targets.Where(t => t.Kind != PolicyTargetKinds.All)];   // "Applies to" every PC is the same as none
+            links = [];
+            foreach (var l in s.Links)
+            {
+                var link = l.Kind switch
+                {
+                    PolicyLinkKinds.Root => new PolicyLink(PolicyLinkKinds.Root, null, l.Enforced, l.Enabled),
+                    PolicyLinkKinds.Group when long.TryParse(l.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var g) && groups.Contains(g) =>
+                        new PolicyLink(PolicyLinkKinds.Group, g.ToString(CultureInfo.InvariantCulture), l.Enforced, l.Enabled),
+                    PolicyLinkKinds.Smart when long.TryParse(l.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var g) && smart.Contains(g) =>
+                        new PolicyLink(PolicyLinkKinds.Smart, g.ToString(CultureInfo.InvariantCulture), l.Enforced, l.Enabled),
+                    _ => null,
+                };
+                if (link is null) return (null, "One of the groups this GPO is linked to doesn't exist any more. Reload and try again.");
+                if (links.Any(x => x.Key == link.Key)) return (null, "The GPO is linked to the same group twice.");
+                links.Add(link);
+            }
+            if (links.Count > MaxPolicyTargets) return (null, $"A GPO can be linked to up to {MaxPolicyTargets} groups.");
+        }
+        return (new DevicePolicySave(name, description, settings, targets, custom, links, status), null);
     }
 
     public IReadOnlyList<DevicePolicy> ListDevicePolicies()
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, name, description, priority, settings, targets, updated_at, updated_by, custom FROM device_policies ORDER BY priority, id";
+        cmd.CommandText = "SELECT id, name, description, priority, settings, targets, updated_at, updated_by, custom, status FROM device_policies ORDER BY priority, id";
+        var links = ListPolicyLinks(c);
         using var r = cmd.ExecuteReader();
         var list = new List<DevicePolicy>();
         while (r.Read())
@@ -144,9 +218,145 @@ public sealed partial class Store
             list.Add(new DevicePolicy(r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetInt32(3), known,
                 JsonSerializer.Deserialize(r.GetString(5), DevicePolicyJson.Default.ListPolicyTarget) ?? [],
                 DateTimeOffset.Parse(r.GetString(6), CultureInfo.InvariantCulture), r.GetString(7),
-                r.IsDBNull(8) ? [] : (JsonSerializer.Deserialize(r.GetString(8), DevicePolicyJson.Default.ListPolicyCustomSetting) ?? []).Where(c => PolicyValueRules.IsValid(c.Value)).ToList()));
+                r.IsDBNull(8) ? [] : (JsonSerializer.Deserialize(r.GetString(8), DevicePolicyJson.Default.ListPolicyCustomSetting) ?? []).Where(c => PolicyValueRules.IsValid(c.Value)).ToList(),
+                links.GetValueOrDefault(r.GetInt64(0)) ?? [],
+                r.IsDBNull(9) || !GpoStatus.All.Contains(r.GetString(9)) ? GpoStatus.Enabled : r.GetString(9)));
         }
         return list;
+    }
+
+    private static Dictionary<long, List<PolicyLink>> ListPolicyLinks(Microsoft.Data.Sqlite.SqliteConnection c)
+    {
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT policy_id, kind, target, enforced, enabled, link_order FROM policy_links ORDER BY policy_id, kind = 'root' DESC, kind, target";
+        using var r = cmd.ExecuteReader();
+        var map = new Dictionary<long, List<PolicyLink>>();
+        while (r.Read())
+        {
+            var link = new PolicyLink(r.GetString(1), r.GetString(2).Length == 0 ? null : r.GetString(2), r.GetInt64(3) != 0, r.GetInt64(4) != 0, r.GetInt32(5));
+            if (!map.TryGetValue(r.GetInt64(0), out var list)) map[r.GetInt64(0)] = list = [];
+            list.Add(link);
+        }
+        return map;
+    }
+
+    /// <summary>
+    /// Saves a GPO's links: links it already had keep their place in their group's link order; new ones go last there.
+    /// </summary>
+    private static void SavePolicyLinks(Microsoft.Data.Sqlite.SqliteConnection c, Microsoft.Data.Sqlite.SqliteTransaction tx, long policyId, IReadOnlyList<PolicyLink> links)
+    {
+        using (var drop = c.CreateCommand())
+        {
+            drop.Transaction = tx;
+            var keep = links.Select((l, i) => (l, i)).ToList();
+            drop.CommandText = "DELETE FROM policy_links WHERE policy_id = $p" + (keep.Count == 0 ? "" :
+                " AND (kind || ':' || target) NOT IN (" + string.Join(", ", keep.Select(x => $"$k{x.i}")) + ")");
+            drop.Parameters.AddWithValue("$p", policyId);
+            foreach (var (l, i) in keep) drop.Parameters.AddWithValue($"$k{i}", $"{l.Kind}:{l.Id ?? ""}");
+            drop.ExecuteNonQuery();
+        }
+        foreach (var l in links)
+        {
+            using var up = c.CreateCommand();
+            up.Transaction = tx;
+            up.CommandText = """
+                INSERT INTO policy_links (policy_id, kind, target, enforced, enabled, link_order)
+                VALUES ($p, $k, $t, $e, $on, (SELECT COALESCE(MAX(link_order), 0) + 1 FROM policy_links WHERE kind = $k AND target = $t))
+                ON CONFLICT (policy_id, kind, target) DO UPDATE SET enforced = excluded.enforced, enabled = excluded.enabled
+                """;
+            up.Parameters.AddWithValue("$p", policyId);
+            up.Parameters.AddWithValue("$k", l.Kind);
+            up.Parameters.AddWithValue("$t", l.Id ?? "");
+            up.Parameters.AddWithValue("$e", l.Enforced ? 1 : 0);
+            up.Parameters.AddWithValue("$on", l.Enabled ? 1 : 0);
+            up.ExecuteNonQuery();
+        }
+        RenumberLinks(c, tx);
+    }
+
+    /// <summary>Link orders 1, 2, 3 in each place, keeping their order.</summary>
+    private static void RenumberLinks(Microsoft.Data.Sqlite.SqliteConnection c, Microsoft.Data.Sqlite.SqliteTransaction? tx)
+    {
+        var rows = new List<(long Policy, string Kind, string Target)>();
+        using (var read = c.CreateCommand())
+        {
+            read.Transaction = tx;
+            read.CommandText = "SELECT policy_id, kind, target FROM policy_links ORDER BY kind, target, link_order, policy_id";
+            using var r = read.ExecuteReader();
+            while (r.Read()) rows.Add((r.GetInt64(0), r.GetString(1), r.GetString(2)));
+        }
+        foreach (var place in rows.GroupBy(x => (x.Kind, x.Target)))
+        {
+            var n = 0;
+            foreach (var row in place)
+            {
+                using var cmd = c.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE policy_links SET link_order = $o WHERE policy_id = $p AND kind = $k AND target = $t";
+                cmd.Parameters.AddWithValue("$o", ++n);
+                cmd.Parameters.AddWithValue("$p", row.Policy);
+                cmd.Parameters.AddWithValue("$k", row.Kind);
+                cmd.Parameters.AddWithValue("$t", row.Target);
+                cmd.ExecuteNonQuery();
+            }
+        }
+    }
+
+    /// <summary>Puts the GPOs linked to one place in this order (first = link order 1). Ones not listed keep their order after these.</summary>
+    public bool OrderPolicyLinks(string kind, string? target, IReadOnlyList<long> first)
+    {
+        using var c = Db.Open();
+        using var tx = c.BeginTransaction();
+        var current = new List<long>();
+        using (var read = c.CreateCommand())
+        {
+            read.Transaction = tx;
+            read.CommandText = "SELECT policy_id FROM policy_links WHERE kind = $k AND target = $t ORDER BY link_order, policy_id";
+            read.Parameters.AddWithValue("$k", kind);
+            read.Parameters.AddWithValue("$t", target ?? "");
+            using var r = read.ExecuteReader();
+            while (r.Read()) current.Add(r.GetInt64(0));
+        }
+        if (current.Count == 0) return false;
+        var order = first.Where(current.Contains).Distinct().Concat(current).Distinct().ToList();
+        for (var i = 0; i < order.Count; i++)
+        {
+            using var cmd = c.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE policy_links SET link_order = $o WHERE kind = $k AND target = $t AND policy_id = $p";
+            cmd.Parameters.AddWithValue("$o", i + 1);
+            cmd.Parameters.AddWithValue("$k", kind);
+            cmd.Parameters.AddWithValue("$t", target ?? "");
+            cmd.Parameters.AddWithValue("$p", order[i]);
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return true;
+    }
+
+    /// <summary>Links a GPO to a place, or changes the link's Enforced and Enabled. False when the GPO doesn't exist.</summary>
+    public bool SetPolicyLink(long policyId, PolicyLink link)
+    {
+        if (GetDevicePolicy(policyId) is not { } p) return false;
+        var links = p.Linked.Where(l => l.Key != link.Key).Append(link).ToList();
+        using var c = Db.Open();
+        using var tx = c.BeginTransaction();
+        SavePolicyLinks(c, tx, policyId, links);
+        tx.Commit();
+        return true;
+    }
+
+    public bool RemovePolicyLink(long policyId, string kind, string? target)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "DELETE FROM policy_links WHERE policy_id = $p AND kind = $k AND target = $t";
+        cmd.Parameters.AddWithValue("$p", policyId);
+        cmd.Parameters.AddWithValue("$k", kind);
+        cmd.Parameters.AddWithValue("$t", target ?? "");
+        if (cmd.ExecuteNonQuery() == 0) return false;
+        RenumberLinks(c, null);
+        return true;
     }
 
     public DevicePolicy? GetDevicePolicy(long id) => ListDevicePolicies().FirstOrDefault(p => p.Id == id);
@@ -170,11 +380,11 @@ public sealed partial class Store
         cmd.Transaction = tx;
         cmd.CommandText = id is null
             ? """
-              INSERT INTO device_policies (name, description, priority, settings, targets, created_at, updated_at, updated_by, custom)
-              VALUES ($n, $d, (SELECT COALESCE(MAX(priority), 0) + 1 FROM device_policies), $s, $t, $at, $at, $by, $c)
+              INSERT INTO device_policies (name, description, priority, settings, targets, created_at, updated_at, updated_by, custom, status)
+              VALUES ($n, $d, (SELECT COALESCE(MAX(priority), 0) + 1 FROM device_policies), $s, $t, $at, $at, $by, $c, $st)
               RETURNING id
               """
-            : "UPDATE device_policies SET name = $n, description = $d, settings = $s, targets = $t, custom = $c, updated_at = $at, updated_by = $by WHERE id = $id RETURNING id";
+            : "UPDATE device_policies SET name = $n, description = $d, settings = $s, targets = $t, custom = $c, status = $st, updated_at = $at, updated_by = $by WHERE id = $id RETURNING id";
         cmd.Parameters.AddWithValue("$n", s.Name);
         cmd.Parameters.AddWithValue("$d", (object?)s.Description ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$s", JsonSerializer.Serialize(settings, DevicePolicyJson.Default.DictionaryStringString));
@@ -182,8 +392,10 @@ public sealed partial class Store
         cmd.Parameters.AddWithValue("$at", Time.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
         cmd.Parameters.AddWithValue("$by", actor);
         cmd.Parameters.AddWithValue("$c", JsonSerializer.Serialize(s.Custom ?? [], DevicePolicyJson.Default.ListPolicyCustomSetting));
+        cmd.Parameters.AddWithValue("$st", s.Status ?? GpoStatus.Enabled);
         cmd.Parameters.AddWithValue("$id", id ?? -1);
         var saved = cmd.ExecuteScalar();
+        if (saved is not null) SavePolicyLinks(c, tx, Convert.ToInt64(saved, CultureInfo.InvariantCulture), s.Links ?? []);
         tx.Commit();
         return saved is null ? null : Convert.ToInt64(saved, CultureInfo.InvariantCulture);
     }
@@ -192,18 +404,23 @@ public sealed partial class Store
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "DELETE FROM device_policies WHERE id = $id";
+        cmd.CommandText = "DELETE FROM policy_links WHERE policy_id = $id; DELETE FROM device_policies WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", id);
         if (cmd.ExecuteNonQuery() == 0) return false;
         RenumberPolicies(c, null);
         return true;
     }
 
-    /// <summary>Puts the policies in this order (first = highest priority). Policies not listed keep their order after these.</summary>
+    /// <summary>
+    /// Puts the policies in this order (first = highest priority), and the link order everywhere they're linked
+    /// together the same way. Policies not listed keep their order after these.
+    /// </summary>
     public void OrderDevicePolicies(IReadOnlyList<long> first)
     {
-        using var c = Db.Open();
-        RenumberPolicies(c, first);
+        using (var c = Db.Open()) RenumberPolicies(c, first);
+        var order = ListDevicePolicies().Select(p => p.Id).ToList();
+        foreach (var place in ListDevicePolicies().SelectMany(p => p.Linked).Select(l => (l.Kind, l.Id)).Distinct())
+            OrderPolicyLinks(place.Kind, place.Id, order);
     }
 
     private void RenumberPolicies(Microsoft.Data.Sqlite.SqliteConnection c, IReadOnlyList<long>? first)
@@ -285,35 +502,100 @@ public sealed partial class Store
 
     // ---------- What a PC gets ----------
 
-    /// <summary>Whether a policy is for this PC: something includes it and nothing excludes it.</summary>
-    public static bool PolicyReaches(DevicePolicy policy, Guid deviceId, long groupId, IReadOnlySet<long> smartGroups)
+    /// <summary>
+    /// Whether a PC passes a GPO's filters: it matches one of its Applies to (or there are none) and none of its
+    /// exclusions. A group matches the PCs in it and in the groups inside it. (Links decide the rest: see PoliciesFor.)
+    /// </summary>
+    public static bool PolicyFiltersPass(DevicePolicy policy, Guid deviceId, IReadOnlyList<long> groupPath, IReadOnlySet<long> smartGroups)
     {
         bool Matches(PolicyTarget t) => t.Kind switch
         {
             PolicyTargetKinds.All => true,
-            PolicyTargetKinds.Group => t.Id == groupId.ToString(CultureInfo.InvariantCulture),
+            PolicyTargetKinds.Group => long.TryParse(t.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var g) && groupPath.Contains(g),
             PolicyTargetKinds.Smart => long.TryParse(t.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var s) && smartGroups.Contains(s),
             PolicyTargetKinds.Device => Guid.TryParse(t.Id, out var d) && d == deviceId,
             _ => false,
         };
-        return policy.Targets.Any(t => !t.Exclude && Matches(t)) && !policy.Targets.Any(t => t.Exclude && Matches(t));
+        var include = policy.Targets.Where(t => !t.Exclude).ToList();
+        return (include.Count == 0 || include.Any(Matches)) && !policy.Targets.Any(t => t.Exclude && Matches(t));
+    }
+
+    /// <summary>Whether a GPO reaches a PC at all.</summary>
+    public bool PolicyReaches(DevicePolicy policy, Guid deviceId, long groupId, IReadOnlySet<long> smartGroups, GroupTree? tree = null) =>
+        PoliciesFor(deviceId, groupId, smartGroups, [policy], tree).Count > 0;
+
+    /// <summary>
+    /// The GPOs a PC gets, winner first, each with the link it comes through, as Group Policy orders them:
+    /// enforced links first (the top of the tree first), then the PC's own group, the groups it sits in (nearest
+    /// first), its smart groups (in the list's order), and last the GPOs linked to every PC. In one place, link
+    /// order 1 wins. A group that blocks inheritance stops the GPOs linked above it, except enforced ones.
+    /// Disabled links and GPOs, and GPOs whose filters leave the PC out, aren't there.
+    /// </summary>
+    public IReadOnlyList<RankedPolicy> PoliciesFor(Guid deviceId, long groupId, IReadOnlySet<long> smartGroups, IReadOnlyList<DevicePolicy> policies, GroupTree? tree = null)
+    {
+        tree ??= GroupTree();
+        var path = tree.PathTo(groupId);
+        return RankLinks(path, smartGroups, policies, tree).Where(x => PolicyFiltersPass(x.Policy, deviceId, path, smartGroups)).ToList();
+    }
+
+    /// <summary>The GPOs linked along a group path and to these smart groups, winner first, before filters.</summary>
+    public static IReadOnlyList<RankedPolicy> RankLinks(IReadOnlyList<long> path, IReadOnlySet<long> smartGroups, IReadOnlyList<DevicePolicy> policies, GroupTree tree)
+    {
+        var blockedAbove = -1;   // links at path index < this (and the top) are blocked, unless enforced
+        for (var i = 0; i < path.Count; i++)
+            if (tree.Get(path[i]) is { BlockInheritance: true }) blockedAbove = i;
+        var smartOrder = tree.SmartOrder;
+        var pathList = path as List<long> ?? path.ToList();
+        var found = new List<(RankedPolicy Item, int Band, int Place, int Order)>();
+        foreach (var p in policies.Where(p => p.Status != GpoStatus.Disabled))
+            foreach (var l in p.Linked.Where(l => l.Enabled))
+            {
+                int depth;   // 0 the top, 1.. the path, -1 a smart group
+                if (l.Kind == PolicyLinkKinds.Root) depth = 0;
+                else if (l.Kind == PolicyLinkKinds.Group && long.TryParse(l.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var g) && pathList.IndexOf(g) is var at and >= 0) depth = at + 1;
+                else if (l.Kind == PolicyLinkKinds.Smart && long.TryParse(l.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var sg) && smartGroups.Contains(sg)) depth = -1;
+                else continue;
+                if (!l.Enforced && depth >= 0 && depth - 1 < blockedAbove) continue;
+                var where = depth switch
+                {
+                    0 => "Every PC",
+                    -1 => tree.SmartName(long.Parse(l.Id!, CultureInfo.InvariantCulture)),
+                    _ => tree.Get(path[depth - 1])?.Name ?? "",
+                };
+                // Bands: enforced (top first, then down the path, then smart groups), then the rest (own group first, up the path, smart groups, the top).
+                var place = l.Enforced
+                    ? depth >= 0 ? depth : path.Count + 1 + smartOrder.GetValueOrDefault(long.Parse(l.Id!, CultureInfo.InvariantCulture))
+                    : depth > 0 ? path.Count - depth : depth == -1 ? path.Count + smartOrder.GetValueOrDefault(long.Parse(l.Id!, CultureInfo.InvariantCulture)) : int.MaxValue;
+                found.Add((new RankedPolicy(p, l, where), l.Enforced ? 0 : 1, place, l.Order));
+            }
+        var seen = new HashSet<long>();
+        return found.OrderBy(x => x.Band).ThenBy(x => x.Place).ThenBy(x => x.Order).ThenBy(x => x.Item.Policy.Id)
+            .Where(x => seen.Add(x.Item.Policy.Id)).Select(x => x.Item).ToList();
     }
 
     /// <summary>
     /// The settings one PC gets, setting by setting: from the highest-priority policy that sets it, then the PC's
     /// own values over those. And the payload the agent puts on the PC.
     /// </summary>
-    public (IReadOnlyList<EffectiveSetting> Settings, DevicePolicyPayload Payload) ResolveDevicePolicy(Guid deviceId, IReadOnlyList<DevicePolicy>? policies = null)
+    public (IReadOnlyList<EffectiveSetting> Settings, DevicePolicyPayload Payload) ResolveDevicePolicy(Guid deviceId, IReadOnlyList<DevicePolicy>? policies = null, GroupTree? tree = null)
     {
         var (groupId, _, groupPolicy) = GetDeviceGroup(deviceId);
         var smart = SmartGroupsOf(deviceId);
         var chosen = new Dictionary<string, EffectiveSetting>(StringComparer.Ordinal);
         var custom = new Dictionary<string, (PolicyCustomSetting Setting, DevicePolicy Policy)>(StringComparer.Ordinal);
-        foreach (var policy in (policies ?? ListDevicePolicies()).OrderBy(p => p.Priority).ThenBy(p => p.Id).Where(p => PolicyReaches(p, deviceId, groupId, smart)))
+        foreach (var policy in PoliciesFor(deviceId, groupId, smart, policies ?? ListDevicePolicies(), tree).Select(x => x.Policy))
         {
+            // A GPO with its computer or user half switched off sends only the other half.
+            bool On(bool user) => policy.Status switch
+            {
+                GpoStatus.ComputerDisabled => user,
+                GpoStatus.UserDisabled => !user,
+                _ => true,
+            };
             foreach (var (id, value) in policy.Settings)
-                chosen.TryAdd(id, new EffectiveSetting(id, value, policy.Id, policy.Name, false));
-            foreach (var c in policy.Custom ?? [])
+                if (On(PolicySettings.IsUserSetting(id, value)))
+                    chosen.TryAdd(id, new EffectiveSetting(id, value, policy.Id, policy.Name, false));
+            foreach (var c in (policy.Custom ?? []).Where(c => On(c.User)))
                 custom.TryAdd(c.SettingId, (c, policy));
         }
         foreach (var o in GetPolicyOverrides(deviceId))

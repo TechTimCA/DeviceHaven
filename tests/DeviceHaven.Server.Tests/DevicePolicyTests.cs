@@ -366,7 +366,7 @@ public sealed class DevicePolicyTests : IDisposable
         Assert.Contains("YouTube Restricted Mode: not managed → Strict", changed);
         Assert.DoesNotContain(changed, l => l.StartsWith("For:"));
         var created = changes.Single(c => c.Action == "policy.created").Lines;
-        Assert.Equal(["Lock after no use: 10 minutes", "Copilot in Windows: Off", "For: Every PC"], created);
+        Assert.Equal(["Lock after no use: 10 minutes", "Copilot in Windows: Off", "Linked to: Every PC"], created);
 
         // Saving with nothing changed adds nothing.
         var count = history.Count;
@@ -636,5 +636,213 @@ public sealed class DevicePolicyTests : IDisposable
         public IReadOnlyList<IPolicyRegistry> OpenUsers() => [];
         public bool UpdateGroupPolicy(bool machine, IReadOnlyList<PolEntry> ours, ISet<string> previouslyOurs) => false;
         public void RefreshGroupPolicy() { }
+    }
+
+    // ---------- Group Policy: GPOs linked to places in the tree ----------
+
+    private async Task<long> GroupAsync(string name, long? parent = null, bool block = false)
+    {
+        var created = await _admin.PostAsJsonAsync("/api/admin/groups", new { name });
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        if (parent is not null || block)
+            Assert.Equal(HttpStatusCode.NoContent, (await _admin.PutAsJsonAsync($"/api/admin/gp/groups/{id}/placement", new { parentId = parent, blockInheritance = block })).StatusCode);
+        return id;
+    }
+
+    private async Task<long> GpoAsync(string name, object settings, object[] links, object[]? targets = null, string? status = null)
+    {
+        var response = await _admin.PostAsJsonAsync("/api/admin/policies", new { name, settings, links, targets = targets ?? [], status });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+    }
+
+    private static object Link(string kind, long? id = null, bool enforced = false, bool enabled = true) =>
+        new { kind, id = id?.ToString(), enforced, enabled };
+
+    private async Task<string?> WinnerAsync(Guid pc, string setting)
+    {
+        var s = (await PcPolicyAsync(pc)).GetProperty("settings").EnumerateArray().FirstOrDefault(x => x.GetProperty("id").GetString() == setting);
+        return s.ValueKind == JsonValueKind.Undefined ? null : $"{s.GetProperty("source").GetString()}={s.GetProperty("value").GetString()}";
+    }
+
+    private async Task MoveAsync(Guid pc, long group) =>
+        Assert.True((await _admin.PutAsJsonAsync($"/api/admin/devices/{pc}/group", new { groupId = group })).IsSuccessStatusCode);
+
+    [Fact]
+    public async Task Gpos_linked_nearer_the_pc_win_and_nested_groups_inherit()
+    {
+        var (worker, _, host, pc) = await CreateAgentAsync();
+        var office = await GroupAsync("Office");
+        var sales = await GroupAsync("Sales", office);
+        await GpoAsync("Domain", new Dictionary<string, string> { ["lock-after"] = "5", ["copilot"] = "on" }, [Link("root")]);
+        await GpoAsync("Office", new Dictionary<string, string> { ["lock-after"] = "10" }, [Link("group", office)]);
+        await GpoAsync("Sales", new Dictionary<string, string> { ["lock-after"] = "15" }, [Link("group", sales)]);
+
+        Assert.Equal("Domain=5", await WinnerAsync(pc, "lock-after"));
+        await MoveAsync(pc, office);
+        Assert.Equal("Office=10", await WinnerAsync(pc, "lock-after"));
+        await MoveAsync(pc, sales);
+        Assert.Equal("Sales=15", await WinnerAsync(pc, "lock-after"));
+        Assert.Equal("Domain=on", await WinnerAsync(pc, "copilot"));   // inherited from the top
+        var order = (await PcPolicyAsync(pc)).GetProperty("policies").EnumerateArray().Select(p => p.GetProperty("name").GetString()).ToList();
+        Assert.Equal(["Sales", "Office", "Domain"], order);
+
+        await SyncAsync(worker);
+        Assert.Equal(("DWORD", "900"), host.Machine[$@"{Sys}|InactivityTimeoutSecs"]);
+    }
+
+    [Fact]
+    public async Task Link_order_decides_between_gpos_linked_to_the_same_place()
+    {
+        var (_, _, _, pc) = await CreateAgentAsync();
+        var sales = await GroupAsync("Sales");
+        await MoveAsync(pc, sales);
+        var a = await GpoAsync("A", new Dictionary<string, string> { ["lock-after"] = "5" }, [Link("group", sales)]);
+        var b = await GpoAsync("B", new Dictionary<string, string> { ["lock-after"] = "15" }, [Link("group", sales)]);
+        Assert.Equal("A=5", await WinnerAsync(pc, "lock-after"));   // linked first: link order 1
+
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PutAsJsonAsync("/api/admin/gp/links/order", new { kind = "group", id = sales.ToString(), ids = new[] { b, a } })).StatusCode);
+        Assert.Equal("B=15", await WinnerAsync(pc, "lock-after"));
+        var tree = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/gp/tree");
+        var links = tree.GetProperty("groups").EnumerateArray().Single(g => g.GetProperty("id").GetInt64() == sales).GetProperty("links");
+        Assert.Equal(["B", "A"], links.EnumerateArray().Select(l => l.GetProperty("name").GetString()));
+        Assert.Equal([1, 2], links.EnumerateArray().Select(l => l.GetProperty("order").GetInt32()));
+        var history = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies/history");
+        Assert.Contains(history.EnumerateArray(), h => h.GetProperty("action").GetString() == "policy.link_order");
+    }
+
+    [Fact]
+    public async Task Blocking_inheritance_stops_gpos_from_above_except_enforced_ones()
+    {
+        var (_, _, _, pc) = await CreateAgentAsync();
+        var office = await GroupAsync("Office");
+        var lab = await GroupAsync("Lab", office, block: true);
+        await MoveAsync(pc, lab);
+        await GpoAsync("Domain", new Dictionary<string, string> { ["copilot"] = "on" }, [Link("root")]);
+        var security = await GpoAsync("Security", new Dictionary<string, string> { ["lock-after"] = "5" }, [Link("group", office, enforced: true)]);
+        await GpoAsync("Lab", new Dictionary<string, string> { ["lock-after"] = "30" }, [Link("group", lab)]);
+
+        Assert.Null(await WinnerAsync(pc, "copilot"));                   // blocked
+        Assert.Equal("Security=5", await WinnerAsync(pc, "lock-after"));  // enforced wins over the nearer link
+
+        var inherit = await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/gp/groups/{lab}/inheritance");
+        Assert.Equal(["Security", "Lab"], inherit.GetProperty("policies").EnumerateArray().Select(p => p.GetProperty("name").GetString()));
+        Assert.Equal("Domain", Assert.Single(inherit.GetProperty("blocked").EnumerateArray()).GetProperty("name").GetString());
+
+        // A link switched off doesn't apply; a group can't go inside itself.
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsJsonAsync($"/api/admin/policies/{security}/links", Link("group", office, enforced: true, enabled: false))).StatusCode);
+        Assert.Equal("Lab=30", await WinnerAsync(pc, "lock-after"));
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PutAsJsonAsync($"/api/admin/gp/groups/{office}/placement", new { parentId = lab, blockInheritance = false })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Applies_to_and_excluded_filter_the_pcs_where_a_gpo_is_linked()
+    {
+        var (_, _, _, pc) = await CreateAgentAsync();
+        var kids = await GroupAsync("Kids");
+        var gpo = await GpoAsync("Kids only", new Dictionary<string, string> { ["lock-after"] = "5" }, [Link("root")], [new { kind = "group", id = kids.ToString() }]);
+        Assert.Null(await WinnerAsync(pc, "lock-after"));
+        await MoveAsync(pc, kids);
+        Assert.Equal("Kids only=5", await WinnerAsync(pc, "lock-after"));
+
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/policies/{gpo}", new
+        {
+            name = "Kids only", settings = new Dictionary<string, string> { ["lock-after"] = "5" }, links = new[] { Link("root") },
+            targets = new object[] { new { kind = "group", id = kids.ToString() }, new { kind = "device", id = pc.ToString(), exclude = true } },
+        })).StatusCode);
+        Assert.Null(await WinnerAsync(pc, "lock-after"));
+        var one = await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/policies/{gpo}");
+        Assert.Equal("Every PC", one.GetProperty("linkedTo").GetString());
+        Assert.Equal("Kids", one.GetProperty("appliesTo").GetString());
+
+        // Linked nowhere: reaches nothing, whatever it applies to.
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.DeleteAsync($"/api/admin/policies/{gpo}/links?kind=root")).StatusCode);
+        Assert.Equal(0, (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/policies/{gpo}")).GetProperty("links").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Gpo_status_can_switch_off_the_computer_or_user_half()
+    {
+        var (_, _, _, pc) = await CreateAgentAsync();
+        var settings = new Dictionary<string, string> { ["lock-after"] = "5", ["lock-screen-notifications"] = "on" };
+        var gpo = await GpoAsync("Both", settings, [Link("root")], status: "computer-disabled");
+        Assert.Null(await WinnerAsync(pc, "lock-after"));
+        Assert.Equal("Both=on", await WinnerAsync(pc, "lock-screen-notifications"));
+
+        async Task Status(string status) => Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/policies/{gpo}",
+            new { name = "Both", settings, links = new[] { Link("root") }, targets = Array.Empty<object>(), status })).StatusCode);
+        await Status("user-disabled");
+        Assert.Equal("Both=5", await WinnerAsync(pc, "lock-after"));
+        Assert.Null(await WinnerAsync(pc, "lock-screen-notifications"));
+        await Status("disabled");
+        Assert.Equal(0, (await PcPolicyAsync(pc)).GetProperty("policies").GetArrayLength());
+        await Status("enabled");
+        Assert.Equal(2, (await PcPolicyAsync(pc)).GetProperty("settings").GetArrayLength());
+
+        var bad = await _admin.PostAsJsonAsync("/api/admin/policies", new { name = "Bad", settings, links = new[] { Link("group", 999) } });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+    }
+
+    [Fact]
+    public async Task Smart_group_links_come_after_the_pcs_own_groups()
+    {
+        var (_, _, _, pc) = await CreateAgentAsync();
+        var smart = await _admin.PostAsJsonAsync("/api/admin/smart-groups", new { name = "All Windows", match = "all", rules = new[] { new { field = "hostname", op = "starts-with", value = "PC-" } } });
+        Assert.True(smart.IsSuccessStatusCode, await smart.Content.ReadAsStringAsync());
+        var smartId = (await smart.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        await GpoAsync("Domain", new Dictionary<string, string> { ["lock-after"] = "5" }, [Link("root")]);
+        await GpoAsync("Windows", new Dictionary<string, string> { ["lock-after"] = "10" }, [Link("smart", smartId)]);
+        await GpoAsync("Everyone group", new Dictionary<string, string> { ["lock-after"] = "15" }, [Link("group", 1)]);
+        var order = (await PcPolicyAsync(pc)).GetProperty("policies").EnumerateArray().Select(p => p.GetProperty("name").GetString()).ToList();
+        Assert.Equal(["Everyone group", "Windows", "Domain"], order);
+    }
+
+    [Fact]
+    public async Task Policies_from_before_gpos_keep_reaching_the_same_pcs()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "devicehaven-gpo-migration", Guid.NewGuid().ToString("N"));
+        try
+        {
+            long kids, strict, office;
+            using (var first = new TestServerFactory(folder, keepData: true))
+            {
+                using var admin = first.CreateAdminClient();
+                var created = await admin.PostAsJsonAsync("/api/admin/groups", new { name = "Kids" });
+                kids = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+                async Task<long> Old(string name, object[] targets) =>
+                    (await (await admin.PostAsJsonAsync("/api/admin/policies", new { name, settings = new Dictionary<string, string> { ["lock-after"] = "5" }, targets }))
+                        .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+                office = await Old("Office", [new { kind = "all" }]);
+                strict = await Old("Strict", [new { kind = "group", id = kids.ToString() }]);
+                await Old("Nowhere", []);
+            }
+            // Make it look like a database from before links: no links, no status, targets as they were.
+            using (var c = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(folder, "devicehaven.db")};Pooling=False"))
+            {
+                c.Open();
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = $$"""
+                    DELETE FROM policy_links;
+                    ALTER TABLE device_policies DROP COLUMN status;
+                    UPDATE device_policies SET targets = '[{"kind":"all","id":null,"exclude":false}]', priority = 2 WHERE id = {{office}};
+                    UPDATE device_policies SET priority = 1 WHERE id = {{strict}};
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+            using var second = new TestServerFactory(folder, keepData: true);
+            using var admin2 = second.CreateAdminClient();
+            var list = (await admin2.GetFromJsonAsync<JsonElement>("/api/admin/policies")).EnumerateArray().ToDictionary(p => p.GetProperty("name").GetString()!);
+            Assert.Equal("Every PC", list["Office"].GetProperty("linkedTo").GetString());
+            Assert.Equal(0, list["Office"].GetProperty("targets").GetArrayLength());   // "all" is just the link now
+            Assert.Equal("Kids", list["Strict"].GetProperty("appliesTo").GetString());
+            Assert.Equal(0, list["Nowhere"].GetProperty("links").GetArrayLength());
+            var tree = await admin2.GetFromJsonAsync<JsonElement>("/api/admin/gp/tree");
+            Assert.Equal(["Strict", "Office"], tree.GetProperty("root").GetProperty("links").EnumerateArray().Select(l => l.GetProperty("name").GetString()));
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
+        }
     }
 }

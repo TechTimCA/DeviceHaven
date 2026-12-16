@@ -115,7 +115,48 @@ public sealed record AdminPasswordPolicy(bool Enabled = false, string Account = 
     };
 }
 
-public sealed record GroupInfo(long Id, string Name, int DeviceCount, UpdatePolicy Policy, bool IsDefault, string? WindowText);
+/// <summary>
+/// A group of PCs. Each PC is in one group. Groups nest like organisational units: ParentId is the group it sits in
+/// (none: the top level), Sort its place among the groups beside it, and BlockInheritance stops GPOs linked above it
+/// reaching its PCs (enforced ones still do).
+/// </summary>
+public sealed record GroupInfo(long Id, string Name, int DeviceCount, UpdatePolicy Policy, bool IsDefault, string? WindowText,
+    long? ParentId = null, int Sort = 0, bool BlockInheritance = false);
+
+/// <summary>The groups as a tree, and the smart groups' order, for working out which GPOs reach a PC.</summary>
+public sealed class GroupTree
+{
+    private readonly Dictionary<long, GroupInfo> _groups;
+    private readonly Dictionary<long, string> _smartNames;
+
+    public GroupTree(IEnumerable<GroupInfo> groups, IEnumerable<(long Id, string Name)> smart)
+    {
+        _groups = groups.ToDictionary(g => g.Id);
+        var list = smart.ToList();
+        _smartNames = list.ToDictionary(x => x.Id, x => x.Name);
+        SmartOrder = list.Select((x, i) => (x.Id, i)).ToDictionary(x => x.Id, x => x.i);
+    }
+
+    public IReadOnlyDictionary<long, int> SmartOrder { get; }
+    public GroupInfo? Get(long id) => _groups.GetValueOrDefault(id);
+    public string SmartName(long id) => _smartNames.GetValueOrDefault(id) ?? "(deleted smart group)";
+    public IEnumerable<GroupInfo> All => _groups.Values;
+
+    /// <summary>The groups from the top level down to this one (this one last).</summary>
+    public IReadOnlyList<long> PathTo(long id)
+    {
+        var path = new List<long>();
+        for (var at = (long?)id; at is { } g && _groups.TryGetValue(g, out var info) && !path.Contains(g); at = info.ParentId) path.Insert(0, g);
+        return path;
+    }
+
+    /// <summary>The groups beside each other under a parent (null: the top level), in their order.</summary>
+    public IReadOnlyList<GroupInfo> Children(long? parent) =>
+        _groups.Values.Where(g => g.ParentId == parent).OrderBy(g => g.Sort).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>Whether a group is this one or one inside it.</summary>
+    public bool IsWithin(long id, long ancestor) => PathTo(id).Contains(ancestor);
+}
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(UpdatePolicy))]
@@ -131,7 +172,8 @@ public sealed partial class Store
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
-            SELECT g.id, g.name, g.policy, (SELECT COUNT(*) FROM devices d WHERE COALESCE(d.group_id, 1) = g.id AND d.revoked = 0)
+            SELECT g.id, g.name, g.policy, (SELECT COUNT(*) FROM devices d WHERE COALESCE(d.group_id, 1) = g.id AND d.revoked = 0),
+                   g.parent_id, COALESCE(g.sort, 0), COALESCE(g.block_inheritance, 0)
             FROM device_groups g ORDER BY g.id = 1 DESC, g.name COLLATE NOCASE
             """;
         using var r = cmd.ExecuteReader();
@@ -139,9 +181,64 @@ public sealed partial class Store
         while (r.Read())
         {
             var policy = ReadPolicy(r.IsDBNull(2) ? null : r.GetString(2));
-            list.Add(new GroupInfo(r.GetInt64(0), r.GetString(1), r.GetInt32(3), policy, r.GetInt64(0) == DefaultGroupId, policy.Window?.Describe()));
+            list.Add(new GroupInfo(r.GetInt64(0), r.GetString(1), r.GetInt32(3), policy, r.GetInt64(0) == DefaultGroupId, policy.Window?.Describe(),
+                r.IsDBNull(4) ? null : r.GetInt64(4), r.GetInt32(5), r.GetInt64(6) != 0));
         }
         return list;
+    }
+
+    /// <summary>The groups as a tree, with the smart groups, for working out which GPOs reach PCs.</summary>
+    public GroupTree GroupTree() => new(ListGroups(), ListSmartGroups().Select(g => (g.Id, g.Name)));
+
+    /// <summary>
+    /// Moves a group inside another (null: the top level, at the end there) and sets whether it blocks inheritance.
+    /// The error says why not: the group doesn't exist, or the move would put it inside itself.
+    /// </summary>
+    public string? PlaceGroup(long id, long? parentId, bool blockInheritance)
+    {
+        var tree = GroupTree();
+        if (tree.Get(id) is not { } group) return "That group doesn't exist any more.";
+        if (parentId is { } p)
+        {
+            if (tree.Get(p) is null) return "The group to move it into doesn't exist any more.";
+            if (tree.IsWithin(p, id)) return "A group can't go inside itself or a group inside it.";
+            if (tree.PathTo(p).Count >= MaxGroupDepth) return $"Groups can be nested up to {MaxGroupDepth} deep.";
+        }
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            UPDATE device_groups SET block_inheritance = $b,
+                sort = CASE WHEN parent_id IS $p THEN sort ELSE (SELECT COALESCE(MAX(sort), 0) + 1 FROM device_groups WHERE parent_id IS $p) END,
+                parent_id = $p
+            WHERE id = $id
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$p", (object?)parentId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$b", blockInheritance ? 1 : 0);
+        cmd.ExecuteNonQuery();
+        _ = group;
+        return null;
+    }
+
+    public const int MaxGroupDepth = 8;
+
+    /// <summary>Puts the groups under a parent (null: the top level) in this order. Ones not listed keep their order after these.</summary>
+    public void OrderGroups(long? parentId, IReadOnlyList<long> first)
+    {
+        var current = GroupTree().Children(parentId).Select(g => g.Id).ToList();
+        var order = first.Where(current.Contains).Distinct().Concat(current).Distinct().ToList();
+        using var c = Db.Open();
+        using var tx = c.BeginTransaction();
+        for (var i = 0; i < order.Count; i++)
+        {
+            using var cmd = c.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE device_groups SET sort = $s WHERE id = $id";
+            cmd.Parameters.AddWithValue("$s", i + 1);
+            cmd.Parameters.AddWithValue("$id", order[i]);
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 
     public long? CreateGroup(string name)
@@ -173,7 +270,13 @@ public sealed partial class Store
         if (id == DefaultGroupId) return false;
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "UPDATE devices SET group_id = 1 WHERE group_id = $id; DELETE FROM device_groups WHERE id = $id";
+        // Its PCs go to the default group, the groups inside it move up to where it was, and links to it go.
+        cmd.CommandText = """
+            UPDATE devices SET group_id = 1 WHERE group_id = $id;
+            UPDATE device_groups SET parent_id = (SELECT parent_id FROM device_groups WHERE id = $id) WHERE parent_id = $id;
+            DELETE FROM policy_links WHERE kind = 'group' AND target = CAST($id AS TEXT);
+            DELETE FROM device_groups WHERE id = $id
+            """;
         cmd.Parameters.AddWithValue("$id", id);
         return cmd.ExecuteNonQuery() > 0;
     }

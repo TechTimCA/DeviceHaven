@@ -142,7 +142,7 @@ public sealed partial class Store
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "DELETE FROM smart_groups WHERE id = $id";
+        cmd.CommandText = "DELETE FROM policy_links WHERE kind = 'smart' AND target = CAST($id AS TEXT); DELETE FROM smart_groups WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", id);
         var gone = cmd.ExecuteNonQuery() > 0;
         SmartGroupsChanged();

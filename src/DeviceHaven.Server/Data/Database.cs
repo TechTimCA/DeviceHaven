@@ -753,6 +753,28 @@ public sealed class Database
         // Version 0.13.125: a policy's own registry values.
         AddColumnIfMissing(connection, "device_policies", "custom", "TEXT");
 
+        // Version 0.13.128: policies become GPOs, linked to the top of the tree, groups and smart groups, with a link
+        // order in each place; groups nest and can block inheritance.
+        using (var gpo = connection.CreateCommand())
+        {
+            gpo.CommandText = """
+                CREATE TABLE IF NOT EXISTS policy_links (
+                    policy_id  INTEGER NOT NULL,
+                    kind       TEXT NOT NULL,
+                    target     TEXT NOT NULL,
+                    enforced   INTEGER NOT NULL DEFAULT 0,
+                    enabled    INTEGER NOT NULL DEFAULT 1,
+                    link_order INTEGER NOT NULL,
+                    PRIMARY KEY (policy_id, kind, target)
+                ) WITHOUT ROWID;
+                """;
+            gpo.ExecuteNonQuery();
+        }
+        AddColumnIfMissing(connection, "device_groups", "parent_id", "INTEGER");
+        AddColumnIfMissing(connection, "device_groups", "sort", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing(connection, "device_groups", "block_inheritance", "INTEGER NOT NULL DEFAULT 0");
+        if (AddColumnIfMissing(connection, "device_policies", "status", "TEXT")) LinkOlderPolicies(connection);
+
         // Version 0.14: passkeys and recovery codes, as more ways to do two-step sign-in.
         using (var signIn = connection.CreateCommand())
         {
@@ -818,14 +840,55 @@ public sealed class Database
         packages.ExecuteNonQuery();
     }
 
-    private static void AddColumnIfMissing(Microsoft.Data.Sqlite.SqliteConnection connection, string table, string column, string type)
+    /// <summary>Adds a column to an older database. True when it was added just now.</summary>
+    private static bool AddColumnIfMissing(Microsoft.Data.Sqlite.SqliteConnection connection, string table, string column, string type)
     {
         using var check = connection.CreateCommand();
         check.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = $c";
         check.Parameters.AddWithValue("$c", column);
-        if (Convert.ToInt64(check.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0) return;
+        if (Convert.ToInt64(check.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0) return false;
         using var alter = connection.CreateCommand();
         alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {type}";
         alter.ExecuteNonQuery();
+        return true;
+    }
+
+    /// <summary>
+    /// Policies from before GPO links were "for" groups and PCs, in one priority order. Each is linked to every PC,
+    /// in that order, and what it was for becomes its Applies to: every PC gets exactly what it got before.
+    /// </summary>
+    private static void LinkOlderPolicies(Microsoft.Data.Sqlite.SqliteConnection connection)
+    {
+        var rows = new List<(long Id, string Targets)>();
+        using (var read = connection.CreateCommand())
+        {
+            read.CommandText = "SELECT id, targets FROM device_policies ORDER BY priority, id";
+            using var r = read.ExecuteReader();
+            while (r.Read()) rows.Add((r.GetInt64(0), r.GetString(1)));
+        }
+        using var tx = connection.BeginTransaction();
+        var order = 0;
+        foreach (var (id, json) in rows)
+        {
+            var targets = System.Text.Json.JsonSerializer.Deserialize(json, DevicePolicyJson.Default.ListPolicyTarget) ?? [];
+            var everyone = targets.Any(t => t.Kind == PolicyTargetKinds.All && !t.Exclude);
+            var kept = targets.Where(t => t.Kind != PolicyTargetKinds.All && (t.Exclude || !everyone)).ToList();
+            if (targets.Any(t => !t.Exclude))
+            {
+                using var link = connection.CreateCommand();
+                link.Transaction = tx;
+                link.CommandText = "INSERT OR IGNORE INTO policy_links (policy_id, kind, target, enforced, enabled, link_order) VALUES ($p, 'root', '', 0, 1, $o)";
+                link.Parameters.AddWithValue("$p", id);
+                link.Parameters.AddWithValue("$o", ++order);
+                link.ExecuteNonQuery();
+            }
+            using var update = connection.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = "UPDATE device_policies SET targets = $t WHERE id = $p";
+            update.Parameters.AddWithValue("$t", System.Text.Json.JsonSerializer.Serialize(kept, DevicePolicyJson.Default.ListPolicyTarget));
+            update.Parameters.AddWithValue("$p", id);
+            update.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 }

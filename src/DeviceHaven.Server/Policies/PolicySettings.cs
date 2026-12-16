@@ -209,6 +209,9 @@ public static partial class PolicySettings
 
     public static PolicySettingDef? Find(string id) => ById.GetValueOrDefault(id);
 
+    /// <summary>Whether a setting is a User Configuration one: everything it writes is for the person signed in (HKCU).</summary>
+    public static bool IsUserSetting(string id, string value) => Find(id) is { } d && d.Values(value) is { Count: > 0 } v && v.All(x => x.User);
+
     /// <summary>Settings that hand updates back to Windows: left out where DeviceHaven installs Windows updates itself.</summary>
     public static readonly IReadOnlySet<string> ConflictWithUpdateControl = new HashSet<string>(StringComparer.Ordinal) { "updates-auto" };
 
