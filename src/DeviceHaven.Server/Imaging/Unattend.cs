@@ -21,7 +21,7 @@ public sealed record UnattendExtras(IReadOnlyList<UnattendAccount>? Accounts = n
 /// Writes autounattend.xml: the answer file Windows Setup reads so it installs with nobody at the PC.
 /// It wipes and partitions the first drive (if asked), skips every setup question, creates the local
 /// admin account, and installs the DeviceHaven agent (already inside the image) so the PC enrols itself.
-/// Only Windows' own setup and msiexec run; no scripts.
+/// Your own setup and first sign-in commands run too, if the image has any.
 /// </summary>
 public static class Unattend
 {
@@ -44,7 +44,8 @@ public static class Unattend
 
     public static string Write(ImageSetup setup, string? editionId, string arch, string? adminPassword, EnrollInfo? enroll, UnattendExtras? extras = null)
     {
-        var inputLocales = string.Join(';', new[] { setup.Locale }.Concat(setup.Keyboards ?? []).Distinct(StringComparer.OrdinalIgnoreCase));
+        var inputLocales = string.Join(';', new[] { setup.Keyboard ?? setup.Locale }.Concat(setup.Keyboards ?? []).Distinct(StringComparer.OrdinalIgnoreCase));
+        var language = setup.DisplayLanguage ?? setup.Locale;
         var cpu = arch.Equals("ARM64", StringComparison.OrdinalIgnoreCase) ? "arm64" : "amd64";
         var key = setup.ProductKey ?? (editionId is not null && GenericKeys.TryGetValue(editionId, out var k) ? k : null);
         var sb = new StringBuilder();
@@ -58,9 +59,9 @@ public static class Unattend
             Pass(x, "windowsPE");
             Component(x, "Microsoft-Windows-International-Core-WinPE", cpu);
             x.WriteStartElement("SetupUILanguage", Ns);
-            El(x, "UILanguage", setup.Locale);
+            El(x, "UILanguage", language);
             x.WriteEndElement();
-            Locales(x, setup.Locale);
+            Locales(x, setup.Locale, language);
             x.WriteEndElement();
 
             Component(x, "Microsoft-Windows-Setup", cpu);
@@ -122,6 +123,11 @@ public static class Unattend
             El(x, "ComputerName", extras?.ComputerName
                 ?? (string.IsNullOrWhiteSpace(setup.ComputerName) || DeviceHaven.Shared.ComputerNames.IsPattern(setup.ComputerName) ? "*" : setup.ComputerName));
             El(x, "TimeZone", setup.TimeZone);
+            if (setup.Organization is { Length: > 0 } organization)
+            {
+                El(x, "RegisteredOrganization", organization);
+                El(x, "RegisteredOwner", organization);
+            }
             x.WriteEndElement();
             if (setup.Domain is { } domain && extras?.DomainPassword is { } domainPassword)
             {
@@ -138,12 +144,13 @@ public static class Unattend
                 x.WriteEndElement();
                 x.WriteEndElement();
             }
-            if (enroll is not null)
+            var commands = SetupCommands(setup).Concat(enroll is null ? [] : AgentCommands(enroll)).ToList();
+            if (commands.Count > 0)
             {
                 Component(x, "Microsoft-Windows-Deployment", cpu);
                 x.WriteStartElement("RunSynchronous", Ns);
                 var order = 0;
-                foreach (var (description, path) in AgentCommands(enroll))
+                foreach (var (description, path) in commands)
                 {
                     x.WriteStartElement("RunSynchronousCommand", Ns);
                     Add(x);
@@ -160,17 +167,52 @@ public static class Unattend
             // ---- oobeSystem: skip every question, create the admin account ----
             Pass(x, "oobeSystem");
             Component(x, "Microsoft-Windows-International-Core", cpu);
-            Locales(x, setup.Locale, inputLocales);
+            Locales(x, setup.Locale, language, inputLocales);
             x.WriteEndElement();
             Component(x, "Microsoft-Windows-Shell-Setup", cpu);
+            // Element order follows Microsoft's schema for Shell-Setup in oobeSystem.
+            if (setup.AutoLogonCount > 0 && !string.IsNullOrEmpty(adminPassword))
+            {
+                x.WriteStartElement("AutoLogon", Ns);
+                x.WriteStartElement("Password", Ns);
+                El(x, "Value", Encode(adminPassword));
+                El(x, "PlainText", "false");
+                x.WriteEndElement();
+                El(x, "Enabled", "true");
+                El(x, "LogonCount", setup.AutoLogonCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                El(x, "Username", setup.AdminName);
+                x.WriteEndElement();
+            }
+            var firstLogon = FirstLogonCommands(setup, !string.IsNullOrEmpty(adminPassword));
+            if (firstLogon.Count > 0)
+            {
+                x.WriteStartElement("FirstLogonCommands", Ns);
+                var order = 0;
+                foreach (var (description, line) in firstLogon)
+                {
+                    x.WriteStartElement("SynchronousCommand", Ns);
+                    Add(x);
+                    El(x, "CommandLine", line);
+                    El(x, "Description", description);
+                    El(x, "Order", (++order).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    El(x, "RequiresUserInput", "false");
+                    x.WriteEndElement();
+                }
+                x.WriteEndElement();
+            }
             x.WriteStartElement("OOBE", Ns);
             El(x, "HideEULAPage", "true");
+            El(x, "HideLocalAccountScreen", setup.ShowAccountScreens ? "false" : "true");
             El(x, "HideOEMRegistrationScreen", "true");
-            El(x, "HideOnlineAccountScreens", "true");
-            El(x, "HideWirelessSetupInOOBE", "true");
-            El(x, "HideLocalAccountScreen", "true");
-            El(x, "ProtectYourPC", "3");
+            El(x, "HideOnlineAccountScreens", setup.ShowAccountScreens ? "false" : "true");
+            El(x, "HideWirelessSetupInOOBE", setup.ShowNetworkScreen ? "false" : "true");
+            if (setup.Privacy != "ask") El(x, "ProtectYourPC", setup.Privacy == "recommended" ? "1" : "3");
             x.WriteEndElement();
+            if (setup.Organization is { Length: > 0 } owner)
+            {
+                El(x, "RegisteredOrganization", owner);
+                El(x, "RegisteredOwner", owner);
+            }
             if (extras?.WallpaperPath is { } wallpaper)
             {
                 x.WriteStartElement("Themes", Ns);
@@ -191,7 +233,7 @@ public static class Unattend
                     Add(x);
                     x.WriteStartElement("Password", Ns);
                     // Windows' own (reversible) encoding: base64 of UTF-16 password + "Password". Keep the USB drive safe.
-                    El(x, "Value", Convert.ToBase64String(Encoding.Unicode.GetBytes(account.Password + "Password")));
+                    El(x, "Value", Encode(account.Password));
                     El(x, "PlainText", "false");
                     x.WriteEndElement();
                     El(x, "Name", account.Name);
@@ -214,6 +256,44 @@ public static class Unattend
 
     /// <summary>Windows refuses the whole answer file when one command is longer than this.</summary>
     public const int MaxCommandLength = 259;
+
+    /// <summary>How many specialize commands the agent install adds.</summary>
+    public const int AgentCommandCount = 5;
+
+    /// <summary>A first sign-in command can be longer than a setup one.</summary>
+    public const int MaxFirstLogonLength = 1024;
+
+    private const string Winlogon = @"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+
+    /// <summary>Windows' own (reversible) encoding for answer file passwords: base64 of UTF-16 password + "Password".</summary>
+    private static string Encode(string password) => Convert.ToBase64String(Encoding.Unicode.GetBytes(password + "Password"));
+
+    /// <summary>What runs as SYSTEM in the specialize pass before the agent: the home location, password expiry and your own commands.</summary>
+    internal static IReadOnlyList<(string Description, string Path)> SetupCommands(ImageSetup setup)
+    {
+        var list = new List<(string, string)>();
+        if (setup.HomeLocation is { } geo)
+            list.Add(("Home location", $"reg.exe add \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Control Panel\\DeviceRegion\" /v DeviceRegion /t REG_DWORD /d {geo} /f"));
+        if (setup.PasswordsNeverExpire) list.Add(("Local passwords never expire", "net.exe accounts /maxpwage:UNLIMITED"));
+        var n = 0;
+        foreach (var command in setup.SetupCommands ?? []) list.Add(($"Setup command {++n}", command));
+        return list;
+    }
+
+    /// <summary>What runs when someone first signs in: your own commands, then turning auto sign-in off after its one time.</summary>
+    internal static IReadOnlyList<(string Description, string Line)> FirstLogonCommands(ImageSetup setup, bool autoLogon)
+    {
+        var list = new List<(string, string)>();
+        var n = 0;
+        foreach (var command in setup.FirstLogonCommands ?? []) list.Add(($"First sign-in command {++n}", command));
+        // With a count of 1 Windows can leave the admin's password in the registry; this clears it once it's been used.
+        if (autoLogon && setup.AutoLogonCount == 1)
+        {
+            list.Add(("Stop signing in by itself", $"reg.exe add \"{Winlogon}\" /v AutoLogonCount /t REG_DWORD /d 0 /f"));
+            list.Add(("Remove the saved password", $"reg.exe delete \"{Winlogon}\" /v DefaultPassword /f"));
+        }
+        return list;
+    }
     private const string PendingKey = @"HKLM\SOFTWARE\DeviceHaven\Agent\Pending";
 
     /// <summary>
@@ -259,11 +339,11 @@ public static class Unattend
         x.WriteAttributeString("versionScope", "nonSxS");
     }
 
-    private static void Locales(XmlWriter x, string locale, string? inputLocales = null)
+    private static void Locales(XmlWriter x, string locale, string language, string? inputLocales = null)
     {
         El(x, "InputLocale", inputLocales ?? locale);
         El(x, "SystemLocale", locale);
-        El(x, "UILanguage", locale);
+        El(x, "UILanguage", language);
         El(x, "UserLocale", locale);
     }
 

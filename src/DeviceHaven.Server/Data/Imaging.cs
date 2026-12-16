@@ -48,7 +48,16 @@ public sealed record ImageLook(
     string? SupportUrl = null,
     string? SupportHours = null,
     string? MediaApp = null,                      // vlc: videos and music open in VLC
-    IReadOnlyList<DesktopLink>? DesktopLinks = null);
+    IReadOnlyList<DesktopLink>? DesktopLinks = null,
+    ImageTheme? Theme = null);
+
+/// <summary>Colours for every new user: light or dark, transparency, and the accent colour on Start, the taskbar and title bars.</summary>
+public sealed record ImageTheme(
+    string? Windows = null,          // light or dark: Start, the taskbar and the action centre; null: Windows' default
+    string? Apps = null,             // light or dark: apps and File Explorer
+    bool? Transparency = null,       // see-through Start, taskbar and windows
+    bool AccentOnTaskbar = false,    // the accent colour on Start and the taskbar (needs dark Windows mode)
+    bool AccentOnTitleBars = false); // the accent colour on window title bars and borders
 
 /// <summary>A shortcut to a website on everyone's desktop.</summary>
 public sealed record DesktopLink(string Name, string Url);
@@ -73,7 +82,20 @@ public sealed record ImageSetup(
     bool WifiHidden = false,
     IReadOnlyList<string>? Keyboards = null,     // extra keyboard layouts, as LCID:KLID
     IReadOnlyList<ImageAccount>? Accounts = null,
-    DomainJoin? Domain = null);
+    DomainJoin? Domain = null,
+    string? DisplayLanguage = null,       // Windows' own language (must be in the ISO); null: the same as Locale
+    string? Keyboard = null,              // the main keyboard, as LCID:KLID; null: the region's usual one
+    int? HomeLocation = null,             // GeoID: the country the Store, news and weather use
+    string Privacy = "off",               // the privacy screen: off, recommended or ask
+    bool ShowAccountScreens = false,      // let the person at the PC sign in with a work or Microsoft account
+    bool ShowNetworkScreen = false,       // let the person at the PC pick a Wi-Fi network during setup
+    int AutoLogonCount = 0,               // sign in as the admin this many times by itself (0 to 9)
+    bool PasswordsNeverExpire = false,    // local account passwords never expire
+    string? Organization = null,          // Registered organization (Settings, System, About)
+    IReadOnlyList<string>? SetupCommands = null,       // run as SYSTEM while Windows sets itself up, before anyone signs in
+    IReadOnlyList<string>? FirstLogonCommands = null,  // run when someone first signs in, as that person
+    string? AnswerFile = null,            // your own answer file, used in place of the one made from these settings
+    string? AnswerFileName = null);
 
 /// <summary>Build the image again every month, a few days after Microsoft's Patch Tuesday, on this PC.</summary>
 public sealed record ImageRebuild(Guid BuilderId, int DaysAfterPatchTuesday = 2);

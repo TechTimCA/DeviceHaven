@@ -21,6 +21,9 @@ public sealed record ReimageRequest(Guid ImageId, string? Confirm, int WarningMi
 public sealed record PrestageRequest(string? Serial, string? Mac, string? Name, long? GroupId, Guid? ImageId, string? Note);
 public sealed record ImageBuildRequest(Guid DeviceId, bool Inspect = false);
 
+/// <summary>Your own answer file to check, with the image it's for (if chosen yet) and the image's DeviceHaven settings.</summary>
+public sealed record AnswerFileCheckRequest(string? Xml, Guid? SourceId = null, int EditionIndex = 0, ImageSetup? Setup = null);
+
 /// <summary>Imaging: Windows ISOs, driver packs, images, builds on a PC, and USB media.</summary>
 public sealed record NetworkBootRequest(bool Enabled, Guid? BootSourceId = null, Guid? BootImageId = null);
 public sealed record NetworkApproveRequest(Guid ImageId, int DiskNumber);
@@ -37,15 +40,6 @@ public static partial class ImagingEndpoints
     private static bool UsesFile(ImageSettings s, Guid fileId) =>
         s.Look?.WallpaperFileId == fileId || s.Files?.Any(f => f.FileId == fileId) == true;
     private const string SecretsPurpose = "DeviceHaven.ImageSecrets";
-
-    /// <summary>Windows time zone names offered for new PCs (the ones people in North America and Europe use most).</summary>
-    public static readonly IReadOnlyList<string> TimeZones =
-    [
-        "Hawaiian Standard Time", "Alaskan Standard Time", "Pacific Standard Time", "Mountain Standard Time", "US Mountain Standard Time",
-        "Central Standard Time", "Canada Central Standard Time", "Eastern Standard Time", "Atlantic Standard Time", "Newfoundland Standard Time",
-        "UTC", "GMT Standard Time", "W. Europe Standard Time", "Central Europe Standard Time", "Romance Standard Time", "E. Europe Standard Time",
-        "AUS Eastern Standard Time", "New Zealand Standard Time", "India Standard Time", "Tokyo Standard Time",
-    ];
 
     // ---------- Console (admin) ----------
 
@@ -83,7 +77,10 @@ public static partial class ImagingEndpoints
             tweaks = ImageCatalog.Tweaks,
             apps = ImageCatalog.Apps,
             protectedApps = ImageCatalog.Protected,
-            timeZones = TimeZones,
+            timeZones = SetupOptions.TimeZones,
+            locales = SetupOptions.Locales,
+            homeLocations = SetupOptions.HomeLocations,
+            privacyChoices = SetupOptions.PrivacyChoices,
             builders = store.ListDevices().Where(d => !d.Revoked && d.OsName.Contains("Windows", StringComparison.OrdinalIgnoreCase))
                 .Select(d => new { d.Id, d.Hostname, d.ScriptsAllowed, Live = live.IsConnected(d.Id), d.LastSeen }),
             freeBytes = files.FreeBytes(),
@@ -453,12 +450,24 @@ public static partial class ImagingEndpoints
         {
             if (store.GetImage(id) is not { } image || store.GetSource(image.SourceId) is not { } source) return Results.NotFound();
             var edition = source.Editions.FirstOrDefault(e => e.Index == image.EditionIndex);
-            var xml = Unattend.Write(image.Settings.Setup with { EraseDisk = false }, edition?.EditionId, edition?.Arch ?? "x64",
-                image.HasAdminPassword ? "(password)" : null,
-                image.Settings.Setup.Enroll ? new EnrollInfo("https://(server)", "(fingerprint)", "(code made when you download the USB files)") : null,
-                new UnattendExtras((image.Settings.Setup.Accounts ?? []).Select(a => new UnattendAccount(a.Name, a.Admin, "(password)")).ToList(),
-                    Extras(image, store, dp, null).WallpaperPath, null, image.Settings.Setup.Domain is null ? null : "(password)"));
+            var setup = image.Settings.Setup with { EraseDisk = false };
+            var enroll = setup.Enroll ? new EnrollInfo("https://(server)", "(fingerprint)", "(code made when you download the USB files)") : null;
+            var extras = new UnattendExtras((setup.Accounts ?? []).Select(a => new UnattendAccount(a.Name, a.Admin, "(password)")).ToList(),
+                Extras(image, store, dp, null).WallpaperPath, null, setup.Domain is null ? null : "(password)");
+            var xml = setup.AnswerFile is { } own
+                ? AnswerFiles.Merge(own, setup, edition?.Arch ?? "x64", enroll, extras)
+                : Unattend.Write(setup, edition?.EditionId, edition?.Arch ?? "x64", image.HasAdminPassword ? "(password)" : null, enroll, extras);
             return Results.Text(xml, "application/xml");
+        });
+
+        // What DeviceHaven does with your own answer file: what's used, what's skipped, what it adds, and anything that would stop setup.
+        admin.MapPost("/imaging/answer-file/check", (AnswerFileCheckRequest r, Store store) =>
+        {
+            var source = r.SourceId is { } sid ? store.GetSource(sid) : null;
+            var edition = source?.Editions.FirstOrDefault(e => e.Index == r.EditionIndex);
+            var setup = r.Setup ?? new ImageSetup();
+            var group = setup.Enroll ? store.ListGroups().FirstOrDefault(g => g.Id == setup.GroupId)?.Name : null;
+            return Results.Ok(new { findings = AnswerFiles.Check(r.Xml, setup, edition?.Arch, group) });
         });
     }
 
@@ -615,7 +624,10 @@ public static partial class ImagingEndpoints
             enroll = new EnrollInfo(string.Join(' ', addresses.ForAgents()), certs.Fingerprint, code);
             note = $"enrolment code for up to 100 PCs, valid until {expires:yyyy-MM-dd}";
         }
-        return (Unattend.Write(setup, edition?.EditionId, edition?.Arch ?? "x64", password, enroll, Extras(image, store, dp, computerName)), note);
+        var extras = Extras(image, store, dp, computerName);
+        return (setup.AnswerFile is { } own
+            ? AnswerFiles.Merge(own, setup, edition?.Arch ?? "x64", enroll, extras)
+            : Unattend.Write(setup, edition?.EditionId, edition?.Arch ?? "x64", password, enroll, extras), note);
     }
 
     private static IResult SaveImage(Guid? id, ImageRequest r, Store store, IDataProtectionProvider dp)
@@ -634,7 +646,7 @@ public static partial class ImagingEndpoints
             if (r.AdminPassword.Length is < 8 or > 127) return AgentEndpoints.Error(400, "password", "The admin password must be 8 to 127 characters.");
             password = dp.CreateProtector(PasswordPurpose).Protect(System.Text.Encoding.UTF8.GetBytes(r.AdminPassword));
         }
-        else if (existing is not { HasAdminPassword: true })
+        else if (existing is not { HasAdminPassword: true } && s.Setup.AnswerFile is null)
         {
             return AgentEndpoints.Error(400, "password", "Give the local admin account a password.");
         }
@@ -732,7 +744,7 @@ public static partial class ImagingEndpoints
         var startJson = ImageLayout.StartJson(look?.StartPins);
         var taskbarXml = ImageLayout.TaskbarXml(look?.TaskbarPins);
         var registry = ImageCatalog.ValuesFor(image.Settings.Tweaks).Concat(image.Settings.CustomRegistry)
-            .Concat(ImageLayout.SupportValues(look)).Concat(taskbarXml is null ? [] : [ImageLayout.TaskbarPointer]).ToList();
+            .Concat(ImageLayout.SupportValues(look)).Concat(ImageLayout.ThemeValues(look)).Concat(taskbarXml is null ? [] : [ImageLayout.TaskbarPointer]).ToList();
         var library = store.ListImagingFiles().ToDictionary(f => f.Id);
         var fileItems = (image.Settings.Files ?? []).Where(f => library.ContainsKey(f.FileId)).Select(f => library[f.FileId] is var lf
                 ? new ImageFileItem(lf.Id, lf.FileName, lf.Sha256, lf.SizeBytes, f.Folder, lf.FileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) : null!)
@@ -931,11 +943,35 @@ public static partial class ImagingEndpoints
         }
         else if (setup.ComputerName is { Length: > 0 } pc && (!ComputerName().IsMatch(pc) || pc.All(char.IsDigit)))
             return "A computer name is 1 to 15 letters, digits or dashes, or a pattern like FAM-{serial}. Leave it empty to let Windows pick one for each PC.";
-        if (!TimeZones.Contains(setup.TimeZone)) return "Choose a time zone.";
+        if (!SetupOptions.IsTimeZone(setup.TimeZone)) return "Choose a time zone.";
         if (!LocaleName().IsMatch(setup.Locale)) return "The language must look like en-US.";
         if (setup.ProductKey is { Length: > 0 } key && !ProductKey().IsMatch(key)) return "A product key is five groups of five letters or digits.";
         if (setup.Enroll && !store.ListGroups().Any(g => g.Id == setup.GroupId)) return "Choose the group new PCs join.";
         if (setup.EnrollDays is < 1 or > 365) return "The enrolment code must last 1 to 365 days.";
+        if (setup.DisplayLanguage is { } language && !LocaleName().IsMatch(language)) return "The display language must look like en-US.";
+        if (setup.Keyboard is { } keyboard && ImageLayout.Keyboards.All(l => l.Id != keyboard)) return "Choose the main keyboard from the list.";
+        if (setup.HomeLocation is { } geo && SetupOptions.HomeLocations.All(h => h.Id != geo)) return "Choose the home location from the list.";
+        if (SetupOptions.PrivacyChoices.All(c => c.Id != setup.Privacy)) return "Choose how setup handles the privacy screen.";
+        if (setup.AutoLogonCount is < 0 or > 9) return "Sign in by itself 0 to 9 times.";
+        if (setup.Organization is { } org && (org.Trim().Length is 0 or > 80 || org.IndexOfAny(['<', '>', '"']) >= 0))
+            return "The organization name is 1 to 80 characters, without < > or \".";
+        if (setup.SetupCommands is { } setupCommands)
+        {
+            if (setupCommands.Count > 30) return "Add at most 30 setup commands.";
+            if (setupCommands.FirstOrDefault(c => c.Trim().Length == 0 || c.Length > Unattend.MaxCommandLength || c.Any(char.IsControl)) is { } bad)
+                return $"Each setup command is one line of 1 to {Unattend.MaxCommandLength} characters (Windows refuses longer ones). Put longer work in a script step instead. Problem: \"{(bad.Length > 60 ? bad[..60] + "…" : bad)}\"";
+        }
+        if (setup.FirstLogonCommands is { } logonCommands)
+        {
+            if (logonCommands.Count > 30) return "Add at most 30 first sign-in commands.";
+            if (logonCommands.Any(c => c.Trim().Length == 0 || c.Length > Unattend.MaxFirstLogonLength || c.Any(char.IsControl)))
+                return $"Each first sign-in command is one line of 1 to {Unattend.MaxFirstLogonLength} characters.";
+        }
+        if (setup.AnswerFile is { } own)
+        {
+            if (AnswerFiles.Parse(own).Problem is { } fileProblem) return fileProblem;
+            if (setup.AnswerFileName is { Length: > 200 }) return "The answer file's name is too long.";
+        }
         return null;
     }
 

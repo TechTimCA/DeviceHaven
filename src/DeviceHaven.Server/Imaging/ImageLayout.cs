@@ -61,6 +61,22 @@ public static partial class ImageLayout
         new("0410:00000410", "Italian"),
         new("0416:00000416", "Portuguese (Brazil)"),
         new("0413:00020409", "United States-International"),
+        new("1009:00000409", "English (Canada), US keyboard"),
+        new("0c09:00000409", "English (Australia), US keyboard"),
+        new("1409:00000409", "English (New Zealand), US keyboard"),
+        new("1809:00001809", "Irish"),
+        new("080a:0000080a", "Latin American"),
+        new("0807:00000807", "Swiss German"),
+        new("100c:0000100c", "Swiss French"),
+        new("080c:0000080c", "Belgian French"),
+        new("0813:00000813", "Belgian (Period)"),
+        new("0413:00000413", "Dutch"),
+        new("0816:00000816", "Portuguese (Portugal)"),
+        new("041d:0000041d", "Swedish"),
+        new("0414:00000414", "Norwegian"),
+        new("0406:00000406", "Danish"),
+        new("040b:0000040b", "Finnish"),
+        new("0415:00000415", "Polish (Programmers)"),
     ];
 
     /// <summary>The PDF and browser choices, and the associations each writes.</summary>
@@ -185,6 +201,19 @@ public static partial class ImageLayout
         if (look.SupportPhone is { Length: > 0 } ph) yield return new RegistryValue("SOFTWARE", path, "SupportPhone", "SZ", ph);
         if (look.SupportUrl is { Length: > 0 } u) yield return new RegistryValue("SOFTWARE", path, "SupportURL", "SZ", u);
         if (look.SupportHours is { Length: > 0 } h) yield return new RegistryValue("SOFTWARE", path, "SupportHours", "SZ", h);
+    }
+
+    /// <summary>Light or dark, transparency and accent colour, for every new user (the default profile's Personalize values).</summary>
+    public static IEnumerable<RegistryValue> ThemeValues(ImageLook? look)
+    {
+        const string personalize = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+        if (look?.Theme is not { } t) yield break;
+        static RegistryValue Dword(string path, string name, bool on) => new("DEFAULTUSER", path, name, "DWORD", on ? "1" : "0");
+        if (t.Windows is { } windows) yield return Dword(personalize, "SystemUsesLightTheme", windows == "light");
+        if (t.Apps is { } apps) yield return Dword(personalize, "AppsUseLightTheme", apps == "light");
+        if (t.Transparency is { } see) yield return Dword(personalize, "EnableTransparency", see);
+        if (t.AccentOnTaskbar) yield return Dword(personalize, "ColorPrevalence", true);
+        if (t.AccentOnTitleBars) yield return Dword(@"Software\Microsoft\Windows\DWM", "ColorPrevalence", true);
     }
 
     /// <summary>The wallpaper's place in the image, which the answer file names as the desktop background.</summary>
