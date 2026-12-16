@@ -7,6 +7,14 @@ namespace DeviceHaven.Server.Endpoints;
 
 public sealed record PolicyOrderRequest(IReadOnlyList<long>? Ids);
 
+/// <summary>A setting and a value, to see what it would write.</summary>
+public sealed record PolicyPreviewRequest(string? Id, string? Value);
+
+/// <summary>Two or more policies setting the same thing differently on the same PCs, and which one wins there.</summary>
+public sealed record PolicyConflict(string SettingId, string Title, IReadOnlyList<PolicyConflictSide> Policies, long WinnerId, int Pcs);
+
+public sealed record PolicyConflictSide(long Id, string Name, int Priority, string Value);
+
 /// <summary>A PC's own value for one setting. NotManaged: the setting is left alone on this PC whatever its policies say.</summary>
 public sealed record PolicyOverrideRequest(string? Value, bool NotManaged = false);
 
@@ -70,18 +78,53 @@ public static class PolicyEndpoints
         }).ToList();
     }
 
-    private static object Target(PolicyTarget t, IReadOnlyDictionary<long, string> groups, IReadOnlyDictionary<long, string> smart) =>
-        new { t.Kind, t.Id, Name = TargetName(t, groups, smart) };
+    private sealed record Names(IReadOnlyDictionary<long, string> Groups, IReadOnlyDictionary<long, string> Smart, IReadOnlyDictionary<Guid, string> Pcs)
+    {
+        public static Names Of(Store store) => new(store.ListGroups().ToDictionary(g => g.Id, g => g.Name),
+            store.ListSmartGroups().ToDictionary(g => g.Id, g => g.Name),
+            store.ListDevices().ToDictionary(d => d.Id, d => d.DisplayName ?? d.Hostname));
+    }
 
-    private static string TargetName(PolicyTarget t, IReadOnlyDictionary<long, string> groups, IReadOnlyDictionary<long, string> smart)
+    private static object Target(PolicyTarget t, Names names) => new { t.Kind, t.Id, t.Exclude, Name = TargetName(t, names) };
+
+    private static string TargetName(PolicyTarget t, Names names)
     {
         var id = long.TryParse(t.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
         return t.Kind switch
         {
             PolicyTargetKinds.All => "Every PC",
-            PolicyTargetKinds.Group => groups.GetValueOrDefault(id) ?? "(deleted group)",
-            _ => smart.GetValueOrDefault(id) is { } s ? $"{s} (smart group)" : "(deleted smart group)",
+            PolicyTargetKinds.Group => names.Groups.GetValueOrDefault(id) ?? "(deleted group)",
+            PolicyTargetKinds.Device => Guid.TryParse(t.Id, out var pc) && names.Pcs.GetValueOrDefault(pc) is { } h ? h : "(removed PC)",
+            _ => names.Smart.GetValueOrDefault(id) is { } s ? $"{s} (smart group)" : "(deleted smart group)",
         };
+    }
+
+    private static bool Reaches(DevicePolicy p, DeviceSummary d, Store store) => Store.PolicyReaches(p, d.Id, d.GroupId, store.SmartGroupsOf(d.Id));
+
+    /// <summary>Settings two or more policies set differently on the same PCs, with the winner (highest priority) on each.</summary>
+    internal static List<PolicyConflict> Conflicts(Store store, IReadOnlyList<DevicePolicy> policies)
+    {
+        var found = new Dictionary<string, (string Setting, string Title, List<DevicePolicy> Sides, Dictionary<long, string> Values, int Pcs)>(StringComparer.Ordinal);
+        foreach (var d in store.ListDevices().Where(d => !d.Revoked))
+        {
+            var smart = store.SmartGroupsOf(d.Id);
+            var mine = policies.Where(p => Store.PolicyReaches(p, d.Id, d.GroupId, smart)).OrderBy(p => p.Priority).ThenBy(p => p.Id).ToList();
+            if (mine.Count < 2) continue;
+            var settings = mine.SelectMany(p => p.Settings.Select(kv => (Id: kv.Key, Title: PolicySettings.Find(kv.Key)?.Title ?? kv.Key, Value: Describe(PolicySettings.Find(kv.Key)!, kv.Value), Policy: p)))
+                .Concat(mine.SelectMany(p => (p.Custom ?? []).Select(c => (Id: c.SettingId, Title: $"{c.Title} (custom)", Value: $"{c.Type} {c.Data}", Policy: p))));
+            foreach (var g in settings.GroupBy(x => x.Id))
+            {
+                var sides = g.ToList();
+                if (sides.Select(x => x.Value).Distinct(StringComparer.Ordinal).Count() < 2) continue;
+                var key = g.Key + "|" + string.Join(',', sides.Select(x => x.Policy.Id));
+                if (!found.TryGetValue(key, out var entry))
+                    entry = (g.Key, sides[0].Title, sides.Select(x => x.Policy).ToList(), sides.ToDictionary(x => x.Policy.Id, x => x.Value), 0);
+                found[key] = entry with { Pcs = entry.Pcs + 1 };
+            }
+        }
+        return found.Values.Select(c => new PolicyConflict(c.Setting, c.Title,
+            c.Sides.Select(p => new PolicyConflictSide(p.Id, p.Name, p.Priority, c.Values[p.Id])).ToList(), c.Sides[0].Id, c.Pcs))
+            .OrderBy(c => c.Title, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     private static string StateText(string state) => state switch
@@ -101,25 +144,42 @@ public static class PolicyEndpoints
         admin.MapGet("/policy-settings", () => new
         {
             Areas = PolicySettings.Areas,
-            Settings = PolicySettings.All,
+            Settings = PolicySettings.All.Select(d => new
+            {
+                d.Id, d.Area, d.Title, d.Help, d.Kind, d.Default, d.Min, d.Max, d.Unit, d.Options, d.Pattern, d.Note, d.MaxLength, d.Upper, d.TextHelp,
+                Category = PolicySettings.Category(d.Id),
+                AppliesTo = PolicySettings.AppliesTo(d),
+                Examples = PolicySettings.Examples(d),
+                ConflictsWithUpdateControl = PolicySettings.ConflictWithUpdateControl.Contains(d.Id),
+            }),
             Templates = PolicyTemplates.All,
         });
+
+        // Exactly what a setting writes with a value, as the editor changes it.
+        admin.MapPost("/policy-settings/preview", (PolicyPreviewRequest r) =>
+            PolicySettings.Find(r.Id ?? "") is null ? Results.NotFound()
+            : PolicySettings.Problem(r.Id!, r.Value) is { } problem ? Results.Ok(new { problem })
+            : Results.Ok(new { values = PolicySettings.Writes(r.Id!, r.Value) }));
+
+        // Settings policies set differently on the same PCs.
+        admin.MapGet("/policies/conflicts", (Store store) => Conflicts(store, store.ListDevicePolicies()));
 
         admin.MapGet("/policies", (Store store) =>
         {
             var policies = store.ListDevicePolicies();
             var views = Views(store, policies);
-            var groups = store.ListGroups().ToDictionary(g => g.Id, g => g.Name);
-            var smart = store.ListSmartGroups().ToDictionary(g => g.Id, g => g.Name);
+            var names = Names.Of(store);
+            var conflicts = Conflicts(store, policies);
             return policies.Select(p =>
             {
                 var mine = views.Select(v => (v, s: v.Settings.Where(e => e.PolicyId == p.Id).ToList()))
-                    .Where(x => Store.PolicyReaches(p, x.v.Device.GroupId, store.SmartGroupsOf(x.v.Device.Id))).ToList();
+                    .Where(x => Reaches(p, x.v.Device, store)).ToList();
                 var overall = mine.Select(x => x.s.Count == 0 ? States.Applied : x.v.Overall(x.s)).ToList();
                 return new
                 {
-                    p.Id, p.Name, p.Description, p.Priority, p.Settings, p.UpdatedAt, p.UpdatedBy,
-                    Targets = p.Targets.Select(t => Target(t, groups, smart)).ToList(),
+                    p.Id, p.Name, p.Description, p.Priority, p.Settings, p.Custom, p.UpdatedAt, p.UpdatedBy,
+                    Targets = p.Targets.Select(t => Target(t, names)).ToList(),
+                    Conflicts = conflicts.Where(c => c.Policies.Any(x => x.Id == p.Id)).ToList(),
                     Counts = new
                     {
                         Total = mine.Count,
@@ -136,31 +196,32 @@ public static class PolicyEndpoints
         {
             var policies = store.ListDevicePolicies();
             if (policies.FirstOrDefault(p => p.Id == id) is not { } p) return Results.NotFound();
-            var groups = store.ListGroups().ToDictionary(g => g.Id, g => g.Name);
-            var smart = store.ListSmartGroups().ToDictionary(g => g.Id, g => g.Name);
-            var views = Views(store, policies, d => Store.PolicyReaches(p, d.GroupId, store.SmartGroupsOf(d.Id)));
+            var names = Names.Of(store);
+            var views = Views(store, policies, d => Reaches(p, d, store));
             var devices = views.Select(v =>
             {
                 var mine = v.Settings.Where(e => e.PolicyId == p.Id).ToList();
                 var state = mine.Count == 0 ? States.Applied : v.Overall(mine);
                 // Settings another policy or the PC's own value decides here.
-                var elsewhere = p.Settings.Keys.Where(k => !mine.Any(e => e.Id == k))
+                var elsewhere = p.Settings.Keys.Concat((p.Custom ?? []).Select(c => c.SettingId)).Where(k => !mine.Any(e => e.Id == k))
                     .Select(k => v.Settings.FirstOrDefault(e => e.Id == k) is { } e
-                        ? $"{PolicySettings.Find(k)?.Title}: {(e.FromPc ? "this PC's own value" : e.PolicyName)}"
-                        : $"{PolicySettings.Find(k)?.Title}: not managed on this PC")
+                        ? $"{Title(k, p)}: {(e.FromPc ? "this PC's own value" : e.Skipped ?? e.PolicyName)}"
+                        : $"{Title(k, p)}: not managed on this PC")
                     .ToList();
                 var failed = mine.Where(e => v.SettingState(e) == States.Failed)
-                    .Select(e => $"{PolicySettings.Find(e.Id)?.Title}: {v.SettingDetail(e)}").ToList();
+                    .Select(e => $"{Title(e.Id, p)}: {v.SettingDetail(e)}").ToList();
                 return new
                 {
                     v.Device.Id, Hostname = v.Device.DisplayName ?? v.Device.Hostname, Group = v.Device.GroupName ?? "Everyone", v.Device.LastSeen,
                     Status = state, StatusText = StateText(state), Failed = failed, Elsewhere = elsewhere,
+                    Settings = mine.Select(e => new { e.Id, Title = Title(e.Id, p), State = v.SettingState(e), Detail = v.SettingDetail(e) }).ToList(),
                 };
             }).OrderBy(d => d.Status switch { States.Failed => 0, States.OldAgent => 1, States.Pending => 2, _ => 3 }).ThenBy(d => d.Hostname, StringComparer.OrdinalIgnoreCase).ToList();
             return Results.Ok(new
             {
-                p.Id, p.Name, p.Description, p.Priority, p.Settings, p.UpdatedAt, p.UpdatedBy,
-                Targets = p.Targets.Select(t => Target(t, groups, smart)).ToList(), Devices = devices,
+                p.Id, p.Name, p.Description, p.Priority, p.Settings, p.Custom, p.UpdatedAt, p.UpdatedBy,
+                Targets = p.Targets.Select(t => Target(t, names)).ToList(), Devices = devices,
+                Conflicts = Conflicts(store, policies).Where(c => c.Policies.Any(x => x.Id == p.Id)).ToList(),
             });
         });
 
@@ -215,11 +276,11 @@ public static class PolicyEndpoints
                     v.Device.Id, Hostname = v.Device.DisplayName ?? v.Device.Hostname, Group = v.Device.GroupName ?? "Everyone", v.Device.LastSeen,
                     Status = status, StatusText = StateText(status),
                     Settings = v.Settings.Count(e => e.Skipped is null),
-                    Failed = v.Settings.Where(e => v.SettingState(e) == States.Failed).Select(e => $"{PolicySettings.Find(e.Id)?.Title}: {v.SettingDetail(e)}").ToList(),
+                    Failed = v.Settings.Where(e => v.SettingState(e) == States.Failed).Select(e => $"{Title(e.Id, policies)}: {v.SettingDetail(e)}").ToList(),
                     OwnValues = overrides.GetValueOrDefault(v.Device.Id),
                     Corrected = corrected.GetValueOrDefault(v.Device.Id),
                     CheckedAt = v.State?.Report?.At,
-                    Policies = policies.Where(p => Store.PolicyReaches(p, v.Device.GroupId, smart)).Select(p => p.Name).ToList(),
+                    Policies = policies.Where(p => Store.PolicyReaches(p, v.Device.Id, v.Device.GroupId, smart)).Select(p => p.Name).ToList(),
                 };
             }).OrderBy(d => d.Status switch { States.Failed => 0, States.OldAgent => 1, States.Pending => 2, States.Applied => 3, _ => 4 })
               .ThenBy(d => d.Hostname, StringComparer.OrdinalIgnoreCase).ToList();
@@ -237,9 +298,10 @@ public static class PolicyEndpoints
         admin.MapGet("/policies/corrections", (Store store) =>
         {
             var names = store.ListDevices().ToDictionary(d => d.Id, d => d.DisplayName ?? d.Hostname);
+            var policies = store.ListDevicePolicies();
             return store.ListPolicyCorrections().Where(c => names.ContainsKey(c.DeviceId)).Select(c => new
             {
-                c.DeviceId, Hostname = names[c.DeviceId], Setting = PolicySettings.Find(c.SettingId)?.Title ?? c.SettingId, c.At,
+                c.DeviceId, Hostname = names[c.DeviceId], Setting = Title(c.SettingId, policies), c.At,
             }).ToList();
         });
 
@@ -254,7 +316,7 @@ public static class PolicyEndpoints
             var smart = store.SmartGroupsOf(id);
             var settings = view.Settings.Select(e => new
             {
-                e.Id, e.Value, Source = e.FromPc ? "This PC's own value" : e.PolicyName, e.PolicyId, e.FromPc,
+                e.Id, e.Value, Title = Title(e.Id, policies), Source = e.FromPc ? "This PC's own value" : e.PolicyName, e.PolicyId, e.FromPc,
                 State = view.SettingState(e), StateText = StateText(view.SettingState(e)), Detail = view.SettingDetail(e),
             }).ToList();
             return Results.Ok(new
@@ -262,7 +324,7 @@ public static class PolicyEndpoints
                 Status = view.Overall(view.Settings),
                 StatusText = StateText(view.Overall(view.Settings)),
                 CheckedAt = view.State?.Report?.At,
-                Policies = policies.Where(p => Store.PolicyReaches(p, groupId, smart)).Select(p => new { p.Id, p.Name, p.Priority }).ToList(),
+                Policies = policies.Where(p => Store.PolicyReaches(p, id, groupId, smart)).Select(p => new { p.Id, p.Name, p.Priority }).ToList(),
                 Settings = settings,
                 Overrides = overrides.Select(o => new { o.SettingId, o.Value, NotManaged = o.Value is null, o.SetAt, o.SetBy }).ToList(),
                 Corrections = store.ListPolicyCorrections(30, id).Select(c => new { Setting = PolicySettings.Find(c.SettingId)?.Title ?? c.SettingId, c.At }).ToList(),
@@ -327,7 +389,8 @@ public static class PolicyEndpoints
     /// <summary>What a policy holds, a line each: every setting with its value, then who it's for.</summary>
     private static List<string> Lines(DevicePolicy p, Store store)
     {
-        var lines = PolicySettings.All.Where(d => p.Settings.ContainsKey(d.Id)).Select(d => $"{d.Title}: {Describe(d, p.Settings[d.Id])}").ToList();
+        var lines = PolicySettings.All.Where(d => p.Settings.ContainsKey(d.Id)).Select(d => $"{d.Title}: {Describe(d, p.Settings[d.Id])}")
+            .Concat((p.Custom ?? []).Select(c => $"{c.Title} (custom): {CustomText(c)}")).ToList();
         if (lines.Count == 0) lines.Add("No settings");
         lines.Add($"For: {TargetNames(p, store)}");
         return lines;
@@ -346,6 +409,15 @@ public static class PolicyEndpoints
             if (was == now) continue;
             lines.Add($"{d.Title}: {(was is null ? "not managed" : Describe(d, was))} → {(now is null ? "not managed" : Describe(d, now))}");
         }
+        var wasCustom = (before.Custom ?? []).ToDictionary(c => c.SettingId);
+        var nowCustom = (after.Custom ?? []).ToDictionary(c => c.SettingId);
+        foreach (var id in wasCustom.Keys.Union(nowCustom.Keys))
+        {
+            var was = wasCustom.GetValueOrDefault(id);
+            var now = nowCustom.GetValueOrDefault(id);
+            if (was == now) continue;
+            lines.Add($"{(now ?? was)!.Title} (custom): {(was is null ? "not set" : CustomText(was))} → {(now is null ? "removed" : CustomText(now))}");
+        }
         var (whoBefore, whoAfter) = (TargetNames(before, store), TargetNames(after, store));
         if (whoBefore != whoAfter) lines.Add($"For: {whoBefore} → {whoAfter}");
         return lines;
@@ -361,16 +433,25 @@ public static class PolicyEndpoints
 
     private static string Or(string? value, string none) => string.IsNullOrWhiteSpace(value) ? none : value;
 
+    private static string CustomText(PolicyCustomSetting c) => $@"{(c.User ? "HKCU" : "HKLM")}\{c.Key}\{c.Name} = {c.Data} ({c.Type})";
+
+    /// <summary>A setting's name: from the catalog, or a policy's custom setting.</summary>
+    private static string Title(string id, DevicePolicy p) => Title(id, [p]);
+
+    private static string Title(string id, IEnumerable<DevicePolicy> policies) =>
+        PolicySettings.Find(id)?.Title ?? policies.SelectMany(x => x.Custom ?? []).FirstOrDefault(c => c.SettingId == id)?.Title ?? id;
+
     private static string TargetNames(DevicePolicy p, Store store)
     {
-        if (p.Targets.Count == 0) return "no PCs";
-        var groups = store.ListGroups().ToDictionary(g => g.Id, g => g.Name);
-        var smart = store.ListSmartGroups().ToDictionary(g => g.Id, g => g.Name);
-        return string.Join(", ", p.Targets.Select(t => TargetName(t, groups, smart)).Order(StringComparer.OrdinalIgnoreCase));
+        if (!p.Targets.Any(t => !t.Exclude)) return "no PCs";
+        var names = Names.Of(store);
+        var text = string.Join(", ", p.Targets.Where(t => !t.Exclude).Select(t => TargetName(t, names)).Order(StringComparer.OrdinalIgnoreCase));
+        var excluded = p.Targets.Where(t => t.Exclude).Select(t => TargetName(t, names)).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        return excluded.Count == 0 ? text : $"{text}, except {string.Join(", ", excluded)}";
     }
 
     private static List<Guid> Reached(Store store, DevicePolicy p) =>
-        store.ListDevices().Where(d => !d.Revoked && Store.PolicyReaches(p, d.GroupId, store.SmartGroupsOf(d.Id))).Select(d => d.Id).ToList();
+        store.ListDevices().Where(d => !d.Revoked && Reaches(p, d, store)).Select(d => d.Id).ToList();
 
     private static void Wake(LiveHub live, IEnumerable<Guid> devices)
     {

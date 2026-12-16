@@ -13,10 +13,23 @@ public static class PolicyTargetKinds
     public const string All = "all";
     public const string Group = "group";
     public const string Smart = "smart";
+    public const string Device = "device";
 }
 
-/// <summary>Who a policy is for: every PC, a group, or a smart group.</summary>
-public sealed record PolicyTarget(string Kind, string? Id = null);
+/// <summary>Who a policy is for: every PC, a group, a smart group or one PC. Exclude: never these PCs, whatever else includes them.</summary>
+public sealed record PolicyTarget(string Kind, string? Id = null, bool Exclude = false);
+
+/// <summary>
+/// A registry value of your own in a policy, for anything the catalog doesn't have. Like every policy value it must sit
+/// under a Windows policy key (SOFTWARE\Policies or ...\CurrentVersion\Policies). User: HKCU for everyone who signs in, else HKLM.
+/// </summary>
+public sealed record PolicyCustomSetting(string Title, bool User, string Key, string Name, string Type, string Data)
+{
+    public PolicyValue Value => new(User, Key, Name, Type, Data);
+
+    /// <summary>The id it's reported under: "reg-" and a short fingerprint of where it writes.</summary>
+    public string SettingId => "reg-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Value.Id)))[..16].ToLowerInvariant();
+}
 
 /// <summary>
 /// A named set of Windows settings, kept on the PCs it's for. Settings maps a setting's id to its value;
@@ -24,9 +37,10 @@ public sealed record PolicyTarget(string Kind, string? Id = null);
 /// same PC and set the same thing, the higher one wins, setting by setting.
 /// </summary>
 public sealed record DevicePolicy(long Id, string Name, string? Description, int Priority, IReadOnlyDictionary<string, string> Settings,
-    IReadOnlyList<PolicyTarget> Targets, DateTimeOffset UpdatedAt, string UpdatedBy);
+    IReadOnlyList<PolicyTarget> Targets, DateTimeOffset UpdatedAt, string UpdatedBy, IReadOnlyList<PolicyCustomSetting>? Custom = null);
 
-public sealed record DevicePolicySave(string? Name, string? Description, Dictionary<string, string?>? Settings, List<PolicyTarget>? Targets);
+public sealed record DevicePolicySave(string? Name, string? Description, Dictionary<string, string?>? Settings, List<PolicyTarget>? Targets,
+    List<PolicyCustomSetting>? Custom = null);
 
 /// <summary>One PC's own value for a setting, over its policies. Value null: not managed on this PC.</summary>
 public sealed record PolicyOverride(string SettingId, string? Value, DateTimeOffset SetAt, string SetBy);
@@ -43,6 +57,7 @@ public sealed record DevicePolicyState(string HeldHash, DevicePolicyReport? Repo
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(List<PolicyTarget>))]
+[JsonSerializable(typeof(List<PolicyCustomSetting>))]
 [JsonSerializable(typeof(DevicePolicyReport))]
 internal sealed partial class DevicePolicyJson : JsonSerializerContext;
 
@@ -51,6 +66,7 @@ public sealed partial class Store
     public const int MaxPolicyTargets = 50;
     public const int MaxPolicyNameLength = 64;
     public const int MaxPolicyDescriptionLength = 500;
+    public const int MaxPolicyCustomSettings = 100;
 
     /// <summary>The policy cleaned up, or what's wrong with it.</summary>
     public (DevicePolicySave? Save, string? Error) NormalizeDevicePolicy(DevicePolicySave s)
@@ -68,33 +84,55 @@ public sealed partial class Store
             settings[id] = PolicySettings.Normalize(id, value);
         }
 
+        var custom = new List<PolicyCustomSetting>();
+        foreach (var c in s.Custom ?? [])
+        {
+            var title = c.Title?.Trim() ?? "";
+            var key = (c.Key ?? "").Trim().Trim('\\');
+            foreach (var prefix in new[] { @"HKLM\", @"HKCU\", @"HKEY_LOCAL_MACHINE\", @"HKEY_CURRENT_USER\" })
+                if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) key = key[prefix.Length..];
+            var type = (c.Type ?? "").Trim().ToUpperInvariant().Replace("REG_", "", StringComparison.Ordinal);
+            var item = new PolicyCustomSetting(title, c.User, key, (c.Name ?? "").Trim(), type, (c.Data ?? "").Trim());
+            if (title.Length is 0 or > 100) return (null, "Give each custom setting a name of up to 100 characters.");
+            if (!PolicyValueRules.IsPolicyKey(key))
+                return (null, $"{title}: the key must be under SOFTWARE\\Policies or SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies, where Windows keeps policies.");
+            if (!PolicyValueRules.IsValid(item.Value))
+                return (null, $"{title}: check the key, the value name (up to 128 characters), the type (DWORD or SZ) and the data (a whole number from 0 for DWORD, up to 1024 characters for SZ).");
+            if (custom.Any(x => x.Value.Id == item.Value.Id)) return (null, $"{title}: another custom setting already writes {key}\\{item.Name}.");
+            custom.Add(item);
+        }
+        if (custom.Count > MaxPolicyCustomSettings) return (null, $"A policy can have up to {MaxPolicyCustomSettings} custom settings.");
+
         var groups = ListGroups().Select(g => g.Id).ToHashSet();
         var smart = ListSmartGroups().Select(g => g.Id).ToHashSet();
+        var pcs = ListDevices().Where(d => !d.Revoked).Select(d => d.Id).ToHashSet();
         var targets = new List<PolicyTarget>();
         foreach (var t in s.Targets ?? [])
         {
             var target = t.Kind switch
             {
-                PolicyTargetKinds.All => new PolicyTarget(PolicyTargetKinds.All),
+                PolicyTargetKinds.All when !t.Exclude => new PolicyTarget(PolicyTargetKinds.All),
                 PolicyTargetKinds.Group when long.TryParse(t.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var g) && groups.Contains(g) =>
-                    new PolicyTarget(PolicyTargetKinds.Group, g.ToString(CultureInfo.InvariantCulture)),
+                    new PolicyTarget(PolicyTargetKinds.Group, g.ToString(CultureInfo.InvariantCulture), t.Exclude),
                 PolicyTargetKinds.Smart when long.TryParse(t.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var g) && smart.Contains(g) =>
-                    new PolicyTarget(PolicyTargetKinds.Smart, g.ToString(CultureInfo.InvariantCulture)),
+                    new PolicyTarget(PolicyTargetKinds.Smart, g.ToString(CultureInfo.InvariantCulture), t.Exclude),
+                PolicyTargetKinds.Device when Guid.TryParse(t.Id, out var d) && pcs.Contains(d) => new PolicyTarget(PolicyTargetKinds.Device, d.ToString(), t.Exclude),
                 _ => null,
             };
-            if (target is null) return (null, "One of the groups this policy is for doesn't exist any more. Reload and try again.");
-            if (!targets.Contains(target)) targets.Add(target);
+            if (target is null) return (null, "One of the groups or PCs this policy is for doesn't exist any more. Reload and try again.");
+            if (targets.Any(x => x.Kind == target.Kind && x.Id == target.Id)) return (null, "A group or PC is both included and excluded. Pick one.");
+            targets.Add(target);
         }
-        if (targets.Count > MaxPolicyTargets) return (null, $"A policy can be for up to {MaxPolicyTargets} groups.");
-        if (targets.Any(t => t.Kind == PolicyTargetKinds.All)) targets = [new PolicyTarget(PolicyTargetKinds.All)];
-        return (new DevicePolicySave(name, description, settings, targets), null);
+        if (targets.Count > MaxPolicyTargets) return (null, $"A policy can be for up to {MaxPolicyTargets} groups and PCs.");
+        if (targets.Any(t => t.Kind == PolicyTargetKinds.All)) targets = [new PolicyTarget(PolicyTargetKinds.All), .. targets.Where(t => t.Exclude)];
+        return (new DevicePolicySave(name, description, settings, targets, custom), null);
     }
 
     public IReadOnlyList<DevicePolicy> ListDevicePolicies()
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, name, description, priority, settings, targets, updated_at, updated_by FROM device_policies ORDER BY priority, id";
+        cmd.CommandText = "SELECT id, name, description, priority, settings, targets, updated_at, updated_by, custom FROM device_policies ORDER BY priority, id";
         using var r = cmd.ExecuteReader();
         var list = new List<DevicePolicy>();
         while (r.Read())
@@ -105,7 +143,8 @@ public sealed partial class Store
                 .ToDictionary(kv => kv.Key, kv => PolicySettings.Normalize(kv.Key, kv.Value)!, StringComparer.Ordinal);
             list.Add(new DevicePolicy(r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetInt32(3), known,
                 JsonSerializer.Deserialize(r.GetString(5), DevicePolicyJson.Default.ListPolicyTarget) ?? [],
-                DateTimeOffset.Parse(r.GetString(6), CultureInfo.InvariantCulture), r.GetString(7)));
+                DateTimeOffset.Parse(r.GetString(6), CultureInfo.InvariantCulture), r.GetString(7),
+                r.IsDBNull(8) ? [] : (JsonSerializer.Deserialize(r.GetString(8), DevicePolicyJson.Default.ListPolicyCustomSetting) ?? []).Where(c => PolicyValueRules.IsValid(c.Value)).ToList()));
         }
         return list;
     }
@@ -131,17 +170,18 @@ public sealed partial class Store
         cmd.Transaction = tx;
         cmd.CommandText = id is null
             ? """
-              INSERT INTO device_policies (name, description, priority, settings, targets, created_at, updated_at, updated_by)
-              VALUES ($n, $d, (SELECT COALESCE(MAX(priority), 0) + 1 FROM device_policies), $s, $t, $at, $at, $by)
+              INSERT INTO device_policies (name, description, priority, settings, targets, created_at, updated_at, updated_by, custom)
+              VALUES ($n, $d, (SELECT COALESCE(MAX(priority), 0) + 1 FROM device_policies), $s, $t, $at, $at, $by, $c)
               RETURNING id
               """
-            : "UPDATE device_policies SET name = $n, description = $d, settings = $s, targets = $t, updated_at = $at, updated_by = $by WHERE id = $id RETURNING id";
+            : "UPDATE device_policies SET name = $n, description = $d, settings = $s, targets = $t, custom = $c, updated_at = $at, updated_by = $by WHERE id = $id RETURNING id";
         cmd.Parameters.AddWithValue("$n", s.Name);
         cmd.Parameters.AddWithValue("$d", (object?)s.Description ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$s", JsonSerializer.Serialize(settings, DevicePolicyJson.Default.DictionaryStringString));
         cmd.Parameters.AddWithValue("$t", JsonSerializer.Serialize(s.Targets ?? [], DevicePolicyJson.Default.ListPolicyTarget));
         cmd.Parameters.AddWithValue("$at", Time.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
         cmd.Parameters.AddWithValue("$by", actor);
+        cmd.Parameters.AddWithValue("$c", JsonSerializer.Serialize(s.Custom ?? [], DevicePolicyJson.Default.ListPolicyCustomSetting));
         cmd.Parameters.AddWithValue("$id", id ?? -1);
         var saved = cmd.ExecuteScalar();
         tx.Commit();
@@ -245,15 +285,19 @@ public sealed partial class Store
 
     // ---------- What a PC gets ----------
 
-    /// <summary>Whether a policy is for this PC.</summary>
-    public static bool PolicyReaches(DevicePolicy policy, long groupId, IReadOnlySet<long> smartGroups) =>
-        policy.Targets.Any(t => t.Kind switch
+    /// <summary>Whether a policy is for this PC: something includes it and nothing excludes it.</summary>
+    public static bool PolicyReaches(DevicePolicy policy, Guid deviceId, long groupId, IReadOnlySet<long> smartGroups)
+    {
+        bool Matches(PolicyTarget t) => t.Kind switch
         {
             PolicyTargetKinds.All => true,
             PolicyTargetKinds.Group => t.Id == groupId.ToString(CultureInfo.InvariantCulture),
             PolicyTargetKinds.Smart => long.TryParse(t.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var s) && smartGroups.Contains(s),
+            PolicyTargetKinds.Device => Guid.TryParse(t.Id, out var d) && d == deviceId,
             _ => false,
-        });
+        };
+        return policy.Targets.Any(t => !t.Exclude && Matches(t)) && !policy.Targets.Any(t => t.Exclude && Matches(t));
+    }
 
     /// <summary>
     /// The settings one PC gets, setting by setting: from the highest-priority policy that sets it, then the PC's
@@ -264,9 +308,14 @@ public sealed partial class Store
         var (groupId, _, groupPolicy) = GetDeviceGroup(deviceId);
         var smart = SmartGroupsOf(deviceId);
         var chosen = new Dictionary<string, EffectiveSetting>(StringComparer.Ordinal);
-        foreach (var policy in (policies ?? ListDevicePolicies()).OrderBy(p => p.Priority).ThenBy(p => p.Id).Where(p => PolicyReaches(p, groupId, smart)))
+        var custom = new Dictionary<string, (PolicyCustomSetting Setting, DevicePolicy Policy)>(StringComparer.Ordinal);
+        foreach (var policy in (policies ?? ListDevicePolicies()).OrderBy(p => p.Priority).ThenBy(p => p.Id).Where(p => PolicyReaches(p, deviceId, groupId, smart)))
+        {
             foreach (var (id, value) in policy.Settings)
                 chosen.TryAdd(id, new EffectiveSetting(id, value, policy.Id, policy.Name, false));
+            foreach (var c in policy.Custom ?? [])
+                custom.TryAdd(c.SettingId, (c, policy));
+        }
         foreach (var o in GetPolicyOverrides(deviceId))
         {
             if (o.Value is null) chosen.Remove(o.SettingId);
@@ -285,6 +334,19 @@ public sealed partial class Store
             }
             settings.Add(e);
             payload.Add(new PolicySettingPayload(def.Id, def.Title, def.Values(e.Value).Where(PolicyValueRules.IsValid).ToList()));
+        }
+        // Your own registry values, after the catalog's: one a catalog setting already writes is left to that setting.
+        var writers = payload.SelectMany(x => x.Values.Select(v => (v.Id, x.Title))).GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First().Title, StringComparer.Ordinal);
+        foreach (var (id, (c, policy)) in custom)
+        {
+            var e = new EffectiveSetting(id, c.Data, policy.Id, policy.Name, false);
+            if (writers.TryGetValue(c.Value.Id, out var by))
+            {
+                settings.Add(e with { Skipped = $"The setting \"{by}\" writes this value on this PC." });
+                continue;
+            }
+            settings.Add(e);
+            payload.Add(new PolicySettingPayload(id, c.Title, [c.Value]));
         }
         return (settings, new DevicePolicyPayload(PolicyHash(payload), payload));
     }

@@ -420,6 +420,105 @@ public sealed class DevicePolicyTests : IDisposable
     }
 
     [Fact]
+    public async Task Excluded_pcs_never_get_a_policy_and_one_pc_can_be_a_target()
+    {
+        var (worker, _, host, id) = await CreateAgentAsync();
+        var everyone = await CreatePolicyAsync("Everyone but this PC", new Dictionary<string, string> { ["lock-after"] = "5" },
+            [new { kind = "all" }, new { kind = "device", id = id.ToString(), exclude = true }]);
+        await SyncAsync(worker);
+        Assert.False(host.Machine.ContainsKey($@"{Sys}|InactivityTimeoutSecs"));
+
+        var list = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies");
+        var targets = list.EnumerateArray().Single(p => p.GetProperty("id").GetInt64() == everyone).GetProperty("targets");
+        Assert.Contains(targets.EnumerateArray(), t => t.GetProperty("exclude").GetBoolean());
+
+        await CreatePolicyAsync("Just this PC", new Dictionary<string, string> { ["lock-after"] = "7" }, [new { kind = "device", id = id.ToString() }]);
+        await SyncAsync(worker);
+        Assert.Equal(("DWORD", "420"), host.Machine[$@"{Sys}|InactivityTimeoutSecs"]);
+
+        // Including and excluding the same PC makes no sense: refused.
+        var both = await _admin.PostAsJsonAsync("/api/admin/policies", new
+        {
+            name = "Both", settings = new Dictionary<string, string>(),
+            targets = new object[] { new { kind = "device", id = id.ToString() }, new { kind = "device", id = id.ToString(), exclude = true } },
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, both.StatusCode);
+        var allExcluded = await _admin.PostAsJsonAsync("/api/admin/policies", new { name = "No one", targets = new[] { new { kind = "all", exclude = true } } });
+        Assert.Equal(HttpStatusCode.BadRequest, allExcluded.StatusCode);
+    }
+
+    [Fact]
+    public async Task Own_registry_settings_reach_the_pc_and_a_catalog_setting_wins_the_same_value()
+    {
+        var (worker, _, host, id) = await CreateAgentAsync();
+        var response = await _admin.PostAsJsonAsync("/api/admin/policies", new
+        {
+            name = "Custom",
+            targets = new[] { new { kind = "all" } },
+            settings = new Dictionary<string, string> { ["lock-after"] = "10" },
+            custom = new object[]
+            {
+                new { title = "Kiosk banner", user = false, key = @"HKLM\SOFTWARE\Policies\Contoso\Kiosk", name = "Banner", type = "REG_SZ", data = "Welcome" },
+                new { title = "Same as lock", user = false, key = Sys, name = "InactivityTimeoutSecs", type = "DWORD", data = "60" },
+            },
+        });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        await SyncAsync(worker);
+
+        Assert.Equal(("SZ", "Welcome"), host.Machine[@"SOFTWARE\Policies\Contoso\Kiosk|Banner"]);
+        Assert.Equal(("DWORD", "600"), host.Machine[$@"{Sys}|InactivityTimeoutSecs"]);
+        var settings = (await PcPolicyAsync(id)).GetProperty("settings").EnumerateArray().ToList();
+        Assert.Contains(settings, s => s.GetProperty("id").GetString()!.StartsWith("reg-") && s.GetProperty("state").GetString() == "applied");
+        Assert.Contains(settings, s => s.GetProperty("id").GetString()!.StartsWith("reg-") && s.GetProperty("state").GetString() == "skipped");
+
+        // Only values under the policy keys, as with everything else.
+        var outside = await _admin.PostAsJsonAsync("/api/admin/policies", new
+        {
+            name = "Outside",
+            custom = new[] { new { title = "Run", user = false, key = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", name = "X", type = "SZ", data = "x.exe" } },
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, outside.StatusCode);
+    }
+
+    [Fact]
+    public async Task Policies_setting_the_same_thing_differently_are_reported_as_conflicts()
+    {
+        var (worker, _, _, _) = await CreateAgentAsync();
+        var a = await CreatePolicyAsync("A", new Dictionary<string, string> { ["lock-after"] = "5", ["hide-last-user"] = "on" });
+        var b = await CreatePolicyAsync("B", new Dictionary<string, string> { ["lock-after"] = "15", ["hide-last-user"] = "on" });
+        await SyncAsync(worker);
+
+        var conflicts = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies/conflicts");
+        var only = Assert.Single(conflicts.EnumerateArray());
+        Assert.Equal("lock-after", only.GetProperty("settingId").GetString());
+        Assert.Equal(1, only.GetProperty("pcs").GetInt32());
+        Assert.Equal(2, only.GetProperty("policies").GetArrayLength());
+        Assert.Contains(only.GetProperty("winnerId").GetInt64(), new[] { a, b });
+
+        var one = await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/policies/{a}");
+        Assert.Equal(1, one.GetProperty("conflicts").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task The_editor_can_see_what_a_setting_writes_before_saving()
+    {
+        var r = await _admin.PostAsJsonAsync("/api/admin/policy-settings/preview", new { id = "lock-after", value = "10" });
+        var body = await r.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains(body.GetProperty("values").EnumerateArray(), v => v.GetRawText().Contains("InactivityTimeoutSecs") && v.GetRawText().Contains("600"));
+
+        var bad = await (await _admin.PostAsJsonAsync("/api/admin/policy-settings/preview", new { id = "lock-after", value = "0" })).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("1 to 599", bad.GetProperty("problem").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await _admin.PostAsJsonAsync("/api/admin/policy-settings/preview", new { id = "nope", value = "1" })).StatusCode);
+
+        var catalog = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policy-settings");
+        foreach (var s in catalog.GetProperty("settings").EnumerateArray())
+        {
+            Assert.False(string.IsNullOrWhiteSpace(s.GetProperty("category").GetString()), s.GetProperty("id").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(s.GetProperty("appliesTo").GetString()));
+        }
+    }
+
+    [Fact]
     public async Task Automatic_updates_stay_off_where_devicehaven_installs_windows_updates()
     {
         var (worker, _, host, id) = await CreateAgentAsync();

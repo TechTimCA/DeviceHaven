@@ -750,6 +750,8 @@ public sealed class Database
                 """;
             policies.ExecuteNonQuery();
         }
+        // Version 0.13.125: a policy's own registry values.
+        AddColumnIfMissing(connection, "device_policies", "custom", "TEXT");
 
         // Version 0.14: passkeys and recovery codes, as more ways to do two-step sign-in.
         using (var signIn = connection.CreateCommand())
