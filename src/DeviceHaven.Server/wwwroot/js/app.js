@@ -2585,7 +2585,7 @@
   });
   $('if-account-add').addEventListener('click', () => $('if-accounts').append(accountRow()));
   function linkRow(l = { name: '', url: 'https://' }) {
-    const name = el('input', { class: 'link-name', 'aria-label': 'Shortcut name', value: l.name, maxlength: 60, required: true, placeholder: 'Name on the desktop, like Family help' });
+    const name = el('input', { class: 'link-name', 'aria-label': 'Shortcut name', value: l.name, maxlength: 60, required: true, placeholder: 'Name on the desktop, like IT Help Desk' });
     const url = el('input', { class: 'link-url', 'aria-label': 'Web address', type: 'url', value: l.url, maxlength: 500, required: true, placeholder: 'https://' });
     const row = el('div', { class: 'row-line' }, name, url, el('span'),
       el('button', { type: 'button', class: 'btn small', 'aria-label': 'Remove', onclick: () => row.remove() }, icon('x')));
@@ -2615,8 +2615,8 @@
       if (pro) $('if-edition').value = String(pro.index);
     }
   }
-  $('if-source').addEventListener('change', () => { fillEditions(); showLatestKb(); });
-  $('if-edition').addEventListener('change', () => showLatestKb());
+  $('if-source').addEventListener('change', () => { fillEditions(); showLatestKb(); fillDisplayLanguages($('if-ui-lang').value); });
+  $('if-edition').addEventListener('change', () => { showLatestKb(); fillDisplayLanguages($('if-ui-lang').value); });
 
   // The newest update Microsoft has published for the chosen edition's build, when the security data knows it.
   function showLatestKb() {
@@ -2644,15 +2644,96 @@
     }));
   }
 
+  // A registry value as it ends up on the PC: SOFTWARE and SYSTEM are HKLM, DEFAULTUSER is every new user's HKCU.
+  function registryText(v) {
+    const path = v.hive === 'DEFAULTUSER' ? `HKCU\\${v.path}` : `HKLM\\${v.hive}\\${v.path.replace(/^ControlSet001\\/i, 'CurrentControlSet\\')}`;
+    const value = v.type === 'SZ' ? `"${v.value}"` : v.value;
+    return `${path}\n${v.name || '(Default)'} = ${value} (${v.type === 'SZ' ? 'REG_SZ' : 'REG_DWORD'})${v.hive === 'DEFAULTUSER' ? ', for every new user' : ''}`;
+  }
+
   function fillTweaks(chosen) {
     const groups = [...new Set(imaging.tweaks.map((t) => t.group))];
     $('if-tweaks').replaceChildren(...groups.map((g) => el('div', { class: 'tweak-group' },
-      el('h4', {}, g),
+      el('h5', {}, g),
       el('div', { class: 'tweak-list' }, ...imaging.tweaks.filter((t) => t.group === g).map((t) => {
-        const box = el('input', { type: 'checkbox', value: t.id });
+        const box = el('input', { type: 'checkbox', value: t.id, onchange: countTweaks });
         box.checked = chosen.includes(t.id);
-        return el('label', {}, box, el('span', {}, t.title, t.description ? el('small', {}, t.description) : null));
+        return el('div', { class: 'tweak', 'data-search': `${t.title} ${t.description} ${g} ${t.values.map((v) => `${v.path} ${v.name}`).join(' ')}`.toLowerCase() },
+          el('label', {}, box, el('span', {}, t.title, t.description ? el('small', {}, t.description) : null)),
+          el('details', { class: 'tweak-what' }, el('summary', {}, 'What it changes'),
+            el('ul', {}, ...t.values.map((v) => el('li', {}, el('code', {}, registryText(v)))))));
       })))));
+    $('if-tweak-search').value = '';
+    $('if-tweak-only').checked = false;
+    countTweaks();
+  }
+  function countTweaks() {
+    const n = $('if-tweaks').querySelectorAll('input:checked').length;
+    $('if-tweak-count').textContent = n ? String(n) : '';
+  }
+  function filterTweaks() {
+    const words = $('if-tweak-search').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const only = $('if-tweak-only').checked;
+    for (const t of $('if-tweaks').querySelectorAll('.tweak'))
+      t.hidden = !words.every((w) => t.dataset.search.includes(w)) || (only && !t.querySelector('input').checked);
+    for (const g of $('if-tweaks').querySelectorAll('.tweak-group')) g.hidden = !g.querySelector('.tweak:not([hidden])');
+  }
+  $('if-tweak-search').addEventListener('input', filterTweaks);
+  $('if-tweak-only').addEventListener('change', filterTweaks);
+
+  // The editor's tabs.
+  const imagePanels = () => [...$('if-nav').querySelectorAll('[data-panel]')].map((b) => b.dataset.panel);
+  function showImagePanel(name) {
+    for (const b of $('if-nav').querySelectorAll('[data-panel]')) b.setAttribute('aria-selected', String(b.dataset.panel === name));
+    for (const p of $('image-form').querySelectorAll('.wiz-panel')) p.hidden = p.dataset.panel !== name;
+    const list = imagePanels();
+    $('if-next').hidden = list.indexOf(name) === list.length - 1;
+    $('image-form').closest('.drawer-body')?.scrollTo({ top: 0 });
+  }
+  $('if-nav').addEventListener('click', (e) => { const b = e.target.closest('[data-panel]'); if (b) showImagePanel(b.dataset.panel); });
+  $('if-next').addEventListener('click', () => {
+    const list = imagePanels();
+    const now = $('if-nav').querySelector('[aria-selected=true]')?.dataset.panel;
+    showImagePanel(list[Math.min(list.indexOf(now) + 1, list.length - 1)]);
+  });
+
+  // The answer file tab: built from the tabs, or your own.
+  const ownAnswerFile = () => $('image-form').querySelector('input[name=if-af-mode]:checked')?.value === 'own';
+  function showAnswerMode() {
+    const own = ownAnswerFile();
+    $('if-af-own').hidden = !own;
+    for (const n of $('image-form').querySelectorAll('.own-file-note')) n.hidden = !own;
+    $('if-af-badge').textContent = own ? 'Own' : '';
+    $('if-password').required = !own && !editingImage?.hasAdminPassword;
+  }
+  for (const r of $('image-form').querySelectorAll('input[name=if-af-mode]')) r.addEventListener('change', showAnswerMode);
+  $('if-af-pick').addEventListener('click', () => $('if-af-file').click());
+  $('if-af-file').addEventListener('change', async () => {
+    const f = $('if-af-file').files[0];
+    if (!f) return;
+    if (f.size > 1_000_000) { showNotice('That answer file is too big (1 MB at most).'); return; }
+    $('if-af-xml').value = await f.text();
+    $('if-af-name').textContent = f.name;
+    $('if-af-xml').dataset.name = f.name;
+    $('if-af-file').value = '';
+    checkAnswerFile();
+  });
+  async function checkAnswerFile() {
+    const r = await api('imaging/answer-file/check', { method: 'POST', body: JSON.stringify({
+      xml: $('if-af-xml').value, sourceId: $('if-source').value || null, editionIndex: Number($('if-edition').value) || 0, setup: currentSetup() }) });
+    const icons = { ok: 'circle-check', info: 'info', warn: 'triangle-alert', error: 'circle-x' };
+    $('if-af-findings').replaceChildren(...r.findings.map((f) => el('li', { class: `finding ${f.level}` }, icon(icons[f.level] ?? 'info'), el('span', {}, f.text))));
+  }
+  $('if-af-check').addEventListener('click', () => checkAnswerFile());
+
+  // Display languages: the ones in the chosen edition (or every listed one when the ISO didn't say).
+  function fillDisplayLanguages(selected) {
+    const source = imaging.sources.find((x) => x.id === $('if-source').value);
+    const edition = source?.editions.find((e) => String(e.index) === $('if-edition').value);
+    const title = (id) => imaging.locales.find((l) => l.id.toLowerCase() === id.toLowerCase())?.title ?? id;
+    const langs = edition?.languages?.length ? edition.languages : imaging.locales.map((l) => l.id);
+    $('if-ui-lang').replaceChildren(el('option', { value: '' }, 'Same as the regional format'), ...langs.map((l) => el('option', { value: l }, title(l))));
+    $('if-ui-lang').value = selected && langs.some((l) => l.toLowerCase() === selected.toLowerCase()) ? langs.find((l) => l.toLowerCase() === selected.toLowerCase()) : '';
   }
 
   function editImage(i) {
@@ -2737,11 +2818,38 @@
     $('if-admin').value = s.setup.adminName;
     $('if-password').value = '';
     $('if-password').placeholder = i?.hasAdminPassword ? 'Unchanged' : 'At least 8 characters';
-    $('if-password').required = !i?.hasAdminPassword;
+    $('if-password').required = !i?.hasAdminPassword && !s.setup.answerFile;
     $('if-pcname').value = s.setup.computerName ?? '';
-    $('if-tz').replaceChildren(...imaging.timeZones.map((z) => el('option', { value: z }, z)));
+    $('if-tz').replaceChildren(...imaging.timeZones.map((z) => el('option', { value: z.id }, z.title)));
     $('if-tz').value = s.setup.timeZone;
+    const locales = imaging.locales.some((l) => l.id === s.setup.locale) ? imaging.locales : [...imaging.locales, { id: s.setup.locale, title: s.setup.locale }];
+    $('if-locale').replaceChildren(...locales.map((l) => el('option', { value: l.id }, l.title)));
     $('if-locale').value = s.setup.locale;
+    fillDisplayLanguages(s.setup.displayLanguage);
+    $('if-keyboard').replaceChildren(el('option', { value: '' }, "The regional format's usual keyboard"), ...imaging.keyboards.map((k) => el('option', { value: k.id }, k.title)));
+    $('if-keyboard').value = s.setup.keyboard ?? '';
+    $('if-geo').replaceChildren(el('option', { value: '' }, 'From the regional format'), ...imaging.homeLocations.map((h) => el('option', { value: h.id }, h.title)));
+    $('if-geo').value = s.setup.homeLocation ?? '';
+    $('if-privacy').replaceChildren(...imaging.privacyChoices.map((c) => el('option', { value: c.id }, c.title)));
+    $('if-privacy').value = s.setup.privacy ?? 'off';
+    $('if-show-accounts').checked = !!s.setup.showAccountScreens;
+    $('if-show-network').checked = !!s.setup.showNetworkScreen;
+    $('if-org').value = s.setup.organization ?? '';
+    $('if-autologon').value = String(Math.min(s.setup.autoLogonCount ?? 0, 3));
+    $('if-pw-never').checked = !!s.setup.passwordsNeverExpire;
+    $('if-setup-cmds').value = (s.setup.setupCommands ?? []).join('\n');
+    $('if-logon-cmds').value = (s.setup.firstLogonCommands ?? []).join('\n');
+    const theme = look.theme ?? {};
+    $('if-theme-windows').value = theme.windows ?? '';
+    $('if-theme-apps').value = theme.apps ?? '';
+    $('if-theme-transparency').value = theme.transparency == null ? '' : theme.transparency ? 'on' : 'off';
+    $('if-theme-accent-taskbar').checked = !!theme.accentOnTaskbar;
+    $('if-theme-accent-titles').checked = !!theme.accentOnTitleBars;
+    $('if-af-xml').value = s.setup.answerFile ?? '';
+    $('if-af-xml').dataset.name = s.setup.answerFileName ?? '';
+    $('if-af-name').textContent = s.setup.answerFileName ?? '';
+    $('if-af-findings').replaceChildren();
+    $('image-form').querySelector(`input[name=if-af-mode][value=${s.setup.answerFile ? 'own' : 'built'}]`).checked = true;
     $('if-key').value = s.setup.productKey ?? '';
     $('if-enroll').checked = s.setup.enroll;
     $('if-group').replaceChildren(...state.groups.map((g) => el('option', { value: g.id }, g.name)));
@@ -2762,8 +2870,14 @@
     showWifi(!!(i && s.setup.wifiSsid && s.setup.wifiSecurity !== 'open'));
     $('if-delete').hidden = !i;
     $('if-preview').hidden = !i;
+    $('if-preview-note').textContent = i ? 'The exact file Windows gets, as last saved. Passwords and the enrolment code are shown as placeholders.'
+      : 'Save the image first, then see the exact file Windows will get. Passwords and the enrolment code are shown as placeholders.';
     if (i) $('if-preview').href = `/api/admin/imaging/images/${i.id}/autounattend.xml`;
+    showAnswerMode();
+    showImagePanel('basics');
     openDrawer($('image-form'), i ? i.name : 'New image', { wide: true, onClose: () => { editingImage = null; } });
+    drawer?.panel.classList.add('xwide');
+    if (s.setup.answerFile) checkAnswerFile().catch(() => {});
   }
 
   $('img-new').addEventListener('click', () => editImage(null));
@@ -2797,8 +2911,48 @@
     return out;
   }
 
+  // The answer-file part of the settings, also sent when checking your own file.
+  function currentSetup() {
+    const own = ownAnswerFile();
+    return {
+      adminName: $('if-admin').value.trim(),
+      computerName: $('if-pcname').value.trim() || null,
+      timeZone: $('if-tz').value,
+      locale: $('if-locale').value,
+      displayLanguage: $('if-ui-lang').value || null,
+      keyboard: $('if-keyboard').value || null,
+      homeLocation: $('if-geo').value ? Number($('if-geo').value) : null,
+      privacy: $('if-privacy').value || 'off',
+      showAccountScreens: $('if-show-accounts').checked,
+      showNetworkScreen: $('if-show-network').checked,
+      autoLogonCount: Number($('if-autologon').value),
+      passwordsNeverExpire: $('if-pw-never').checked,
+      organization: $('if-org').value.trim() || null,
+      setupCommands: lines('if-setup-cmds'),
+      firstLogonCommands: lines('if-logon-cmds'),
+      answerFile: own ? $('if-af-xml').value.trim() || null : null,
+      answerFileName: own ? $('if-af-xml').dataset.name || null : null,
+      productKey: $('if-key').value.trim().toUpperCase() || null,
+      enroll: $('if-enroll').checked,
+      groupId: Number($('if-group').value),
+      enrollDays: Number($('if-days').value),
+      wifiSsid: $('if-wifi').checked ? $('if-ssid').value.trim() || null : null,
+      wifiSecurity: $('if-wifi-sec').value,
+      wifiHidden: $('if-wifi').checked && $('if-wifi-hidden').checked,
+      keyboards: [...$('if-keyboards').querySelectorAll('input:checked')].map((b) => b.value),
+      accounts: [...$('if-accounts').children].map((r) => ({ name: r.querySelector('.acct-name').value.trim(), admin: r.querySelector('.acct-admin').checked })),
+      domain: $('if-domain').checked ? {
+        name: $('if-domain-name').value.trim(), username: $('if-domain-user').value.trim(), organizationalUnit: $('if-domain-ou').value.trim() || null,
+      } : null,
+    };
+  }
+
   $('image-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    // The form checks itself across tabs: show the tab with the first problem.
+    const bad = [...$('image-form').elements].find((x) => x.willValidate && !x.checkValidity());
+    if (bad) { showImagePanel(bad.closest('.wiz-panel').dataset.panel); bad.reportValidity(); return; }
+    if (ownAnswerFile() && !$('if-af-xml').value.trim()) { showImagePanel('answer'); showNotice('Choose or paste your answer file, or build it from the tabs.'); return; }
     let customRegistry;
     try { customRegistry = parseRegistry($('if-registry').value); } catch (err) { showNotice(err.message); return; }
     const body = {
@@ -2840,25 +2994,15 @@
           supportHours: $('if-sup-hours').value.trim() || null,
           mediaApp: $('if-media').value || null,
           desktopLinks: [...$('if-links').children].map((r) => ({ name: r.querySelector('.link-name').value.trim(), url: r.querySelector('.link-url').value.trim() })),
-        },
-        setup: {
-          adminName: $('if-admin').value.trim(),
-          computerName: $('if-pcname').value.trim() || null,
-          timeZone: $('if-tz').value,
-          locale: $('if-locale').value,
-          productKey: $('if-key').value.trim().toUpperCase() || null,
-          enroll: $('if-enroll').checked,
-          groupId: Number($('if-group').value),
-          enrollDays: Number($('if-days').value),
-          wifiSsid: $('if-wifi').checked ? $('if-ssid').value.trim() || null : null,
-          wifiSecurity: $('if-wifi-sec').value,
-          wifiHidden: $('if-wifi').checked && $('if-wifi-hidden').checked,
-          keyboards: [...$('if-keyboards').querySelectorAll('input:checked')].map((b) => b.value),
-          accounts: [...$('if-accounts').children].map((r) => ({ name: r.querySelector('.acct-name').value.trim(), admin: r.querySelector('.acct-admin').checked })),
-          domain: $('if-domain').checked ? {
-            name: $('if-domain-name').value.trim(), username: $('if-domain-user').value.trim(), organizationalUnit: $('if-domain-ou').value.trim() || null,
+          theme: ($('if-theme-windows').value || $('if-theme-apps').value || $('if-theme-transparency').value || $('if-theme-accent-taskbar').checked || $('if-theme-accent-titles').checked) ? {
+            windows: $('if-theme-windows').value || null,
+            apps: $('if-theme-apps').value || null,
+            transparency: $('if-theme-transparency').value ? $('if-theme-transparency').value === 'on' : null,
+            accentOnTaskbar: $('if-theme-accent-taskbar').checked,
+            accentOnTitleBars: $('if-theme-accent-titles').checked,
           } : null,
         },
+        setup: currentSetup(),
       },
     };
     const saved = editingImage

@@ -289,6 +289,43 @@ public sealed class ImagingTests : IDisposable
     }
 
     [Fact]
+    public async Task An_image_can_use_its_own_answer_file_without_an_admin_password()
+    {
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        const string own = """<unattend xmlns="urn:schemas-microsoft-com:unattend"><settings pass="oobeSystem"/></unattend>""";
+        object Image(string? answerFile) => new
+        {
+            name = "Own file", sourceId, editionIndex = 2,
+            settings = new
+            {
+                removeApps = Array.Empty<string>(), tweaks = new[] { "remote-desktop" }, customRegistry = Array.Empty<object>(), disableFeatures = Array.Empty<string>(),
+                driverIds = Array.Empty<Guid>(),
+                setup = new { adminName = "Admin", computerName = "LAP-{serial}", timeZone = "Canada Central Standard Time", locale = "en-CA", enroll = true, groupId = 1,
+                    enrollDays = 30, answerFile, answerFileName = "mine.xml", homeLocation = 39 },
+            },
+        };
+        // The generated file needs an admin password; your own file doesn't, but it must be an answer file.
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image(null))).StatusCode);
+        var bad = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image("<html/>"));
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Contains("isn't a Windows answer file", (await bad.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString(), StringComparison.Ordinal);
+        var created = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Image(own));
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var xml = await _admin.GetStringAsync($"/api/admin/imaging/images/{id}/autounattend.xml");
+        Assert.Contains("<ComputerName>*</ComputerName>", xml, StringComparison.Ordinal);
+        Assert.Contains("/qn /norestart", xml, StringComparison.Ordinal);
+        Assert.DoesNotContain("DeviceRegion", xml, StringComparison.Ordinal);   // the image's own OOBE choices aren't mixed in
+
+        var check = await (await _admin.PostAsJsonAsync("/api/admin/imaging/answer-file/check",
+            new { xml = own, sourceId, editionIndex = 2, setup = new { computerName = "LAP-{serial}", enroll = true, groupId = 1 } })).Content.ReadFromJsonAsync<JsonElement>();
+        var texts = check.GetProperty("findings").EnumerateArray().Select(f => f.GetProperty("text").GetString()).ToList();
+        Assert.Contains(texts, t => t!.Contains("LAP-{serial}", StringComparison.Ordinal));
+        Assert.Contains(texts, t => t!.Contains("into the group Everyone", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void The_answer_file_only_wipes_a_drive_when_asked()
     {
         var keep = Unattend.Write(new ImageSetup(EraseDisk: false), "Core", "x64", null, null);

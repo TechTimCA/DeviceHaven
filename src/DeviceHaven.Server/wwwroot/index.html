@@ -1062,7 +1062,7 @@
             <label>Note <input id="pre-note" maxlength="200" placeholder="e.g. Dad's new laptop"></label>
           </div>
           <label id="pre-list-wrap">Or paste a list (one PC per line: serial number, name)
-            <textarea id="pre-list" rows="4" spellcheck="false" placeholder="PF3ABC12, FAM-DAD&#10;5CG1234XYZ, FAM-MOM"></textarea></label>
+            <textarea id="pre-list" rows="4" spellcheck="false" placeholder="PF3ABC12, LAP-0141&#10;5CG1234XYZ, RECEPTION-01"></textarea></label>
           <div class="row-actions left"><button type="submit" class="btn primary">Save</button></div>
         </form>
 
@@ -1135,88 +1135,197 @@
           <div class="row-actions left"><button type="button" class="btn primary" id="fil-upload">Upload file</button></div>
         </div>
 
-        <form class="dest-form admin-only" id="image-form" hidden>
+        <form class="dest-form admin-only image-editor" id="image-form" hidden novalidate>
           <div class="card-head flush"><h2 id="if-title">New image</h2><button type="button" class="btn small" id="if-close" hidden>Close</button></div>
-          <div class="grid3">
-            <label>Name <input id="if-name" required maxlength="100" placeholder="e.g. Family PCs"></label>
-            <label>Windows ISO <select id="if-source" required></select></label>
-            <label>Edition <select id="if-edition" required></select></label>
-          </div>
+          <div class="wiz">
+            <nav class="wiz-nav" id="if-nav" role="tablist" aria-label="Image settings">
+              <button type="button" role="tab" data-panel="basics" aria-selected="true"><svg class="i"><use href="#i-info"/></svg><span>Basics</span></button>
+              <button type="button" role="tab" data-panel="contents"><svg class="i"><use href="#i-package"/></svg><span>Windows image</span></button>
+              <button type="button" role="tab" data-panel="oobe"><svg class="i"><use href="#i-globe"/></svg><span>Out-of-box experience</span></button>
+              <button type="button" role="tab" data-panel="accounts"><svg class="i"><use href="#i-users"/></svg><span>Accounts</span></button>
+              <button type="button" role="tab" data-panel="join"><svg class="i"><use href="#i-badge-check"/></svg><span>Enrolment and join</span></button>
+              <button type="button" role="tab" data-panel="look"><svg class="i"><use href="#i-monitor"/></svg><span>Personalization</span></button>
+              <button type="button" role="tab" data-panel="settings"><svg class="i"><use href="#i-sliders"/></svg><span>Device settings</span><span class="count" id="if-tweak-count"></span></button>
+              <button type="button" role="tab" data-panel="steps"><svg class="i"><use href="#i-square-terminal"/></svg><span>Apps and scripts</span></button>
+              <button type="button" role="tab" data-panel="answer"><svg class="i"><use href="#i-scroll-text"/></svg><span>Answer file</span><span class="count" id="if-af-badge"></span></button>
+            </nav>
+            <div class="wiz-panels">
 
-          <h3>Apps to include</h3>
-          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked apps <strong>stay</strong> in Windows. Unticked apps are <strong>removed</strong> from the image.</p>
-          <p class="muted small" id="if-apps-note"></p>
-          <div class="app-grid" id="if-apps"></div>
+          <section class="wiz-panel" data-panel="basics">
+            <h3>Basics</h3>
+            <p class="panel-lead">An image is Windows from one of your ISOs, prepared once on a Windows PC with everything on these tabs, then installed on as many PCs as you like from a USB drive or the network.</p>
+            <div class="grid3">
+              <label>Name <input id="if-name" required maxlength="100" placeholder="e.g. Standard laptop"></label>
+              <label>Windows ISO <select id="if-source" required></select></label>
+              <label>Edition <select id="if-edition" required></select>
+                <small>Pro or higher for domain join, BitLocker and Remote Desktop.</small></label>
+            </div>
+            <h4>Builds</h4>
+            <div class="grid3">
+              <label>Earlier builds to keep <select id="if-keep"><option value="0">None</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+                <small>To go back to one if a new build has a problem. Each takes about the image's size on the server.</small></label>
+            </div>
+            <label class="check"><input type="checkbox" id="if-rebuild"> <span>Build it again every month, after Microsoft's Patch Tuesday
+              <small>With "Add the newest Windows update" on (Windows image tab), new PCs always start with this month's update.</small></span></label>
+            <div class="grid3" id="if-rebuild-wrap" hidden>
+              <label>On this PC <select id="if-rebuild-pc"></select></label>
+              <label>Days after Patch Tuesday <input type="number" id="if-rebuild-days" min="0" max="20" value="2"></label>
+            </div>
+            <h4>When each tab takes effect</h4>
+            <dl class="when-list">
+              <dt>Windows image, Personalization, Device settings</dt><dd>Written into the image when it's built. Nothing runs on the PC for them, so they're there before anyone signs in.</dd>
+              <dt>Out-of-box experience, Accounts, Enrolment and join</dt><dd>In the answer file: Windows applies them on each PC while it sets itself up after the image is copied on.</dd>
+              <dt>Apps and scripts</dt><dd>Setup commands run during that setup; first sign-in commands when someone first signs in; steps once the PC has enrolled, with progress on the Imaging page.</dd>
+              <dt>Answer file</dt><dd>Use the one built from these tabs, or your own.</dd>
+            </dl>
+          </section>
 
-          <h3>Settings</h3>
-          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked settings are <strong>changed</strong> as described. Unticked ones stay the way Windows has them.</p>
-          <div id="if-tweaks"></div>
+          <section class="wiz-panel" data-panel="contents" hidden>
+            <h3>Windows image</h3>
+            <p class="panel-lead">What's inside Windows itself. Changed in the image when it's built.</p>
+            <h4>Apps to include</h4>
+            <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked apps <strong>stay</strong> in Windows. Unticked apps are <strong>removed</strong> from the image for every user.</p>
+            <p class="muted small" id="if-apps-note"></p>
+            <div class="app-grid" id="if-apps"></div>
 
-          <h3>Windows updates</h3>
-          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked updates are <strong>added</strong> to the image.</p>
-          <label class="check"><input type="checkbox" id="if-latest"> <span>Add the newest Windows update <span id="if-latest-kb"></span></span></label>
-          <small class="muted" id="if-latest-note">The PC building the image downloads it from Microsoft's Update Catalog, so new PCs start up to date instead of spending their first hour updating. If it can't, the image is built without it and the build log says why.</small>
-          <div class="targets" id="if-updates"></div>
-          <p class="muted small" id="if-no-updates">To add a particular update yourself, upload it under Windows updates on the Imaging page.</p>
+            <h4>Windows updates</h4>
+            <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked updates are <strong>added</strong> to the image.</p>
+            <label class="check"><input type="checkbox" id="if-latest"> <span>Add the newest Windows update <span id="if-latest-kb"></span></span></label>
+            <small class="muted" id="if-latest-note">The PC building the image downloads it from Microsoft's Update Catalog, so new PCs start up to date instead of spending their first hour updating. If it can't, the image is built without it and the build log says why.</small>
+            <div class="targets" id="if-updates"></div>
+            <p class="muted small" id="if-no-updates">To add a particular update yourself, upload it under Windows updates on the Imaging page.</p>
 
-          <h3>Start menu and taskbar</h3>
-          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked apps are <strong>pinned</strong> for every new user, in this order. Leave a list empty to keep Windows' own pins.</p>
-          <p class="muted small">Apps your packages or after-install steps install, like Chrome or Word, are pinned only if they're installed before someone first signs in.</p>
-          <div class="grid2 tight">
-            <div><h4>Pinned to Start</h4><div class="app-grid" id="if-start"></div></div>
-            <div><h4>Pinned to the taskbar</h4><div class="app-grid" id="if-taskbar"></div></div>
-          </div>
-
-          <h3>Default apps and branding</h3>
-          <div class="grid3">
-            <label>Web browser <select id="if-browser"><option value="">As Windows has it (Edge)</option><option value="edge">Microsoft Edge</option><option value="chrome">Google Chrome</option><option value="firefox">Firefox</option></select>
-              <small>Chrome and Firefox must be installed by a package.</small></label>
-            <label>PDF files open in <select id="if-pdf"><option value="">As Windows has it</option><option value="edge">Microsoft Edge</option><option value="acrobat">Adobe Acrobat</option></select>
-              <small>Adobe Acrobat must be installed by a package or step.</small></label>
-            <label>Music and videos open in <select id="if-media"><option value="">As Windows has it</option><option value="vlc">VLC media player</option></select>
-              <small>VLC must be installed by a package or step.</small></label>
-            <label>Desktop wallpaper <select id="if-wallpaper"></select>
-              <small id="if-wallpaper-note">Upload a .jpg or .png under Files for images.</small></label>
-          </div>
-          <h4>Support details</h4>
-          <p class="muted small">Shown in Settings, System, About, so people know who to call.</p>
-          <div class="grid3">
-            <label>Company or name <input id="if-sup-name" maxlength="100" placeholder="Example Family IT"></label>
-            <label>Phone <input id="if-sup-phone" maxlength="100"></label>
-            <label>Website <input id="if-sup-url" maxlength="300" placeholder="https://"></label>
-            <label>Hours <input id="if-sup-hours" maxlength="100" placeholder="Weekdays 9 to 5"></label>
-          </div>
-
-          <h3>Windows features</h3>
-          <div class="grid2 tight">
-            <div><h4>Turn on</h4><p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked features are <strong>turned on</strong>.</p><div class="app-grid one-col" id="if-feat-on"></div></div>
-            <div><h4>Turn off</h4><p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked features are <strong>turned off</strong>.</p><div class="app-grid one-col" id="if-feat-off"></div></div>
-          </div>
-
-          <h3>Drivers</h3>
-          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked driver packs are <strong>added</strong> to the image, for every PC.</p>
-          <div class="targets" id="if-drivers"></div>
-          <p class="muted small" id="if-no-drivers">No driver packs yet. Upload them on the Imaging page.</p>
-          <label class="check"><input type="checkbox" id="if-model-drivers"> <span>Also add drivers for each PC's model as it installs
-            <small>Driver packs with models set (Set models on the Imaging page) go on the USB drive and to network installs; only the ones for the PC's model are added.</small></span></label>
-
-          <h3>Shortcuts and files</h3>
-          <h4>Website shortcuts on everyone's desktop</h4>
-          <div class="rows" id="if-links"></div>
-          <button type="button" class="btn small" id="if-link-add"><svg class="i"><use href="#i-plus"/></svg>Add a website shortcut</button>
-          <h4>Files to copy onto every PC</h4>
-          <p class="muted small">Upload them under Files for images first. Pick where each goes; ZIPs are unpacked there.</p>
-          <div class="rows" id="if-files"></div>
-          <button type="button" class="btn small" id="if-file-add"><svg class="i"><use href="#i-plus"/></svg>Add a file</button>
-
-          <details class="advanced">
-            <summary>Advanced, for experts: your own features, pins, default apps list and registry values</summary>
-            <p class="muted small">Only for things not in the lists above.</p>
+            <h4>Windows features</h4>
+            <div class="grid2 tight">
+              <div><h5>Turn on</h5><p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked features are <strong>turned on</strong>.</p><div class="app-grid one-col" id="if-feat-on"></div></div>
+              <div><h5>Turn off</h5><p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked features are <strong>turned off</strong>.</p><div class="app-grid one-col" id="if-feat-off"></div></div>
+            </div>
             <div class="grid2 tight">
               <label>Other features to turn on (one per line, as DISM names them)
-                <textarea id="if-features-on" rows="2" spellcheck="false"></textarea></label>
+                <textarea id="if-features-on" rows="2" spellcheck="false" placeholder="Printing-PrintToPDFServices-Features"></textarea>
+                <small>Dism /Online /Get-Features lists them.</small></label>
               <label>Other features to turn off
                 <textarea id="if-features" rows="2" spellcheck="false"></textarea></label>
+            </div>
+
+            <h4>Drivers</h4>
+            <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked driver packs are <strong>added</strong> to the image, for every PC.</p>
+            <div class="targets" id="if-drivers"></div>
+            <p class="muted small" id="if-no-drivers">No driver packs yet. Upload them on the Imaging page.</p>
+            <label class="check"><input type="checkbox" id="if-model-drivers"> <span>Also add drivers for each PC's model as it installs
+              <small>Driver packs with models set (Set models on the Imaging page) go on the USB drive and to network installs; only the ones for the PC's model are added.</small></span></label>
+
+            <h4>Files to copy onto every PC</h4>
+            <p class="muted small">Upload them under Files for images first. Pick where each goes; ZIPs are unpacked there.</p>
+            <div class="rows" id="if-files"></div>
+            <button type="button" class="btn small" id="if-file-add"><svg class="i"><use href="#i-plus"/></svg>Add a file</button>
+          </section>
+
+          <section class="wiz-panel" data-panel="oobe" hidden>
+            <h3>Out-of-box experience</h3>
+            <p class="panel-lead">What Windows' first-start setup (OOBE) does on each PC. With these answered, nobody needs to press anything.</p>
+            <p class="own-file-note" hidden>Your own answer file is in use (Answer file tab), so these come from it instead.</p>
+            <h4>Region and language</h4>
+            <div class="grid3">
+              <label>Regional format <select id="if-locale"></select>
+                <small>Dates, times, numbers and currency. Also the region Windows shows in setup.</small></label>
+              <label>Display language <select id="if-ui-lang"></select>
+                <small>Menus and messages. Only languages in the ISO are offered.</small></label>
+              <label>Time zone <select id="if-tz"></select></label>
+              <label>Main keyboard <select id="if-keyboard"></select>
+                <small>The layout people type with first.</small></label>
+              <label>Home location <select id="if-geo"></select>
+                <small>The country the Microsoft Store, news and weather use.</small></label>
+            </div>
+            <details class="sub">
+              <summary>More keyboards</summary>
+              <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked keyboards are <strong>added</strong> after the main one. Windows+Space switches between them.</p>
+              <div class="app-grid" id="if-keyboards"></div>
+            </details>
+
+            <h4>Setup screens</h4>
+            <p class="muted small">Every other screen (licence agreement, PC maker's registration) is always skipped.</p>
+            <div class="grid2 tight">
+              <label>Privacy settings screen <select id="if-privacy"></select>
+                <small>Location, Find my device, diagnostic data, inking and typing, tailored experiences and advertising ID.</small></label>
+            </div>
+            <label class="check"><input type="checkbox" id="if-show-accounts"> <span>Let the person at the PC sign in with their own account
+              <small>Shows Windows' account screens, so they can sign in with a work or school account (which joins the PC to Microsoft Entra ID) or a Microsoft account. The local admin account is still made. Off: setup goes straight to the sign-in screen.</small></span></label>
+            <label class="check"><input type="checkbox" id="if-show-network"> <span>Let the person at the PC choose a network during setup
+              <small>Off: setup doesn't ask. A Wi-Fi network on the Enrolment and join tab is added either way.</small></span></label>
+
+            <h4>Device</h4>
+            <div class="grid3">
+              <label>Computer name <input id="if-pcname" maxlength="30" placeholder="Leave empty: Windows picks one" spellcheck="false">
+                <small>A fixed name, or a pattern: LAP-{serial} uses the serial number; {mac} and {rand} work too. Pre-staged PCs get their own name.</small></label>
+              <label>Organization <input id="if-org" maxlength="80" placeholder="e.g. Contoso Ltd.">
+                <small>Shown as the registered organization in Settings, System, About and winver.</small></label>
+              <label>Product key <input id="if-key" maxlength="29" placeholder="Leave empty: uses the PC's own licence" spellcheck="false">
+                <small>Empty: PCs with a key in their firmware activate with it. A volume (KMS or MAK) key for the edition also works.</small></label>
+            </div>
+          </section>
+
+          <section class="wiz-panel" data-panel="accounts" hidden>
+            <h3>Accounts</h3>
+            <p class="panel-lead">Local accounts setup makes on each PC. Passwords are kept encrypted on the server and only go into the answer file when it's downloaded or sent to a PC.</p>
+            <p class="own-file-note" hidden>Your own answer file is in use (Answer file tab), so accounts come from it instead.</p>
+            <div class="grid3">
+              <label>Local admin account <input id="if-admin" required maxlength="20" value="Admin"></label>
+              <label>Its password <input id="if-password" type="password" autocomplete="new-password" minlength="8" maxlength="127"></label>
+              <label>Sign in as the admin by itself <select id="if-autologon">
+                <option value="0">Never</option><option value="1">Once, after setup</option><option value="2">The first 2 times</option><option value="3">The first 3 times</option></select>
+                <small>So first sign-in commands and steps can run with nobody there. After its last time, Windows removes the saved password.</small></label>
+            </div>
+            <label class="check"><input type="checkbox" id="if-pw-never"> <span>Local passwords never expire
+              <small>Windows' default makes local passwords expire after 42 days. A local admin password policy (Policies) can still change the admin password on a schedule.</small></span></label>
+            <h4>Other accounts</h4>
+            <p class="muted small">Local accounts made on every PC besides the admin account, such as a shared kiosk or training account.</p>
+            <div class="rows" id="if-accounts"></div>
+            <button type="button" class="btn small" id="if-account-add"><svg class="i"><use href="#i-plus"/></svg>Add an account</button>
+          </section>
+
+          <section class="wiz-panel" data-panel="join" hidden>
+            <h3>Enrolment and join</h3>
+            <p class="panel-lead">How new PCs join DeviceHaven, your domain and your network. These apply even with your own answer file.</p>
+            <label class="check"><input type="checkbox" id="if-enroll" checked> <span>Install the DeviceHaven agent and enrol each PC
+              <small>Installs the agent during setup, before anyone signs in, so the PC shows up here and its steps and packages start.</small></span></label>
+            <div class="grid3" id="if-enroll-wrap">
+              <label>Put new PCs in this group <select id="if-group"></select>
+                <small>Packages and policies assigned to the group apply on their own after setup.</small></label>
+              <label>Enrolment code on the USB drive lasts (days) <input type="number" id="if-days" min="1" max="365" value="30"></label>
+            </div>
+            <label class="check"><input type="checkbox" id="if-domain"> <span>Join an Active Directory domain
+              <small>The PC joins during setup, so it needs a network cable and a domain controller it can reach then.</small></span></label>
+            <div id="if-domain-wrap" hidden>
+              <div class="grid2 tight">
+                <label>Domain <input id="if-domain-name" maxlength="253" spellcheck="false" placeholder="corp.contoso.com"></label>
+                <label>OU for the PCs <input id="if-domain-ou" maxlength="500" spellcheck="false" placeholder="OU=Laptops,DC=corp,DC=contoso,DC=com">
+                  <small>Leave empty for the default Computers container.</small></label>
+                <label>Account that joins PCs <input id="if-domain-user" maxlength="104" spellcheck="false" placeholder="svc-domainjoin"></label>
+                <label>Its password <input id="if-domain-pass" type="password" autocomplete="new-password" maxlength="256"></label>
+              </div>
+              <small class="muted">Use an account delegated only to join computers to that OU. Windows removes the password from its copies of the answer file after using it.</small>
+            </div>
+            <label class="check"><input type="checkbox" id="if-wifi"> <span>Join a Wi-Fi network
+              <small>So laptops with no network cable can enrol and install their steps.</small></span></label>
+            <div class="grid3" id="if-wifi-wrap" hidden>
+              <label>Network name (SSID) <input id="if-ssid" maxlength="32" spellcheck="false"></label>
+              <label>Security <select id="if-wifi-sec"><option value="wpa2">WPA2-Personal</option><option value="wpa3">WPA3-Personal</option><option value="open">Open (no password)</option></select></label>
+              <label>Password <input id="if-wifi-pass" type="password" autocomplete="new-password" maxlength="63">
+                <small>Kept encrypted on the server. The agent adds the network as Windows starts, then deletes its copy.</small></label>
+              <label class="check"><input type="checkbox" id="if-wifi-hidden"> It's a hidden network</label>
+            </div>
+          </section>
+
+          <section class="wiz-panel" data-panel="look" hidden>
+            <h3>Personalization</h3>
+            <p class="panel-lead">How Windows looks for every new user. Written into the default user profile in the image, so people can still change it afterwards.</p>
+            <h4>Start menu and taskbar</h4>
+            <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked apps are <strong>pinned</strong> for every new user, in this order. Leave a list empty to keep Windows' own pins.</p>
+            <p class="muted small">Apps your steps install, like Chrome or Word, are pinned only if they're installed before someone first signs in.</p>
+            <div class="grid2 tight">
+              <div><h5>Pinned to Start</h5><div class="app-grid" id="if-start"></div></div>
+              <div><h5>Pinned to the taskbar</h5><div class="app-grid" id="if-taskbar"></div></div>
             </div>
             <div class="grid2 tight">
               <label>Your own Start pins (one per line)
@@ -1225,81 +1334,113 @@
               <label>Your own taskbar pins (one per line)
                 <textarea id="if-taskbar-own" rows="2" spellcheck="false"></textarea></label>
             </div>
+
+            <h4>Colours</h4>
+            <div class="grid3">
+              <label>Windows mode <select id="if-theme-windows"><option value="">As Windows has it (light)</option><option value="light">Light</option><option value="dark">Dark</option></select>
+                <small>Start, the taskbar and notifications.</small></label>
+              <label>App mode <select id="if-theme-apps"><option value="">As Windows has it (light)</option><option value="light">Light</option><option value="dark">Dark</option></select>
+                <small>Apps and File Explorer.</small></label>
+              <label>Transparency <select id="if-theme-transparency"><option value="">As Windows has it (on)</option><option value="on">On</option><option value="off">Off</option></select>
+                <small>Off can help older or slower PCs.</small></label>
+            </div>
+            <label class="check"><input type="checkbox" id="if-theme-accent-taskbar"> <span>Accent colour on Start and the taskbar <small>Needs dark Windows mode.</small></span></label>
+            <label class="check"><input type="checkbox" id="if-theme-accent-titles"> <span>Accent colour on title bars and window borders</span></label>
+
+            <h4>Default apps and wallpaper</h4>
+            <div class="grid3">
+              <label>Web browser <select id="if-browser"><option value="">As Windows has it (Edge)</option><option value="edge">Microsoft Edge</option><option value="chrome">Google Chrome</option><option value="firefox">Firefox</option></select>
+                <small>Chrome and Firefox must be installed by a step or package.</small></label>
+              <label>PDF files open in <select id="if-pdf"><option value="">As Windows has it</option><option value="edge">Microsoft Edge</option><option value="acrobat">Adobe Acrobat</option></select>
+                <small>Adobe Acrobat must be installed by a step or package.</small></label>
+              <label>Music and videos open in <select id="if-media"><option value="">As Windows has it</option><option value="vlc">VLC media player</option></select>
+                <small>VLC must be installed by a step or package.</small></label>
+              <label>Desktop wallpaper <select id="if-wallpaper"></select>
+                <small id="if-wallpaper-note">Upload a .jpg or .png under Files for images.</small></label>
+            </div>
             <label>Other default apps (what Dism /Online /Export-DefaultAppAssociations saves)
               <textarea id="if-defaults-xml" rows="3" spellcheck="false" placeholder="&lt;DefaultAssociations&gt;&#10;  &lt;Association Identifier=&quot;.txt&quot; ProgId=&quot;txtfile&quot; ApplicationName=&quot;Notepad&quot; /&gt;&#10;&lt;/DefaultAssociations&gt;"></textarea>
               <small>Export it on a PC set up the way you like. It wins over the choices above.</small></label>
-            <label>Your own registry values (one per line: hive\path | name | DWORD or SZ | value)
+
+            <h4>Support details</h4>
+            <p class="muted small">Shown in Settings, System, About, so people know who to call.</p>
+            <div class="grid3">
+              <label>Company or team <input id="if-sup-name" maxlength="100" placeholder="e.g. Contoso IT Service Desk"></label>
+              <label>Phone <input id="if-sup-phone" maxlength="100"></label>
+              <label>Website <input id="if-sup-url" maxlength="300" placeholder="https://"></label>
+              <label>Hours <input id="if-sup-hours" maxlength="100" placeholder="Weekdays 8 to 5"></label>
+            </div>
+
+            <h4>Website shortcuts on everyone's desktop</h4>
+            <div class="rows" id="if-links"></div>
+            <button type="button" class="btn small" id="if-link-add"><svg class="i"><use href="#i-plus"/></svg>Add a website shortcut</button>
+          </section>
+
+          <section class="wiz-panel" data-panel="settings" hidden>
+            <h3>Device settings</h3>
+            <p class="panel-lead">Windows settings written into the image's registry when it's built. Each one says what it does and, under "What it changes", the exact registry values. To keep settings enforced on PCs later, use Policies.</p>
+            <div class="toolbar"><input type="search" id="if-tweak-search" placeholder="Search settings" aria-label="Search settings">
+              <label class="check inline"><input type="checkbox" id="if-tweak-only"> Only ticked ones</label></div>
+            <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked settings are <strong>changed</strong> as described. Unticked ones stay the way Windows has them.</p>
+            <div id="if-tweaks"></div>
+            <h4>Your own registry values</h4>
+            <label>One per line: hive\path | name | DWORD or SZ | value
               <textarea id="if-registry" rows="3" spellcheck="false" placeholder="SOFTWARE\Policies\Contoso | Setting | DWORD | 1&#10;DEFAULTUSER\Software\Contoso | Name | SZ | Value"></textarea>
               <small>Hives: SOFTWARE and SYSTEM (use ControlSet001, not CurrentControlSet) for the PC, DEFAULTUSER for every new user.</small></label>
-          </details>
+          </section>
 
-          <h3>Builds</h3>
-          <div class="grid3">
-            <label>Earlier builds to keep <select id="if-keep"><option value="0">None</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
-              <small>To go back to one if a new build has a problem. Each takes about the image's size on the server.</small></label>
-          </div>
-          <label class="check"><input type="checkbox" id="if-rebuild"> <span>Build it again every month, after Microsoft's Patch Tuesday
-            <small>With "Add the newest Windows update" on, new PCs always start with this month's update.</small></span></label>
-          <div class="grid3" id="if-rebuild-wrap" hidden>
-            <label>On this PC <select id="if-rebuild-pc"></select></label>
-            <label>Days after Patch Tuesday <input type="number" id="if-rebuild-days" min="0" max="20" value="2"></label>
-          </div>
+          <section class="wiz-panel" data-panel="steps" hidden>
+            <h3>Apps and scripts</h3>
+            <p class="panel-lead">What runs on each PC, and when.</p>
+            <h4>After the PC enrols</h4>
+            <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Each step <strong>runs</strong> on every new PC, top to bottom. Use the arrows to change the order.</p>
+            <p class="muted small">Apps from winget or your packages, scripts, capabilities, BitLocker and restarts, with each PC's progress on the Imaging page. Needs enrolment. Packages assigned to the PC's group install as well.</p>
+            <div class="rows" id="if-steps"></div>
+            <button type="button" class="btn small" id="if-step-add"><svg class="i"><use href="#i-plus"/></svg>Add a step</button>
 
-          <h3>After Windows installs</h3>
-          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Each step <strong>runs</strong> on every new PC, top to bottom. Use the arrows to change the order.</p>
-          <p class="muted small">Steps each new PC works through in order once it enrols, with its progress on the Imaging page. Packages assigned to the PC's group install as well.</p>
-          <div class="rows" id="if-steps"></div>
-          <button type="button" class="btn small" id="if-step-add"><svg class="i"><use href="#i-plus"/></svg>Add a step</button>
+            <h4>During setup, before anyone signs in</h4>
+            <label>Setup commands (one per line)
+              <textarea id="if-setup-cmds" rows="3" spellcheck="false" placeholder="reg.exe add &quot;HKLM\SOFTWARE\Contoso&quot; /v Ring /t REG_SZ /d Pilot /f&#10;powercfg.exe /change standby-timeout-ac 0"></textarea>
+              <small>Run as SYSTEM in the specialize pass, in order, with no network guaranteed. Windows refuses lines over 259 characters; use a script step for longer work. Not used with your own answer file.</small></label>
 
-          <h3>Setup</h3>
-          <p class="muted small">The disk Windows goes on is chosen at each PC: the USB installer shows the PC's disks (with only one, it starts after 10 seconds unless you press Esc), and for network installs you pick it when you approve. Starting a PC from the same USB drive again always asks first.</p>
-          <div class="grid3">
-            <label>Local admin account <input id="if-admin" required maxlength="20" value="Admin"></label>
-            <label>Its password <input id="if-password" type="password" autocomplete="new-password" minlength="8" maxlength="127"></label>
-            <label>Computer name <input id="if-pcname" maxlength="30" placeholder="Leave empty: Windows picks one" spellcheck="false">
-              <small>Or a pattern: FAM-{serial} uses the serial number; {mac} and {rand} work too.</small></label>
-            <label>Time zone <select id="if-tz"></select></label>
-            <label>Language <select id="if-locale">
-              <option value="en-US">English (United States)</option><option value="en-CA">English (Canada)</option><option value="en-GB">English (United Kingdom)</option>
-              <option value="fr-CA">Français (Canada)</option><option value="fr-FR">Français (France)</option><option value="es-ES">Español</option><option value="de-DE">Deutsch</option>
-            </select></label>
-            <label>Product key <input id="if-key" maxlength="29" placeholder="Leave empty: uses the PC's own licence" spellcheck="false"></label>
-          </div>
-          <h4>More keyboards</h4>
-          <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked keyboards are <strong>added</strong> alongside the language's own.</p>
-          <div class="app-grid" id="if-keyboards"></div>
-          <h4>Other accounts</h4>
-          <p class="muted small">Local accounts made on every PC besides the admin account, such as a shared account for the kids.</p>
-          <div class="rows" id="if-accounts"></div>
-          <button type="button" class="btn small" id="if-account-add"><svg class="i"><use href="#i-plus"/></svg>Add an account</button>
-          <label class="check"><input type="checkbox" id="if-enroll" checked> Install the DeviceHaven agent and enrol each PC</label>
-          <div class="grid3" id="if-enroll-wrap">
-            <label>Put new PCs in this group <select id="if-group"></select>
-              <small>Packages assigned to the group install on their own after setup.</small></label>
-            <label>Enrolment code on the USB drive lasts (days) <input type="number" id="if-days" min="1" max="365" value="30"></label>
-          </div>
-          <label class="check"><input type="checkbox" id="if-domain"> Join an Active Directory domain</label>
-          <div id="if-domain-wrap" hidden>
-            <div class="grid2 tight">
-              <label>Domain <input id="if-domain-name" maxlength="253" spellcheck="false" placeholder="corp.contoso.com"></label>
-              <label>OU for the PCs <input id="if-domain-ou" maxlength="500" spellcheck="false" placeholder="Leave empty for Computers"></label>
-              <label>Account that joins PCs <input id="if-domain-user" maxlength="104" spellcheck="false" placeholder="joiner"></label>
-              <label>Its password <input id="if-domain-pass" type="password" autocomplete="new-password" maxlength="256"></label>
+            <h4>When someone first signs in</h4>
+            <label>First sign-in commands (one per line)
+              <textarea id="if-logon-cmds" rows="3" spellcheck="false" placeholder="powershell.exe -NoProfile -Command &quot;Set-ItemProperty -Path HKCU:\Control Panel\Desktop -Name MenuShowDelay -Value 100&quot;"></textarea>
+              <small>Run once, as the first person who signs in (the admin, with "Sign in as the admin by itself"). Up to 1024 characters each. Not used with your own answer file.</small></label>
+          </section>
+
+          <section class="wiz-panel" data-panel="answer" hidden>
+            <h3>Answer file</h3>
+            <p class="panel-lead">The answer file (unattend.xml) tells Windows how to set itself up on each PC. DeviceHaven builds one from these tabs, or you can bring your own from Windows System Image Manager, an online generator, or a USB install you already use.</p>
+            <div class="choice-cards" role="radiogroup" aria-label="Answer file">
+              <label class="choice-card"><input type="radio" name="if-af-mode" value="built" checked>
+                <span><strong>Build it from these tabs</strong><small>Out-of-box experience, Accounts, Enrolment and join, and the setup and first sign-in commands.</small></span></label>
+              <label class="choice-card"><input type="radio" name="if-af-mode" value="own">
+                <span><strong>Use my own answer file</strong><small>Kept as it is. DeviceHaven adds only its agent install and enrolment, the PC's name and a domain join. Out-of-box experience and Accounts are then taken from your file.</small></span></label>
             </div>
-            <small class="muted">The PC joins during setup, so it needs a network cable and a domain controller it can reach then. Use an account that can only join PCs.</small>
-          </div>
-          <label class="check"><input type="checkbox" id="if-wifi"> Join a Wi-Fi network, so laptops with no network cable can enrol</label>
-          <div class="grid3" id="if-wifi-wrap" hidden>
-            <label>Network name (SSID) <input id="if-ssid" maxlength="32" spellcheck="false"></label>
-            <label>Security <select id="if-wifi-sec"><option value="wpa2">WPA2-Personal</option><option value="wpa3">WPA3-Personal</option><option value="open">Open (no password)</option></select></label>
-            <label>Password <input id="if-wifi-pass" type="password" autocomplete="new-password" maxlength="63">
-              <small>Kept encrypted on the server. The agent adds the network as Windows starts, then deletes its copy.</small></label>
-            <label class="check"><input type="checkbox" id="if-wifi-hidden"> It's a hidden network</label>
+            <div id="if-af-own" hidden>
+              <div class="row-actions left">
+                <button type="button" class="btn small" id="if-af-pick"><svg class="i"><use href="#i-upload"/></svg>Choose an .xml file</button>
+                <input type="file" id="if-af-file" accept=".xml,text/xml,application/xml" hidden>
+                <button type="button" class="btn small" id="if-af-check"><svg class="i"><use href="#i-check"/></svg>Check it</button>
+                <span class="muted small" id="if-af-name"></span>
+              </div>
+              <label>Or paste it here
+                <textarea id="if-af-xml" rows="10" spellcheck="false" class="mono" placeholder="&lt;?xml version=&quot;1.0&quot; encoding=&quot;utf-8&quot;?&gt;&#10;&lt;unattend xmlns=&quot;urn:schemas-microsoft-com:unattend&quot;&gt;&#10;  ...&#10;&lt;/unattend&gt;"></textarea>
+                <small>It's stored with the image and readable by full admins. Anything in it (such as passwords) goes onto the USB drive as written.</small></label>
+              <ul class="findings" id="if-af-findings"></ul>
+            </div>
+            <h4>See the result</h4>
+            <p class="muted small" id="if-preview-note">Save the image first, then see the exact file Windows will get. Passwords and the enrolment code are shown as placeholders.</p>
+            <a class="btn small" id="if-preview" target="_blank" hidden><svg class="i"><use href="#i-external-link"/></svg>See the answer file</a>
+          </section>
+
+            </div>
           </div>
 
           <div class="row-actions left sticky-actions">
             <button type="submit" class="btn primary">Save image</button>
-            <a class="btn" id="if-preview" target="_blank" hidden><svg class="i"><use href="#i-external-link"/></svg>See the answer file</a>
+            <button type="button" class="btn" id="if-next">Next<svg class="i"><use href="#i-chevron-right"/></svg></button>
             <span class="grow"></span>
             <button type="button" class="btn danger" id="if-delete" hidden>Delete image</button>
           </div>
@@ -2208,7 +2349,7 @@
             <label>Price <input type="number" id="as-price" min="0" max="10000000" step="0.01" placeholder="0.00"></label>
             <label>Warranty ends <input type="date" id="as-warranty"></label>
           </div>
-          <label>Tags <input id="as-tags" maxlength="400" placeholder="laptop, family" autocomplete="off">
+          <label>Tags <input id="as-tags" maxlength="400" placeholder="laptop, finance" autocomplete="off">
             <small>Separate them with commas. Filter and search by them on the Devices page.</small></label>
           <label>Notes <textarea id="as-notes" rows="5" maxlength="4000" placeholder="Anything worth remembering: repairs, licence keys kept elsewhere, who to call."></textarea></label>
           <div class="row-actions left"><button class="btn primary" type="submit">Save details</button></div>

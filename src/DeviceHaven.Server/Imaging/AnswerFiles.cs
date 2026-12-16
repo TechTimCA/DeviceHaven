@@ -79,7 +79,7 @@ public static class AnswerFiles
         var run = Components(doc, "specialize", "Microsoft-Windows-Deployment").Elements(Ns + "RunSynchronous").Elements(Ns + "RunSynchronousCommand").ToList();
         if (run.Count > 0) Add("ok", $"Runs {run.Count} command{(run.Count == 1 ? "" : "s")} as SYSTEM while Windows sets itself up (the specialize pass).");
         if (setup.Enroll)
-            Add("ok", $"DeviceHaven adds {Unattend.AgentCommandCount} commands after {(run.Count > 0 ? "them" : "that")} to install its agent and enrol the PC"
+            Add("ok", $"DeviceHaven adds {Unattend.AgentCommandCount} commands{(run.Count > 0 ? " after them" : "")} to install its agent and enrol the PC"
                 + (groupName is null ? "." : $" into the group {groupName}."));
         else
             Add("warn", "Enrolment is off, so PCs installed with this file won't show up in DeviceHaven.");

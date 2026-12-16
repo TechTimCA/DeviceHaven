@@ -145,7 +145,7 @@ public static class ImageCatalog
             "Windows 11 encrypts some PCs during setup and keeps the key in a Microsoft account. Leave this off if you want that.",
             [Dword("SYSTEM", @"ControlSet001\Control\BitLocker", "PreventDeviceEncryption", 1)]),
         new("lan-update-sharing", "System", "Share updates only with PCs on this network",
-            "PCs pass Windows and Store downloads to each other at home, never to strangers on the internet.",
+            "PCs on the same network pass Windows and Store downloads to each other, never to strangers on the internet. Saves internet bandwidth at sites with many PCs.",
             [Dword("SOFTWARE", @"Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", 1)]),
         new("long-paths", "System", "Allow long file paths", "Some developer tools and deep folders need paths over 260 characters.",
             [Dword("SYSTEM", @"ControlSet001\Control\FileSystem", "LongPathsEnabled", 1)]),
