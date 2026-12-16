@@ -3376,62 +3376,102 @@
     const pickerView = el('div', { class: 'pk', hidden: true });
     const settingsPanel = section('settings', 'Settings', `Add settings from the catalog: ${meta.settings.length} Windows, Edge and Chrome settings, each with what it does, which PCs it works on and exactly what it writes.`,
       cfgView, pickerView);
-    const keepValues = () => { for (const [id, c] of inputs) values.set(id, c.get()); };
+    const keepValues = () => {
+      for (const [id, c] of inputs) { const v = c.get(); if (v == null) values.delete(id); else values.set(id, v); }
+    };
     const alsoSetBy = (id) => others.filter((x) => x.settings[id] !== undefined && x.settings[id] !== values.get(id));
-    function configuredCard(def) {
-      const input = settingInput(def, values.get(def.id));
-      inputs.set(def.id, input);
-      const writes = el('div', { class: 'pol-writes' }, el('span', { class: 'muted small' }, 'Checking…'));
+    const areaTitle = (id) => meta.areas.find((a) => a.id === id)?.title ?? id;
+    /** The headings (area and heading) in catalog order, each with its settings. */
+    const headings = [];
+    for (const d of meta.settings) {
+      let h = headings.find((x) => x.area === d.area && x.category === d.category);
+      if (!h) headings.push(h = { area: d.area, category: d.category, key: `${d.area}|${d.category}`, defs: [] });
+      h.defs.push(d);
+    }
+    /** One setting inside its heading's card: not configured, or a value with what it writes. */
+    function settingRow(def, refreshCard) {
+      const control = policyControl(def, values.get(def.id) ?? null, 'Not configured');
+      inputs.set(def.id, control);
+      const writes = el('div', { class: 'pol-writes' });
+      const extra = el('div', { class: 'pol-row-extra' });
+      const row = el('div', { class: 'pol-set', 'data-id': def.id });
       let timer;
-      const card = el('div', { class: 'pol-cfg' });
-      const check = () => {
+      const update = () => {
+        const v = control.get();
+        if (v == null) values.delete(def.id); else values.set(def.id, v);
+        row.classList.toggle('on', v != null);
+        extra.hidden = v == null;
+        refreshCard();
         clearTimeout(timer);
+        if (v == null) { row.classList.remove('invalid'); return; }
         timer = setTimeout(async () => {
-          const r = await policyWrites(def.id, input.get());
-          card.classList.toggle('invalid', !!r.problem);
+          const r = await policyWrites(def.id, control.get());
+          row.classList.toggle('invalid', !!r.problem);
           writes.replaceChildren(...(r.problem ? [el('span', { class: 'bad-text small' }, r.problem)]
-            : r.values.length ? r.values.map(regLine) : [el('span', { class: 'muted small' }, 'Nothing: with this value Windows does its own thing, and DeviceHaven removes any value it set before.')]));
+            : r.values.length ? r.values.map(regLine) : [el('span', { class: 'muted small' }, 'Nothing: with this value Windows does its own thing.')]));
         }, 200);
       };
-      input.node.addEventListener('input', check);
-      input.node.addEventListener('change', check);
-      check();
+      control.node.addEventListener('input', update);
+      control.node.addEventListener('change', update);
       const clash = alsoSetBy(def.id);
-      const more = el('details', { class: 'pol-more' }, el('summary', {}, 'About this setting'), settingAbout(def, false));
-      card.dataset.find = `${def.title} ${def.help} ${def.category} ${def.id}`.toLowerCase();
-      card.dataset.id = def.id;
-      card.append(...[
-        el('div', { class: 'pol-cfg-head' },
-          el('div', { class: 'pol-label' }, el('strong', {}, def.title), el('small', {}, def.help)),
-          el('div', { class: 'pol-control' }, input.node),
-          el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': `Remove ${def.title}`, title: 'Remove from this policy',
-            onclick: () => { inputs.delete(def.id); values.delete(def.id); keepValues(); drawConfigured(); } }, icon('x'))),
+      extra.append(...[
         el('div', { class: 'pol-cfg-writes' }, el('span', { class: 'pol-cfg-what' }, 'Writes'), writes),
         clash.length ? el('div', { class: 'finding warn small' }, icon('triangle-alert', 'sm'),
           el('span', {}, `Also set by ${clash.map((x) => `${x.name} (${policyValueText(def, x.settings[def.id])})`).join(', ')}. On PCs both reach, the policy higher in the list wins.`)) : null,
-        more].filter(Boolean));
+      ].filter(Boolean));
+      row.dataset.find = `${def.title} ${def.help} ${def.category} ${def.id}`.toLowerCase();
+      row.append(
+        el('div', { class: 'pol-set-head' },
+          el('div', { class: 'pol-label' }, el('strong', {}, def.title), def.help ? el('small', {}, def.help) : null),
+          el('div', { class: 'pol-control' }, control.node)),
+        extra,
+        el('details', { class: 'pol-more' }, el('summary', {}, 'About this setting'), settingAbout(def, false)));
+      update();
+      return row;
+    }
+    function headingCard(h) {
+      const count = el('span', { class: 'pill tag' });
+      const card = el('div', { class: 'pol-cfg pol-group', 'data-heading': h.key });
+      const refresh = () => {
+        const n = h.defs.filter((d) => values.has(d.id)).length;
+        count.textContent = `${n} of ${h.defs.length} configured`;
+        counts.settings.textContent = values.size || '';
+      };
+      card.append(
+        el('div', { class: 'pol-group-head' },
+          el('div', {}, el('strong', {}, h.category), el('small', { class: 'muted' }, areaTitle(h.area))),
+          count,
+          el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': `Remove ${h.category}`, title: 'Take every setting in this heading out of the policy',
+            onclick: () => { keepValues(); for (const d of h.defs) values.delete(d.id); drawConfigured(); } }, icon('x'))),
+        ...h.defs.map((d) => settingRow(d, refresh)));
+      refresh();
       return card;
     }
     function drawConfigured() {
       keepValues();
       inputs.clear();
-      const defs = meta.settings.filter((d) => values.has(d.id));
-      counts.settings.textContent = defs.length || '';
-      if (!defs.length) {
+      const shown = headings.filter((h) => h.defs.some((d) => values.has(d.id)));
+      counts.settings.textContent = values.size || '';
+      if (!shown.length) {
         configured.replaceChildren(el('div', { class: 'empty-state' }, icon('sliders'), el('strong', {}, 'No settings yet'),
           el('span', {}, 'Add the settings this policy should enforce. Anything you don\'t add is left alone.')));
         return;
       }
-      configured.replaceChildren(...meta.areas.map((a) => [a, defs.filter((d) => d.area === a.id)]).filter(([, l]) => l.length).map(([a, list]) =>
-        el('section', { class: 'pol-cfg-area' }, el('h4', {}, a.title, el('span', { class: 'pill tag' }, String(list.length))), ...list.map(configuredCard))));
+      configured.replaceChildren(...meta.areas.map((a) => [a, shown.filter((h) => h.area === a.id)]).filter(([, l]) => l.length).map(([a, list]) =>
+        el('section', { class: 'pol-cfg-area' }, el('h4', {}, a.title), ...list.map(headingCard))));
       filterConfigured();
     }
     function filterConfigured() {
       const term = cfgFind.value.trim().toLowerCase();
       for (const area of configured.querySelectorAll('.pol-cfg-area')) {
-        let shown = 0;
-        for (const c of area.querySelectorAll('.pol-cfg')) { c.hidden = !!term && !c.dataset.find.includes(term); if (!c.hidden) shown++; }
-        area.hidden = shown === 0;
+        let shownCards = 0;
+        for (const card of area.querySelectorAll('.pol-group')) {
+          let shown = 0;
+          for (const r of card.querySelectorAll('.pol-set')) { r.hidden = !!term && !r.dataset.find.includes(term); if (!r.hidden) shown++; }
+          card.hidden = shown === 0;
+          if (!card.hidden) shownCards++;
+        }
+        area.hidden = shownCards === 0;
       }
     }
     cfgFind.addEventListener('input', filterConfigured);
@@ -3716,7 +3756,7 @@
       const bad = checks.filter(([, r]) => r.problem);
       if (bad.length) {
         show('settings');
-        const card = configured.querySelector(`.pol-cfg[data-id="${bad[0][0]}"]`);
+        const card = configured.querySelector(`.pol-set[data-id="${bad[0][0]}"]`);
         card?.scrollIntoView({ block: 'center' });
         toast(`${policyDef(bad[0][0])?.title}: ${bad[0][1].problem}`, 'error');
         return;

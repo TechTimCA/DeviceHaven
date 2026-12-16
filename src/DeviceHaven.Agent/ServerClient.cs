@@ -105,6 +105,20 @@ public sealed class ServerClient : IDisposable
         return (await response.Content.ReadFromJsonAsync(ProtocolJson.Default.ImageOutputFile, ct).ConfigureAwait(false))!;
     }
 
+    /// <summary>Uploads a file with the device token (policy templates). Throws if the server says no.</summary>
+    public async Task UploadFileAsync(string path, string file, string contentType, string deviceToken, CancellationToken ct)
+    {
+        await using var stream = File.OpenRead(file);
+        using var content = new StreamContent(stream, 1 << 20);
+        content.Headers.ContentLength = stream.Length;
+        content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+        using var message = new HttpRequestMessage(HttpMethod.Put, path) { Content = content };
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", deviceToken);
+        using var response = await _http.SendAsync(message, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new ServerRejectedException(response.StatusCode, null, await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+    }
+
     private sealed class ProgressStream(Stream inner, Action<long> progress) : Stream
     {
         private long _read;

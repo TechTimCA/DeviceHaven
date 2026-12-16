@@ -42,7 +42,7 @@ public sealed record DevicePolicyReport(string Hash, IReadOnlyList<PolicySetting
 public static partial class PolicyValueRules
 {
     public const int MaxSettings = 250;
-    public const int MaxValuesPerSetting = 8;
+    public const int MaxValuesPerSetting = 40;   // a template setting with a list (allowed sites, extensions) writes one value per entry
 
     public static bool IsValid(PolicyValue v) =>
         v is not null

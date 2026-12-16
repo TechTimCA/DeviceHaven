@@ -127,13 +127,14 @@ public static class CommandKinds
     public const string Shutdown = "power.shutdown";
     public const string AdminGrant = "admin.grant";   // make an account a local administrator for a while
     public const string VendorUpdates = "drivers.vendor";
+    public const string PolicyTemplates = "policy.templates";   // read Windows' policy templates and fetch the vendors', for the policy catalog
     public const string Reimage = "device.reimage";   // start from the network once and restart, to install an image pushed from the console   // driver, BIOS and firmware updates with the maker's tool (Dell, HP, Lenovo)
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Refresh, Shutdown, AdminGrant, VendorUpdates, Reimage,
+        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Refresh, Shutdown, AdminGrant, VendorUpdates, Reimage, PolicyTemplates,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>
@@ -417,6 +418,8 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(PackagePayload))]
 [JsonSerializable(typeof(WakePayload))]
 [JsonSerializable(typeof(ImageBuildPayload))]
+[JsonSerializable(typeof(PolicyTemplatesPayload))]
+[JsonSerializable(typeof(PolicyTemplateManifest))]
 [JsonSerializable(typeof(ImageBootPayload))]
 [JsonSerializable(typeof(ImageProgress))]
 [JsonSerializable(typeof(ImageBuildDone))]

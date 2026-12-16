@@ -36,7 +36,7 @@ public static partial class PolicySettings
     public static readonly IReadOnlyList<PolicyArea> Areas =
     [
         new(Lock, "Screen lock", "When the PC locks itself, and the screen saver."),
-        new(Power, "Power", "When the screen turns off and the PC sleeps, and what the lid and power button do."),
+        new(Power, "Power", "When the screen turns off and the PC sleeps or hibernates, what the lid and buttons do, battery levels and the power plan."),
         new(Updates, "Windows Update", "How Windows installs updates, when it may restart, and how long it waits."),
         new(Privacy, "Privacy and Windows extras", "What Windows sends Microsoft, and the ads, suggestions and extras it adds."),
         new(Edge, "Microsoft Edge", "Home page, search, safe browsing and what people can change in Edge."),
@@ -56,6 +56,17 @@ public static partial class PolicySettings
     private const string SleepGuid = "29F6C1DB-86DA-48C5-9FDB-F2B67B1F44DA";
     private const string LidGuid = "5CA83367-6E45-459F-A27B-476B1D01C936";
     private const string PowerButtonGuid = "7648EFA3-DD9C-4E3E-B566-50F929386280";
+    private const string SleepButtonGuid = "96996BC0-AD50-47EC-923B-6F41874DD9EB";
+    private const string StartPowerGuid = "A7066653-8D6C-40A8-910E-A1F54B84C7E5";
+    private const string HibernateGuid = "9D7815A6-7EE4-497E-8888-515A05F02364";
+    private const string UnattendedGuid = "7BC4A2F9-D8FC-4469-B07B-33EB785AACA0";
+    private const string HybridGuid = "94AC6D29-73CE-41A6-809F-6363BA21B47E";
+    private const string StandbyGuid = "ABFC2519-3608-4C2A-94EA-171B0ED546AB";
+    private const string CriticalActionGuid = "637EA02F-BBCB-4015-8E2C-A1C7B9C0B546";
+    private const string CriticalLevelGuid = "9A66D8D7-4FF7-4EF9-B5A2-5A326CA2A469";
+    private const string LowLevelGuid = "8183BA9A-E910-48DA-8769-14AE6DC1170A";
+    private const string LowActionGuid = "D8742DCB-3E6A-4B3C-B3FE-374623CDCF06";
+    private const string LowNotifyGuid = "BCDED951-187B-4D05-BCCC-F7E51960C258";
     private const string WakePasswordGuid = "0E796BDB-100D-47D6-A2D5-F7D2DAA51F51";
 
     private static PolicyValue M(string key, string name, int value) => new(false, key, name, "DWORD", value.ToString(CultureInfo.InvariantCulture));
@@ -71,9 +82,22 @@ public static partial class PolicySettings
         new(id, Power, title, help, "number", def, 0, 600, "minutes", Note: "0 means never.")
         { Values = v => [M($@"{PowerKey}\{guid}", battery ? "DCSettingIndex" : "ACSettingIndex", N(v) * 60)] };
 
-    private static PolicySettingDef PowerAction(string id, string title, string guid, bool battery, string def) =>
-        new(id, Power, title, "", "choice", def, Options: PowerActions)
+    private static PolicySettingDef PowerAction(string id, string title, string guid, bool battery, string def, string help = "",
+        IReadOnlyList<SettingOption>? options = null) =>
+        new(id, Power, title, help, "choice", def, Options: options ?? PowerActions)
         { Values = v => [M($@"{PowerKey}\{guid}", battery ? "DCSettingIndex" : "ACSettingIndex", N(v))] };
+
+    /// <summary>A power setting Windows keeps in seconds, chosen here in minutes.</summary>
+    private static PolicySettingDef PowerSeconds(string id, string title, string guid, bool battery, string def, int max, string help, string? note = null) =>
+        new(id, Power, title, help, "number", def, 0, max, "minutes", Note: note ?? "0 means never.")
+        { Values = v => [M($@"{PowerKey}\{guid}", battery ? "DCSettingIndex" : "ACSettingIndex", N(v) * 60)] };
+
+    private static PolicySettingDef PowerNumber(string id, string title, string guid, bool battery, string def, int min, int max, string unit, string help) =>
+        new(id, Power, title, help, "number", def, min, max, unit)
+        { Values = v => [M($@"{PowerKey}\{guid}", battery ? "DCSettingIndex" : "ACSettingIndex", N(v))] };
+
+    private static readonly IReadOnlyList<SettingOption> OnOff = [new("1", "On"), new("0", "Off")];
+    private static readonly IReadOnlyList<SettingOption> StartPowerActions = [new("0", "Sleep"), new("1", "Hibernate"), new("2", "Shut down")];
 
     public static readonly IReadOnlyList<PolicySettingDef> All =
     [
@@ -99,10 +123,39 @@ public static partial class PolicySettings
         PowerMinutes("screen-off-battery", "Turn off the screen on battery", ScreenOffGuid, true, "5", ""),
         PowerMinutes("sleep-plugged", "Sleep when plugged in", SleepGuid, false, "30", ""),
         PowerMinutes("sleep-battery", "Sleep on battery", SleepGuid, true, "15", ""),
-        PowerAction("lid-plugged", "Closing the lid when plugged in", LidGuid, false, "1"),
-        PowerAction("lid-battery", "Closing the lid on battery", LidGuid, true, "1"),
-        PowerAction("button-plugged", "Power button when plugged in", PowerButtonGuid, false, "3"),
-        PowerAction("button-battery", "Power button on battery", PowerButtonGuid, true, "3"),
+        PowerAction("lid-plugged", "Closing the lid when plugged in", LidGuid, false, "1",
+            "What a laptop does when its lid is closed while charging. \"Do nothing\" keeps it running with the lid shut, for a docked laptop with its own screen."),
+        PowerAction("lid-battery", "Closing the lid on battery", LidGuid, true, "1", "What a laptop does when its lid is closed on battery."),
+        PowerAction("button-plugged", "Power button when plugged in", PowerButtonGuid, false, "3", "What pressing the power button does while plugged in. Holding it down still forces the PC off."),
+        PowerAction("button-battery", "Power button on battery", PowerButtonGuid, true, "3", "What pressing the power button does on battery."),
+        PowerAction("sleep-button-plugged", "Sleep button when plugged in", SleepButtonGuid, false, "1", "What the sleep key on the keyboard does while plugged in, on keyboards that have one."),
+        PowerAction("sleep-button-battery", "Sleep button on battery", SleepButtonGuid, true, "1", "What the sleep key does on battery."),
+        PowerAction("start-power-plugged", "Start menu power button when plugged in", StartPowerGuid, false, "0",
+            "What the main power choice in the Start menu does while plugged in.", StartPowerActions),
+        PowerAction("start-power-battery", "Start menu power button on battery", StartPowerGuid, true, "0", "The same on battery.", StartPowerActions),
+        PowerSeconds("hibernate-plugged", "Hibernate when plugged in", HibernateGuid, false, "180", 1440,
+            "After this long asleep, the PC saves everything to disk and turns off completely, so it uses no power. It needs hibernation turned on in Windows."),
+        PowerSeconds("hibernate-battery", "Hibernate on battery", HibernateGuid, true, "60", 1440, "The same on battery: protects a sleeping laptop from running flat."),
+        PowerSeconds("unattended-sleep-plugged", "Sleep after waking on its own, plugged in", UnattendedGuid, false, "2", 600,
+            "When the PC wakes by itself (for updates or a scheduled task) and nobody uses it, how soon it goes back to sleep.", "0 means it stays awake."),
+        PowerSeconds("unattended-sleep-battery", "Sleep after waking on its own, on battery", UnattendedGuid, true, "2", 600, "The same on battery.", "0 means it stays awake."),
+        PowerAction("hybrid-sleep-plugged", "Hybrid sleep when plugged in", HybridGuid, false, "1",
+            "Sleep that also saves everything to disk, so nothing is lost if the power goes off while the PC sleeps. Mostly for desktops.", OnOff),
+        PowerAction("hybrid-sleep-battery", "Hybrid sleep on battery", HybridGuid, true, "0", "The same on battery.", OnOff),
+        PowerAction("standby-plugged", "Allow sleep when plugged in", StandbyGuid, false, "1",
+            "Off: the PC can't sleep at all while plugged in (sleep disappears from the power menu), for PCs that must stay reachable.", OnOff),
+        PowerAction("standby-battery", "Allow sleep on battery", StandbyGuid, true, "1", "The same on battery.", OnOff),
+        PowerNumber("low-battery-level", "Low battery level", LowLevelGuid, true, "10", 0, 100, "%", "Below this charge, Windows warns that the battery is low (and does the low battery action)."),
+        PowerAction("low-battery-action", "Low battery action", LowActionGuid, true, "0", "What the laptop does when the battery reaches the low level."),
+        PowerAction("low-battery-warning", "Low battery warning", LowNotifyGuid, true, "1", "Whether Windows shows a warning at the low level.", OnOff),
+        PowerNumber("critical-battery-level", "Critical battery level", CriticalLevelGuid, true, "5", 0, 100, "%", "Below this charge, Windows does the critical battery action."),
+        PowerAction("critical-battery-action", "Critical battery action", CriticalActionGuid, true, "2",
+            "What the laptop does when the battery is nearly empty. Hibernate keeps everything open without losing work."),
+        new("power-plan", Power, "Power plan", "The power plan every PC uses. People can't switch to another one.", "choice", "381b4222-f694-41f0-9685-ff5bb260df2e",
+            Options: [new("381b4222-f694-41f0-9685-ff5bb260df2e", "Balanced"), new("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "High performance"),
+                new("a1841308-3541-4fab-bc81-f71556f20b4a", "Power saver")],
+            Note: "On PCs using Modern Standby (most recent laptops), Windows only offers Balanced.")
+        { Values = v => [M(PowerKey, "ActivePowerScheme", v)] },
 
         // ---------- Windows Update ----------
         new("updates-auto", Updates, "Automatic updates", "Whether Windows downloads and installs updates by itself.", "choice", "install",
