@@ -255,7 +255,7 @@
           <a href="#devices" data-view="devices"><svg class="i"><use href="#i-monitor"/></svg><span>All devices</span> <span id="nav-devices" class="badge" hidden></span></a>
           <a href="#alerts" data-view="alerts"><svg class="i"><use href="#i-bell"/></svg><span>Alerts</span> <span id="nav-alerts" class="badge warn" hidden></span></a>
           <div class="nav-title">Manage devices</div>
-          <a href="#policies" data-view="policies"><svg class="i"><use href="#i-lock"/></svg><span>Policies</span></a>
+          <a href="#policies" data-view="policies"><svg class="i"><use href="#i-lock"/></svg><span>Group Policy</span></a>
           <a href="#configurations" data-view="configurations" class="full-admin-only"><svg class="i"><use href="#i-sliders"/></svg><span>Configurations</span></a>
           <a href="#scripts" data-view="scripts"><svg class="i"><use href="#i-square-terminal"/></svg><span>Scripts</span></a>
           <a href="#updates" data-view="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates</span> <span id="nav-updates" class="badge" hidden></span></a>
@@ -1456,30 +1456,40 @@
       <!-- Scheduled jobs -->
       <section id="view-policies" class="view" hidden>
         <div class="page-head">
-          <div><h1>Policies</h1><p>Windows settings enforced on your PCs as Windows policy, picked from a catalog of Windows, Edge and Chrome settings or your own registry values, and assigned to groups and PCs with exclusions. People see them greyed out and can't change them.</p></div>
-          <div class="page-actions full-admin-only"><button type="button" class="btn primary" id="po-new"><svg class="i"><use href="#i-plus"/></svg>New policy</button></div>
+          <div><h1>Group Policy</h1><p>Group Policy Objects (GPOs) hold Windows, Edge and Chrome settings. Link a GPO to Every PC, a group or a smart group, and the PCs there get it as Windows policy, greyed out so people can't change it. It works as in Active Directory: the link nearest the PC wins, Enforced links win over everything, and a group can block what's linked above it.</p></div>
+          <div class="page-actions full-admin-only"><button type="button" class="btn primary" id="po-new"><svg class="i"><use href="#i-plus"/></svg>New GPO</button></div>
         </div>
-        <div class="tabs page-tabs" id="po-tabs" role="tablist" aria-label="Policies">
-          <button type="button" role="tab" data-pane="list" aria-selected="true">Policies</button>
+        <div class="tabs page-tabs" id="po-tabs" role="tablist" aria-label="Group Policy">
+          <button type="button" role="tab" data-pane="list" aria-selected="true">Group Policy Objects</button>
+          <button type="button" role="tab" data-pane="links" aria-selected="false">Links by group</button>
           <button type="button" role="tab" data-pane="pcs" aria-selected="false">PCs</button>
           <button type="button" role="tab" data-pane="history" aria-selected="false">History</button>
         </div>
         <div id="po-pane-list">
         <div class="card">
-          <div class="card-head"><div><h2>Your policies</h2><p class="muted small">When two policies reach the same PC and set the same thing differently, the one higher in this list wins. Settings a policy doesn't include are up to the person using the PC.</p></div></div>
+          <div class="card-head"><div><h2>Your GPOs</h2><p class="muted small">A GPO does nothing until it's linked somewhere. When two GPOs reach the same PC and set the same thing differently, the one linked nearer the PC wins (Links by group shows the order for each group). Settings a GPO doesn't include are up to the person using the PC.</p></div></div>
           <div class="table-wrap"><table class="dense">
-            <thead><tr><th>Order</th><th>Policy</th><th>For</th><th>Settings</th><th>Status on PCs</th><th>Changed</th><th></th></tr></thead>
+            <thead><tr><th>GPO</th><th>Linked to</th><th>GPO status</th><th>Settings</th><th>Status on PCs</th><th>Changed</th><th></th></tr></thead>
             <tbody id="po-rows"></tbody>
           </table></div>
-          <div id="po-empty" class="empty-state" hidden><svg class="i"><use href="#i-lock"/></svg><strong>No policies yet</strong><span>Start from one of these, then change anything you like before saving.</span><div class="type-grid full-admin-only" id="po-templates"></div></div>
+          <div id="po-empty" class="empty-state" hidden><svg class="i"><use href="#i-lock"/></svg><strong>No GPOs yet</strong><span>Start from one of these, then change anything you like before saving.</span><div class="type-grid full-admin-only" id="po-templates"></div></div>
         </div>
         <div class="card" id="po-conflicts-card" hidden>
-          <div class="card-head"><div><h2>Conflicts</h2><p class="muted small">Settings two or more policies set differently on the same PCs. The policy higher in the list above wins; move it, or take the setting out of one of them.</p></div></div>
+          <div class="card-head"><div><h2>Conflicts</h2><p class="muted small">Settings two or more GPOs set differently on the same PCs, and the one that wins there. To change the winner, change the link order or Enforced on Links by group, or take the setting out of one of them.</p></div></div>
           <div class="table-wrap"><table class="dense">
-            <thead><tr><th>Setting</th><th>Policies and values</th><th>On</th></tr></thead>
+            <thead><tr><th>Setting</th><th>GPOs and values</th><th>On</th></tr></thead>
             <tbody id="po-conflicts"></tbody>
           </table></div>
         </div>
+        </div>
+        <div id="po-pane-links" hidden>
+          <div class="gp-layout">
+            <div class="card gp-tree-card">
+              <div class="card-head"><div><h2>Groups</h2><p class="muted small">Like OUs in Active Directory. Pick one to see its links.</p></div></div>
+              <nav class="gp-tree" id="gp-tree" aria-label="Groups"></nav>
+            </div>
+            <div id="gp-detail" class="gp-detail"></div>
+          </div>
         </div>
         <div id="po-pane-pcs" hidden>
         <div class="card">
@@ -1489,7 +1499,7 @@
           </div>
           <div class="pol-counts" id="po-pc-counts"></div>
           <div class="table-wrap"><table class="dense">
-            <thead><tr><th>PC</th><th>Status</th><th>Settings</th><th>Policies</th><th>Checked</th></tr></thead>
+            <thead><tr><th>PC</th><th>Status</th><th>Settings</th><th>GPOs (winner first)</th><th>Checked</th></tr></thead>
             <tbody id="po-pc-rows"></tbody>
           </table></div>
           <div class="empty-state" id="po-pc-empty" hidden><svg class="i"><use href="#i-monitor"/></svg><strong>No PCs</strong><span>Enrol a PC and it shows here.</span></div>
@@ -1506,11 +1516,11 @@
         <div id="po-pane-history" hidden>
         <div class="card">
           <div class="card-head toolbar">
-            <div><h2>Changes</h2><p class="muted small">Who changed which policy or PC value, and what changed. The newest 200.</p></div>
+            <div><h2>Changes</h2><p class="muted small">Who changed which GPO, link or PC value, and what changed. The newest 200.</p></div>
             <label class="search"><input id="po-history-search" type="search" placeholder="Find a change" aria-label="Find a change"></label>
           </div>
           <div class="pol-history" id="po-history"></div>
-          <div class="empty-state" id="po-history-empty" hidden><svg class="i"><use href="#i-history"/></svg><strong>No changes yet</strong><span>Changes to policies show here.</span></div>
+          <div class="empty-state" id="po-history-empty" hidden><svg class="i"><use href="#i-history"/></svg><strong>No changes yet</strong><span>Changes to GPOs and links show here.</span></div>
         </div>
         </div>
       </section>

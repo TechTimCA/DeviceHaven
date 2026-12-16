@@ -572,7 +572,7 @@ public static class PolicyEndpoints
             return new
             {
                 Root = new { Name = "Every PC", Links = LinksAt(PolicyLinkKinds.Root, null), Devices = store.ListDevices().Count(d => !d.Revoked) },
-                Groups = tree.All.OrderBy(g => g.Sort).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase).Select(g => new
+                Groups = tree.All.Where(g => Store.GroupInScope(g.Id)).OrderBy(g => g.Sort).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase).Select(g => new
                 {
                     g.Id, g.Name, g.ParentId, g.Sort, g.BlockInheritance, g.IsDefault, g.DeviceCount,
                     Depth = tree.PathTo(g.Id).Count,
