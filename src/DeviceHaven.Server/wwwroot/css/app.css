@@ -1175,3 +1175,19 @@ textarea.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, mono
 .wiz.picking { grid-template-columns: minmax(0, 1fr); }
 .wiz.picking .wiz-nav, .wiz.picking .wiz-actions, .wiz.picking .wiz-panel > .panel-lead, .wiz.picking .wiz-panel > h3 { display: none; }
 .pol-cfg-view { display: flex; flex-direction: column; gap: 16px; }
+/* A heading's card: every setting under it, configured or not */
+.pol-group { padding: 0; gap: 0; }
+.pol-group[hidden], .pol-set[hidden] { display: none; }
+.pol-group-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface-2); border-radius: var(--radius) var(--radius) 0 0; }
+.pol-group-head strong { display: block; font-size: 14px; color: var(--ink); }
+.pol-group-head small { display: block; font-size: 12px; }
+.pol-set { padding: 10px 14px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.pol-group-head + .pol-set { border-top: 0; }
+.pol-set.on { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
+.pol-set.invalid { box-shadow: inset 3px 0 0 var(--bad); }
+.pol-set-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; align-items: start; }
+.pol-set-head .pol-control select { min-width: 150px; }
+.pol-set:not(.on) .pol-label strong { font-weight: 500; color: var(--ink-2); }
+.pol-row-extra { display: flex; flex-direction: column; gap: 6px; }
+.pol-row-extra[hidden] { display: none; }
+@media (max-width: 860px) { .pol-set-head { grid-template-columns: minmax(0, 1fr); } }
