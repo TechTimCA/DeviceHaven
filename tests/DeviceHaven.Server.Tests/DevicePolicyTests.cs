@@ -362,8 +362,8 @@ public sealed class DevicePolicyTests : IDisposable
         var changed = changes.Single(c => c.Action == "policy.changed").Lines;
         Assert.Contains("Name: Office → Office PCs", changed);
         Assert.Contains("Lock after no use: 10 minutes → 15 minutes", changed);
-        Assert.Contains("Copilot in Windows: Off → not managed", changed);
-        Assert.Contains("YouTube Restricted Mode: not managed → Strict", changed);
+        Assert.Contains("Copilot in Windows: Off → Not configured", changed);
+        Assert.Contains("YouTube Restricted Mode: Not configured → Strict", changed);
         Assert.DoesNotContain(changed, l => l.StartsWith("For:"));
         var created = changes.Single(c => c.Action == "policy.created").Lines;
         Assert.Equal(["Lock after no use: 10 minutes", "Copilot in Windows: Off", "Linked to: Every PC"], created);
@@ -844,5 +844,105 @@ public sealed class DevicePolicyTests : IDisposable
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
         }
+    }
+
+    // ---------- The GPO editor: Disabled, comments, review, History ----------
+
+    [Fact]
+    public async Task A_setting_with_one_state_can_be_disabled_and_writes_the_opposite()
+    {
+        var (worker, _, host, _) = await CreateAgentAsync();
+        const string Copilot = @"SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot";
+        await GpoAsync("No Copilot", new Dictionary<string, string> { ["copilot"] = "on" }, [Link("root")]);
+        await SyncAsync(worker);
+        Assert.Equal(("DWORD", "1"), host.Machine[$@"{Copilot}|TurnOffWindowsCopilot"]);
+
+        var id = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies"))[0].GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/policies/{id}", new
+        {
+            name = "No Copilot", settings = new Dictionary<string, string> { ["copilot"] = "~disabled" }, links = new[] { Link("root") }, targets = Array.Empty<object>(),
+        })).StatusCode);
+        await SyncAsync(worker);
+        Assert.Equal(("DWORD", "0"), host.Machine[$@"{Copilot}|TurnOffWindowsCopilot"]);
+        Assert.Equal(("DWORD", "0"), host.User[$@"{Copilot}|TurnOffWindowsCopilot"]);
+
+        // Only settings with one on/off state have one; the catalog says which.
+        var bad = await _admin.PostAsJsonAsync("/api/admin/policies", new { name = "Bad", settings = new Dictionary<string, string> { ["defender"] = "~disabled" }, links = new[] { Link("root") } });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        var catalog = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policy-settings")).GetProperty("settings").EnumerateArray().ToList();
+        Assert.True(catalog.Single(x => x.GetProperty("id").GetString() == "copilot").GetProperty("canDisable").GetBoolean());
+        Assert.False(catalog.Single(x => x.GetProperty("id").GetString() == "defender").GetProperty("canDisable").GetBoolean());
+        Assert.False(catalog.Single(x => x.GetProperty("id").GetString() == "lock-after").GetProperty("canDisable").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Settings_keep_comments_and_the_review_shows_old_and_new_and_who_wins()
+    {
+        var (_, _, _, pc) = await CreateAgentAsync();
+        await GpoAsync("Security", new Dictionary<string, string> { ["lock-after"] = "5" }, [Link("root", enforced: true)]);
+        var mine = await GpoAsync("Office", new Dictionary<string, string> { ["lock-after"] = "10" }, [Link("group", 1)]);
+
+        var body = new
+        {
+            name = "Office", settings = new Dictionary<string, string> { ["lock-after"] = "20", ["copilot"] = "on" }, links = new[] { Link("group", 1) },
+            targets = Array.Empty<object>(), comments = new Dictionary<string, string> { ["lock-after"] = "Ticket 4821", ["camera"] = "not in this GPO" },
+        };
+        var review = await (await _admin.PostAsJsonAsync($"/api/admin/policies/{mine}/preview", body)).Content.ReadFromJsonAsync<JsonElement>();
+        var changes = review.GetProperty("changes").EnumerateArray().Select(c => $"{c.GetProperty("label").GetString()}: {c.GetProperty("before").GetString()} → {c.GetProperty("after").GetString()}").ToList();
+        Assert.Contains("Lock after no use: 10 minutes → 20 minutes", changes);
+        Assert.Contains("Copilot in Windows: Not configured → Off", changes);
+        Assert.Contains("Comment on Lock after no use: none → Ticket 4821", changes);
+        Assert.Equal(1, review.GetProperty("reach").GetProperty("pcs").GetInt32());
+        var kept = Assert.Single(review.GetProperty("overridden").EnumerateArray());
+        Assert.Equal("Security", kept.GetProperty("winner").GetString());
+        Assert.True(kept.GetProperty("enforced").GetBoolean());
+        Assert.Equal("5 minutes", kept.GetProperty("value").GetString());
+        Assert.Equal("Security=5", await WinnerAsync(pc, "lock-after"));   // nothing saved yet
+        Assert.Equal("10", (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/policies/{mine}")).GetProperty("settings").GetProperty("lock-after").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/policies/{mine}", body)).StatusCode);
+        var saved = await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/policies/{mine}");
+        var comments = saved.GetProperty("comments");
+        Assert.Equal("Ticket 4821", comments.GetProperty("lock-after").GetString());
+        Assert.False(comments.TryGetProperty("camera", out _));   // only on settings the GPO has
+
+        var problem = await (await _admin.PostAsJsonAsync("/api/admin/policies/preview", new { name = "", settings = new { } })).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(string.IsNullOrEmpty(problem.GetProperty("problem").GetString()));
+    }
+
+    [Fact]
+    public async Task History_keeps_every_version_with_its_reason_and_an_old_one_can_be_restored()
+    {
+        var (_, _, _, pc) = await CreateAgentAsync();
+        var sales = await GroupAsync("Sales");
+        var id = await GpoAsync("Office", new Dictionary<string, string> { ["lock-after"] = "10" }, [Link("root")]);
+        async Task Put(string minutes, string reason) => Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/policies/{id}", new
+        {
+            name = "Office", settings = new Dictionary<string, string> { ["lock-after"] = minutes }, links = new[] { Link("root") }, targets = Array.Empty<object>(), reason, apply = "next",
+        })).StatusCode);
+        await Put("15", "Ticket 1: people kept getting locked out");
+        await Put("30", "Ticket 2");
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsJsonAsync($"/api/admin/policies/{id}/links", Link("group", sales))).StatusCode);
+
+        var versions = (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/policies/{id}/versions")).EnumerateArray().ToList();
+        Assert.Equal([4, 3, 2, 1], versions.Select(v => v.GetProperty("version").GetInt32()));
+        Assert.Equal("Linked to Sales (not enforced, link on)", Assert.Single(versions[0].GetProperty("changes").EnumerateArray()).GetString());
+        Assert.Equal("Ticket 2", versions[1].GetProperty("reason").GetString());
+        Assert.Contains("Lock after no use: 15 minutes → 30 minutes", versions[1].GetProperty("changes").EnumerateArray().Select(x => x.GetString()));
+        Assert.Equal("Created", versions[3].GetProperty("changes")[0].GetString());
+
+        // Back to version 2: 15 minutes and only the one link; saved as version 5.
+        var restore = await _admin.PostAsJsonAsync($"/api/admin/policies/{id}/versions/2/restore", new { reason = "Ticket 2 was wrong" });
+        Assert.Equal(HttpStatusCode.OK, restore.StatusCode);
+        Assert.Equal("Office=15", await WinnerAsync(pc, "lock-after"));
+        var latest = (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/policies/{id}/versions"))[0];
+        Assert.Equal(5, latest.GetProperty("version").GetInt32());
+        Assert.Equal("Ticket 2 was wrong", latest.GetProperty("reason").GetString());
+        var lines = latest.GetProperty("changes").EnumerateArray().Select(x => x.GetString()).ToList();
+        Assert.Equal("Restored version 2", lines[0]);
+        Assert.Contains("Lock after no use: 30 minutes → 15 minutes", lines);
+        Assert.Contains(lines, l => l!.StartsWith("Linked to: Every PC, Sales → Every PC", StringComparison.Ordinal));
+        var audit = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies/history");
+        Assert.Contains(audit.EnumerateArray(), h => h.GetProperty("changes").EnumerateArray().Any(l => l.GetString() == "Reason: Ticket 2 was wrong"));
     }
 }

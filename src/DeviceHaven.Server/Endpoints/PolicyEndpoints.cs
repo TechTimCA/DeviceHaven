@@ -27,6 +27,12 @@ public sealed record PolicyConflict(string SettingId, string Title, IReadOnlyLis
 
 public sealed record PolicyConflictSide(long Id, string Name, int Priority, string Value);
 
+/// <summary>One change to a GPO: what (a setting, the name, a link...), how it was and how it will be. SettingId for settings.</summary>
+public sealed record PolicyChange(string Label, string Before, string After, string? SettingId = null);
+
+/// <summary>Restore an older version of a GPO, saying why.</summary>
+public sealed record PolicyRestoreRequest(string? Reason, string? Apply = null);
+
 /// <summary>A PC's own value for one setting. NotManaged: the setting is left alone on this PC whatever its policies say.</summary>
 public sealed record PolicyOverrideRequest(string? Value, bool NotManaged = false);
 
@@ -184,7 +190,7 @@ public static class PolicyEndpoints
             Areas = PolicySettings.Areas,
             Settings = PolicySettings.All.Select(d => new
             {
-                d.Id, d.Area, d.Title, d.Help, d.Kind, d.Default, d.Min, d.Max, d.Unit, d.Options, d.Pattern, d.Note, d.MaxLength, d.Upper, d.TextHelp,
+                d.Id, d.Area, d.Title, d.Help, d.Kind, d.Default, d.Min, d.Max, d.Unit, d.Options, d.Pattern, d.Note, d.MaxLength, d.Upper, d.TextHelp, d.CanDisable,
                 Category = PolicySettings.Category(d.Id),
                 AppliesTo = PolicySettings.AppliesTo(d),
                 Examples = PolicySettings.Examples(d),
@@ -216,7 +222,7 @@ public static class PolicyEndpoints
                 var overall = mine.Select(x => x.s.Count == 0 ? States.Applied : x.v.Overall(x.s)).ToList();
                 return new
                 {
-                    p.Id, p.Name, p.Description, p.Priority, p.Settings, p.Custom, p.UpdatedAt, p.UpdatedBy, p.Status,
+                    p.Id, p.Name, p.Description, p.Priority, p.Settings, p.Custom, p.UpdatedAt, p.UpdatedBy, p.Status, Comments = p.Notes,
                     StatusText = StatusText(p.Status),
                     Targets = p.Targets.Select(t => Target(t, names)).ToList(),
                     Links = Links(p, reach.Tree), LinkedTo = LinkNames(p, reach.Tree), AppliesTo = FilterNames(p, names),
@@ -264,7 +270,7 @@ public static class PolicyEndpoints
             }).OrderBy(d => d.Status switch { States.Failed => 0, States.OldAgent => 1, States.Pending => 2, _ => 3 }).ThenBy(d => d.Hostname, StringComparer.OrdinalIgnoreCase).ToList();
             return Results.Ok(new
             {
-                p.Id, p.Name, p.Description, p.Priority, p.Settings, p.Custom, p.UpdatedAt, p.UpdatedBy, p.Status,
+                p.Id, p.Name, p.Description, p.Priority, p.Settings, p.Custom, p.UpdatedAt, p.UpdatedBy, p.Status, Comments = p.Notes,
                 StatusText = StatusText(p.Status),
                 Targets = p.Targets.Select(t => Target(t, names)).ToList(), Devices = devices,
                 Links = Links(p, reach.Tree), LinkedTo = LinkNames(p, reach.Tree), AppliesTo = FilterNames(p, names),
@@ -273,6 +279,21 @@ public static class PolicyEndpoints
         });
 
         admin.MapPost("/policies", (DevicePolicySave request, Store store, LiveHub live) => Save(null, request, store, live));
+        admin.MapPost("/policies/preview", (DevicePolicySave request, Store store, LiveHub live) => Preview(null, request, store, live));
+        admin.MapPost("/policies/{id:long}/preview", (long id, DevicePolicySave request, Store store, LiveHub live) => Preview(id, request, store, live));
+
+        // A GPO's History: every version, newest first, with who, when, why and what changed.
+        admin.MapGet("/policies/{id:long}/versions", (long id, Store store) =>
+            store.GetDevicePolicy(id) is null ? Results.NotFound()
+            : Results.Ok(store.ListPolicyVersions(id).Select(v => new { v.Version, v.At, v.Actor, v.Reason, v.Changes }).ToList()));
+
+        // Puts an older version back: its settings, comments, scope and status, saved as a new version.
+        admin.MapPost("/policies/{id:long}/versions/{version:int}/restore", (long id, int version, PolicyRestoreRequest request, Store store, LiveHub live) =>
+        {
+            if (store.GetDevicePolicy(id) is null) return Results.NotFound();
+            if (store.ListPolicyVersions(id).FirstOrDefault(v => v.Version == version) is not { } old) return Results.NotFound();
+            return Save(id, old.Snapshot with { Reason = request.Reason, Apply = request.Apply }, store, live, $"Restored version {version}");
+        });
         admin.MapPut("/policies/{id:long}", (long id, DevicePolicySave request, Store store, LiveHub live) =>
             store.GetDevicePolicy(id) is null ? Results.NotFound() : Save(id, request, store, live));
 
@@ -412,7 +433,7 @@ public static class PolicyEndpoints
     }
 
     /// <summary>A value in words: "10 minutes", "Sleep", "8 to 18".</summary>
-    public static string Describe(PolicySettingDef def, string value) => def.Kind switch
+    public static string Describe(PolicySettingDef def, string value) => value == PolicySettings.Disabled ? "Disabled" : def.Kind switch
     {
         "number" => $"{value}{(def.Unit is null ? "" : " " + def.Unit)}",
         "choice" => def.Options?.FirstOrDefault(o => o.Value == value)?.Label ?? value,
@@ -420,19 +441,88 @@ public static class PolicyEndpoints
         _ => value,
     };
 
-    private static IResult Save(long? id, DevicePolicySave request, Store store, LiveHub live)
+    private static IResult Save(long? id, DevicePolicySave request, Store store, LiveHub live, string? restored = null)
     {
         var (save, error) = store.NormalizeDevicePolicy(request);
         if (save is null) return AgentEndpoints.Error(400, "invalid_policy", error!);
         var before = id is { } existing ? store.GetDevicePolicy(existing) : null;
         var savedId = store.SaveDevicePolicy(id, save, AdminEndpoints.Actor);
-        if (savedId is null) return AgentEndpoints.Error(409, "name_taken", "There's already a policy with that name.");
+        if (savedId is null) return AgentEndpoints.Error(409, "name_taken", "There's already a GPO with that name.");
         var after = store.GetDevicePolicy(savedId.Value)!;
-        if (before is null) store.Audit(AdminEndpoints.Actor, "policy.created", after.Name, string.Join('\n', Lines(after, store)));
-        else if (Changes(before, after, store) is { Count: > 0 } changes) store.Audit(AdminEndpoints.Actor, "policy.changed", after.Name, string.Join('\n', changes));
-        Wake(live, Reached(store, after).Concat(before is null ? [] : Reached(store, before)).Distinct());
+        var lines = before is null ? Lines(after, store) : Changes(before, after, store);
+        if (restored is not null) lines = [restored, .. lines];
+        var why = save.Reason is null ? [] : new[] { $"Reason: {save.Reason}" };
+        if (before is null) store.Audit(AdminEndpoints.Actor, "policy.created", after.Name, string.Join('\n', [.. lines, .. why]));
+        else if (lines.Count > 0) store.Audit(AdminEndpoints.Actor, "policy.changed", after.Name, string.Join('\n', [.. lines, .. why]));
+        if (before is null || lines.Count > 0) store.AddPolicyVersion(after.Id, AdminEndpoints.Actor, save.Reason, before is null ? ["Created", .. lines] : lines, before);
+        // "next": PCs pick it up at their next check-in, as Windows does at its next Group Policy refresh.
+        if (save.Apply != "next") Wake(live, Reached(store, after).Concat(before is null ? [] : Reached(store, before)).Distinct());
         return id is null ? Results.Created($"/api/admin/policies/{savedId}", new { id = savedId }) : Results.Ok(new { id = savedId });
     }
+
+    /// <summary>
+    /// What saving would do, without saving: each change (old → new), who it would reach, and the settings
+    /// another GPO (or a PC's own value) keeps on some PCs, with how many.
+    /// </summary>
+    private static IResult Preview(long? id, DevicePolicySave request, Store store, LiveHub live)
+    {
+        var (save, error) = store.NormalizeDevicePolicy(request);
+        if (save is null) return Results.Ok(new { problem = error });
+        var policies = store.ListDevicePolicies();
+        var before = id is { } existing ? policies.FirstOrDefault(p => p.Id == existing) : null;
+        if (id is not null && before is null) return Results.NotFound();
+        var after = new DevicePolicy(id ?? 0, save.Name!, save.Description, before?.Priority ?? int.MaxValue,
+            (save.Settings ?? []).Where(kv => kv.Value is not null).ToDictionary(kv => kv.Key, kv => kv.Value!, StringComparer.Ordinal),
+            save.Targets ?? [], DateTimeOffset.UtcNow, AdminEndpoints.Actor, save.Custom,
+            (save.Links ?? []).Select(l => l with { Order = before?.Linked.FirstOrDefault(x => x.Key == l.Key)?.Order ?? 1000 }).ToList(),
+            save.Status ?? GpoStatus.Enabled, (save.Comments ?? []).Where(kv => kv.Value is not null).ToDictionary(kv => kv.Key, kv => kv.Value!, StringComparer.Ordinal));
+        var list = policies.Where(p => p.Id != after.Id).Append(after).ToList();
+        var reach = new Reach(store);
+        var reached = new List<Guid>();
+        var kept = new Dictionary<(string Setting, string Winner, string Value), (bool Enforced, long? WinnerId, int Pcs)>();
+        foreach (var d in store.ListDevices().Where(d => !d.Revoked))
+        {
+            var ranked = store.PoliciesFor(d.Id, d.GroupId, reach.SmartOf(d.Id), list, reach.Tree);
+            if (ranked.All(r => r.Policy.Id != after.Id)) continue;
+            reached.Add(d.Id);
+            var (effective, _) = store.ResolveDevicePolicy(d.Id, list, reach.Tree);
+            foreach (var (setting, value) in after.Settings)
+            {
+                var e = effective.FirstOrDefault(x => x.Id == setting);
+                var def = PolicySettings.Find(setting)!;
+                (string Winner, string Value, bool Enforced, long? WinnerId)? other = e switch
+                {
+                    null => null,   // the GPO's status leaves this half out: not a conflict
+                    { Skipped: { } why } => ("Windows Update control", why, false, null),
+                    { FromPc: true } => ("This PC's own value", Describe(def, e.Value), false, null),
+                    _ when e.PolicyId != after.Id && e.Value != value =>
+                        (e.PolicyName!, Describe(def, e.Value), ranked.FirstOrDefault(r => r.Policy.Id == e.PolicyId)?.Link.Enforced ?? false, e.PolicyId),
+                    _ => null,
+                };
+                if (other is not { } o) continue;
+                var key = (setting, o.Winner, o.Value);
+                var was = kept.GetValueOrDefault(key);
+                kept[key] = (o.Enforced, o.WinnerId, was.Pcs + 1);
+            }
+        }
+        var names = Names.Of(store);
+        return Results.Ok(new
+        {
+            Changes = before is null ? NewRows(after, store) : ChangeRows(before, after, store),
+            Reach = new { Pcs = reached.Count, Connected = reached.Count(live.IsConnected), Before = before is null ? 0 : Reached(store, before).Count },
+            LinkedTo = after.Linked.Count == 0 ? null : LinkNames(after, reach.Tree), AppliesTo = FilterNames(after, names),
+            Excluded = after.Targets.Where(t => t.Exclude).Select(t => TargetName(t, names)).ToList(),
+            Overridden = kept.Select(k => new
+            {
+                SettingId = k.Key.Setting, PolicySettings.Find(k.Key.Setting)!.Title, Mine = Describe(PolicySettings.Find(k.Key.Setting)!, after.Settings[k.Key.Setting]),
+                k.Key.Winner, k.Value.WinnerId, k.Key.Value, k.Value.Enforced, k.Value.Pcs,
+            }).OrderBy(x => x.Title, StringComparer.OrdinalIgnoreCase).ToList(),
+        });
+    }
+
+    /// <summary>A new GPO's review: everything in it, as changes from nothing.</summary>
+    private static List<PolicyChange> NewRows(DevicePolicy p, Store store) =>
+        ChangeRows(p with { Description = null, Settings = new Dictionary<string, string>(), Custom = [], Links = [], Targets = [], Status = GpoStatus.Enabled, Comments = null }, p, store);
 
     /// <summary>What a policy holds, a line each: every setting with its value, then who it's for.</summary>
     private static List<string> Lines(DevicePolicy p, Store store)
@@ -444,17 +534,21 @@ public static class PolicyEndpoints
     }
 
     /// <summary>What changed, a line each: "Lock after no use: 10 minutes → 15 minutes".</summary>
-    internal static List<string> Changes(DevicePolicy before, DevicePolicy after, Store store)
+    internal static List<string> Changes(DevicePolicy before, DevicePolicy after, Store store) =>
+        ChangeRows(before, after, store).Select(r => $"{r.Label}: {r.Before} → {r.After}").ToList();
+
+    /// <summary>What changed: each setting, registry value, comment, the name and scope, old → new.</summary>
+    private static List<PolicyChange> ChangeRows(DevicePolicy before, DevicePolicy after, Store store)
     {
-        var lines = new List<string>();
-        if (before.Name != after.Name) lines.Add($"Name: {before.Name} → {after.Name}");
-        if ((before.Description ?? "") != (after.Description ?? "")) lines.Add($"Description: {Or(before.Description, "none")} → {Or(after.Description, "none")}");
+        const string NotConfigured = "Not configured";
+        var rows = new List<PolicyChange>();
+        if (before.Name != after.Name) rows.Add(new("Name", before.Name, after.Name));
+        if ((before.Description ?? "") != (after.Description ?? "")) rows.Add(new("Description", Or(before.Description, "none"), Or(after.Description, "none")));
         foreach (var d in PolicySettings.All)
         {
             var was = before.Settings.GetValueOrDefault(d.Id);
             var now = after.Settings.GetValueOrDefault(d.Id);
-            if (was == now) continue;
-            lines.Add($"{d.Title}: {(was is null ? "not managed" : Describe(d, was))} → {(now is null ? "not managed" : Describe(d, now))}");
+            if (was != now) rows.Add(new(d.Title, was is null ? NotConfigured : Describe(d, was), now is null ? NotConfigured : Describe(d, now), d.Id));
         }
         var wasCustom = (before.Custom ?? []).ToDictionary(c => c.SettingId);
         var nowCustom = (after.Custom ?? []).ToDictionary(c => c.SettingId);
@@ -462,17 +556,22 @@ public static class PolicyEndpoints
         {
             var was = wasCustom.GetValueOrDefault(id);
             var now = nowCustom.GetValueOrDefault(id);
-            if (was == now) continue;
-            lines.Add($"{(now ?? was)!.Title} (custom): {(was is null ? "not set" : CustomText(was))} → {(now is null ? "removed" : CustomText(now))}");
+            if (was != now) rows.Add(new($"{(now ?? was)!.Title} (custom)", was is null ? "not set" : CustomText(was), now is null ? "removed" : CustomText(now), id));
+        }
+        foreach (var id in before.Notes.Keys.Union(after.Notes.Keys).Order(StringComparer.Ordinal))
+        {
+            var was = before.Notes.GetValueOrDefault(id);
+            var now = after.Notes.GetValueOrDefault(id);
+            if (was != now) rows.Add(new($"Comment on {Title(id, [before, after])}", was ?? "none", now ?? "none", id));
         }
         var (scopeBefore, scopeAfter) = (ScopeLines(before, store), ScopeLines(after, store));
         foreach (var label in new[] { "Linked to", "Applies to", "Excluded", "GPO status" })
         {
             var a = scopeBefore.FirstOrDefault(l => l.StartsWith(label + ": ", StringComparison.Ordinal))?[(label.Length + 2)..];
             var b = scopeAfter.FirstOrDefault(l => l.StartsWith(label + ": ", StringComparison.Ordinal))?[(label.Length + 2)..];
-            if (a != b) lines.Add($"{label}: {a ?? Default(label)} → {b ?? Default(label)}");
+            if (a != b) rows.Add(new(label, a ?? Default(label), b ?? Default(label)));
         }
-        return lines;
+        return rows;
 
         static string Default(string label) => label switch { "Linked to" => "nowhere", "GPO status" => StatusText(GpoStatus.Enabled), _ => "none" };
     }
@@ -624,9 +723,13 @@ public static class PolicyEndpoints
             store.SetPolicyLink(id, new PolicyLink(request.Kind!, id2, request.Enforced, request.Enabled, existing?.Order ?? 0));
             var place = PlaceName(request.Kind!, id2, tree);
             var flags = $"{(request.Enforced ? "enforced" : "not enforced")}, link {(request.Enabled ? "on" : "off")}";
-            if (existing is null) store.Audit(AdminEndpoints.Actor, "policy.linked", p.Name, $"Linked to: {place} ({flags})");
-            else if (existing.Enforced != request.Enforced || existing.Enabled != request.Enabled)
-                store.Audit(AdminEndpoints.Actor, "policy.link_changed", p.Name, $"Link to {place}: {flags}");
+            string? line = existing is null ? $"Linked to {place} ({flags})"
+                : existing.Enforced != request.Enforced || existing.Enabled != request.Enabled ? $"Link to {place}: {flags}" : null;
+            if (line is not null)
+            {
+                store.Audit(AdminEndpoints.Actor, existing is null ? "policy.linked" : "policy.link_changed", p.Name, line);
+                store.AddPolicyVersion(id, AdminEndpoints.Actor, null, [line], p);
+            }
             WakeAll(store, live);
             return Results.NoContent();
         });
@@ -638,6 +741,7 @@ public static class PolicyEndpoints
             var t = kind == PolicyLinkKinds.Root ? null : target;
             if (kind is null || !store.RemovePolicyLink(id, kind, t)) return Results.NotFound();
             store.Audit(AdminEndpoints.Actor, "policy.unlinked", p.Name, $"Link to {PlaceName(kind, t, tree)} removed");
+            store.AddPolicyVersion(id, AdminEndpoints.Actor, null, [$"Link to {PlaceName(kind, t, tree)} removed"], p);
             WakeAll(store, live);
             return Results.NoContent();
         });
@@ -647,12 +751,17 @@ public static class PolicyEndpoints
             var tree = store.GroupTree();
             if (LinkProblem(request.Kind, request.Id, store, tree) is { } problem) return AgentEndpoints.Error(400, "invalid_link", problem);
             var target = request.Kind == PolicyLinkKinds.Root ? null : request.Id;
+            var policiesBefore = store.ListDevicePolicies();
             var before = Order();
             if (!store.OrderPolicyLinks(request.Kind!, target, request.Ids ?? [])) return Results.NotFound();
             var after = Order();
             if (!before.SequenceEqual(after))
             {
-                store.Audit(AdminEndpoints.Actor, "policy.link_order", PlaceName(request.Kind!, target, tree), "Link order: " + string.Join(", ", after));
+                var place = PlaceName(request.Kind!, target, tree);
+                store.Audit(AdminEndpoints.Actor, "policy.link_order", place, "Link order: " + string.Join(", ", after));
+                foreach (var p in policiesBefore)
+                    if (p.Linked.FirstOrDefault(l => l.Kind == request.Kind && (l.Id ?? "") == (target ?? "")) is { } l && after.IndexOf(p.Name) + 1 is var now && now != l.Order)
+                        store.AddPolicyVersion(p.Id, AdminEndpoints.Actor, null, [$"Link order at {place}: {l.Order} → {now}"], p);
                 WakeAll(store, live);
             }
             return Results.NoContent();

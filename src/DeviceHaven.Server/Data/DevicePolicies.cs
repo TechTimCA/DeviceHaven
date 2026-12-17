@@ -69,17 +69,24 @@ public sealed record PolicyCustomSetting(string Title, bool User, string Key, st
 /// </summary>
 public sealed record DevicePolicy(long Id, string Name, string? Description, int Priority, IReadOnlyDictionary<string, string> Settings,
     IReadOnlyList<PolicyTarget> Targets, DateTimeOffset UpdatedAt, string UpdatedBy, IReadOnlyList<PolicyCustomSetting>? Custom = null,
-    IReadOnlyList<PolicyLink>? Links = null, string Status = GpoStatus.Enabled)
+    IReadOnlyList<PolicyLink>? Links = null, string Status = GpoStatus.Enabled, IReadOnlyDictionary<string, string>? Comments = null)
 {
     public IReadOnlyList<PolicyLink> Linked => Links ?? [];
+    public IReadOnlyDictionary<string, string> Notes => Comments ?? new Dictionary<string, string>();
 }
 
 /// <summary>
 /// A GPO to save. Links null: an older save, where Targets says who it's for ("all", groups, smart groups and PCs);
 /// it's then linked to the top of the tree with those as its Applies to, which reaches exactly the same PCs.
+/// Comments: a note on a setting (by setting id), as in the Group Policy editor. Reason goes in the GPO's
+/// History; Apply "next" leaves PCs to pick the change up at their next check-in instead of now.
 /// </summary>
 public sealed record DevicePolicySave(string? Name, string? Description, Dictionary<string, string?>? Settings, List<PolicyTarget>? Targets,
-    List<PolicyCustomSetting>? Custom = null, List<PolicyLink>? Links = null, string? Status = null);
+    List<PolicyCustomSetting>? Custom = null, List<PolicyLink>? Links = null, string? Status = null,
+    Dictionary<string, string?>? Comments = null, string? Reason = null, string? Apply = null);
+
+/// <summary>A GPO as it was after one change: who, when, why, what changed, and everything in it (to restore it).</summary>
+public sealed record PolicyVersion(long PolicyId, int Version, DateTimeOffset At, string Actor, string? Reason, IReadOnlyList<string> Changes, DevicePolicySave Snapshot);
 
 /// <summary>One PC's own value for a setting, over its policies. Value null: not managed on this PC.</summary>
 public sealed record PolicyOverride(string SettingId, string? Value, DateTimeOffset SetAt, string SetBy);
@@ -98,6 +105,8 @@ public sealed record DevicePolicyState(string HeldHash, DevicePolicyReport? Repo
 [JsonSerializable(typeof(List<PolicyTarget>))]
 [JsonSerializable(typeof(List<PolicyCustomSetting>))]
 [JsonSerializable(typeof(DevicePolicyReport))]
+[JsonSerializable(typeof(DevicePolicySave))]
+[JsonSerializable(typeof(List<string>))]
 internal sealed partial class DevicePolicyJson : JsonSerializerContext;
 
 /// <summary>A GPO a PC gets, the link it comes through, and where that link is ("Finance", "Every PC").</summary>
@@ -109,6 +118,8 @@ public sealed partial class Store
     public const int MaxPolicyNameLength = 64;
     public const int MaxPolicyDescriptionLength = 500;
     public const int MaxPolicyCustomSettings = 100;
+    public const int MaxPolicyCommentLength = 1000;
+    public const int MaxPolicyReasonLength = 500;
 
     /// <summary>The policy cleaned up, or what's wrong with it.</summary>
     public (DevicePolicySave? Save, string? Error) NormalizeDevicePolicy(DevicePolicySave s)
@@ -198,14 +209,27 @@ public sealed partial class Store
             }
             if (links.Count > MaxPolicyTargets) return (null, $"A GPO can be linked to up to {MaxPolicyTargets} groups.");
         }
-        return (new DevicePolicySave(name, description, settings, targets, custom, links, status), null);
+        // Comments only on settings the GPO has.
+        var ids = settings.Keys.Concat(custom.Select(c => c.SettingId)).ToHashSet(StringComparer.Ordinal);
+        var comments = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var (id, text) in s.Comments ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(text) || !ids.Contains(id)) continue;
+            if (text.Trim().Length > MaxPolicyCommentLength) return (null, $"A comment can be up to {MaxPolicyCommentLength} characters.");
+            comments[id] = text.Trim();
+        }
+        var reason = string.IsNullOrWhiteSpace(s.Reason) ? null : s.Reason.Trim();
+        if (reason is { Length: > MaxPolicyReasonLength }) return (null, $"The reason can be up to {MaxPolicyReasonLength} characters.");
+        var apply = s.Apply is null or "now" ? "now" : s.Apply == "next" ? "next" : null;
+        if (apply is null) return (null, "Apply must be now or next.");
+        return (new DevicePolicySave(name, description, settings, targets, custom, links, status, comments, reason, apply), null);
     }
 
     public IReadOnlyList<DevicePolicy> ListDevicePolicies()
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, name, description, priority, settings, targets, updated_at, updated_by, custom, status FROM device_policies ORDER BY priority, id";
+        cmd.CommandText = "SELECT id, name, description, priority, settings, targets, updated_at, updated_by, custom, status, comments FROM device_policies ORDER BY priority, id";
         var links = ListPolicyLinks(c);
         using var r = cmd.ExecuteReader();
         var list = new List<DevicePolicy>();
@@ -220,7 +244,8 @@ public sealed partial class Store
                 DateTimeOffset.Parse(r.GetString(6), CultureInfo.InvariantCulture), r.GetString(7),
                 r.IsDBNull(8) ? [] : (JsonSerializer.Deserialize(r.GetString(8), DevicePolicyJson.Default.ListPolicyCustomSetting) ?? []).Where(c => PolicyValueRules.IsValid(c.Value)).ToList(),
                 links.GetValueOrDefault(r.GetInt64(0)) ?? [],
-                r.IsDBNull(9) || !GpoStatus.All.Contains(r.GetString(9)) ? GpoStatus.Enabled : r.GetString(9)));
+                r.IsDBNull(9) || !GpoStatus.All.Contains(r.GetString(9)) ? GpoStatus.Enabled : r.GetString(9),
+                r.IsDBNull(10) ? null : JsonSerializer.Deserialize(r.GetString(10), DevicePolicyJson.Default.DictionaryStringString)));
         }
         return list;
     }
@@ -361,6 +386,64 @@ public sealed partial class Store
 
     public DevicePolicy? GetDevicePolicy(long id) => ListDevicePolicies().FirstOrDefault(p => p.Id == id);
 
+    /// <summary>Everything in a GPO, as a save: what History keeps, and what restoring a version saves again.</summary>
+    public static DevicePolicySave SaveOf(DevicePolicy p) => new(p.Name, p.Description,
+        p.Settings.ToDictionary(kv => kv.Key, kv => (string?)kv.Value, StringComparer.Ordinal), [.. p.Targets], [.. p.Custom ?? []],
+        [.. p.Linked.Select(l => l with { Order = 0 })], p.Status, p.Notes.ToDictionary(kv => kv.Key, kv => (string?)kv.Value, StringComparer.Ordinal));
+
+    /// <summary>
+    /// Keeps a GPO as it is now in its History, with who changed it, why and what changed. The first time (a GPO
+    /// from before History), it first keeps how it was before this change, so that can be restored too.
+    /// </summary>
+    public void AddPolicyVersion(long policyId, string actor, string? reason, IReadOnlyList<string> changes, DevicePolicy? before = null)
+    {
+        if (GetDevicePolicy(policyId) is not { } now) return;
+        using var c = Db.Open();
+        using var tx = c.BeginTransaction();
+        int last;
+        using (var max = c.CreateCommand())
+        {
+            max.Transaction = tx;
+            max.CommandText = "SELECT COALESCE(MAX(version), 0) FROM policy_versions WHERE policy_id = $p";
+            max.Parameters.AddWithValue("$p", policyId);
+            last = Convert.ToInt32(max.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+        void Insert(int version, DateTimeOffset at, string by, string? why, IReadOnlyList<string> lines, DevicePolicy p)
+        {
+            using var cmd = c.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "INSERT INTO policy_versions (policy_id, version, at, actor, reason, changes, snapshot) VALUES ($p, $v, $at, $by, $r, $c, $s)";
+            cmd.Parameters.AddWithValue("$p", policyId);
+            cmd.Parameters.AddWithValue("$v", version);
+            cmd.Parameters.AddWithValue("$at", at.ToString("O", CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("$by", by);
+            cmd.Parameters.AddWithValue("$r", (object?)why ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$c", JsonSerializer.Serialize(lines.ToList(), DevicePolicyJson.Default.ListString));
+            cmd.Parameters.AddWithValue("$s", JsonSerializer.Serialize(SaveOf(p), DevicePolicyJson.Default.DevicePolicySave));
+            cmd.ExecuteNonQuery();
+        }
+        if (last == 0 && before is not null)
+            Insert(++last, before.UpdatedAt, before.UpdatedBy, null, ["How it was before History was kept"], before);
+        Insert(last + 1, Time.GetUtcNow(), actor, reason, changes, now);
+        tx.Commit();
+    }
+
+    /// <summary>A GPO's History, newest first.</summary>
+    public IReadOnlyList<PolicyVersion> ListPolicyVersions(long policyId)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT version, at, actor, reason, changes, snapshot FROM policy_versions WHERE policy_id = $p ORDER BY version DESC";
+        cmd.Parameters.AddWithValue("$p", policyId);
+        using var r = cmd.ExecuteReader();
+        var list = new List<PolicyVersion>();
+        while (r.Read())
+            list.Add(new PolicyVersion(policyId, r.GetInt32(0), DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture), r.GetString(2),
+                r.IsDBNull(3) ? null : r.GetString(3), JsonSerializer.Deserialize(r.GetString(4), DevicePolicyJson.Default.ListString) ?? [],
+                JsonSerializer.Deserialize(r.GetString(5), DevicePolicyJson.Default.DevicePolicySave)!));
+        return list;
+    }
+
     /// <summary>Creates (id null, at the lowest priority) or changes a policy that's already normalized. Null when the name is taken.</summary>
     public long? SaveDevicePolicy(long? id, DevicePolicySave s, string actor)
     {
@@ -380,11 +463,11 @@ public sealed partial class Store
         cmd.Transaction = tx;
         cmd.CommandText = id is null
             ? """
-              INSERT INTO device_policies (name, description, priority, settings, targets, created_at, updated_at, updated_by, custom, status)
-              VALUES ($n, $d, (SELECT COALESCE(MAX(priority), 0) + 1 FROM device_policies), $s, $t, $at, $at, $by, $c, $st)
+              INSERT INTO device_policies (name, description, priority, settings, targets, created_at, updated_at, updated_by, custom, status, comments)
+              VALUES ($n, $d, (SELECT COALESCE(MAX(priority), 0) + 1 FROM device_policies), $s, $t, $at, $at, $by, $c, $st, $cm)
               RETURNING id
               """
-            : "UPDATE device_policies SET name = $n, description = $d, settings = $s, targets = $t, custom = $c, status = $st, updated_at = $at, updated_by = $by WHERE id = $id RETURNING id";
+            : "UPDATE device_policies SET name = $n, description = $d, settings = $s, targets = $t, custom = $c, status = $st, comments = $cm, updated_at = $at, updated_by = $by WHERE id = $id RETURNING id";
         cmd.Parameters.AddWithValue("$n", s.Name);
         cmd.Parameters.AddWithValue("$d", (object?)s.Description ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$s", JsonSerializer.Serialize(settings, DevicePolicyJson.Default.DictionaryStringString));
@@ -393,6 +476,8 @@ public sealed partial class Store
         cmd.Parameters.AddWithValue("$by", actor);
         cmd.Parameters.AddWithValue("$c", JsonSerializer.Serialize(s.Custom ?? [], DevicePolicyJson.Default.ListPolicyCustomSetting));
         cmd.Parameters.AddWithValue("$st", s.Status ?? GpoStatus.Enabled);
+        var comments = (s.Comments ?? []).Where(kv => kv.Value is not null).ToDictionary(kv => kv.Key, kv => kv.Value!, StringComparer.Ordinal);
+        cmd.Parameters.AddWithValue("$cm", JsonSerializer.Serialize(comments, DevicePolicyJson.Default.DictionaryStringString));
         cmd.Parameters.AddWithValue("$id", id ?? -1);
         var saved = cmd.ExecuteScalar();
         if (saved is not null) SavePolicyLinks(c, tx, Convert.ToInt64(saved, CultureInfo.InvariantCulture), s.Links ?? []);
@@ -404,7 +489,7 @@ public sealed partial class Store
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "DELETE FROM policy_links WHERE policy_id = $id; DELETE FROM device_policies WHERE id = $id";
+        cmd.CommandText = "DELETE FROM policy_links WHERE policy_id = $id; DELETE FROM policy_versions WHERE policy_id = $id; DELETE FROM device_policies WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", id);
         if (cmd.ExecuteNonQuery() == 0) return false;
         RenumberPolicies(c, null);
@@ -615,7 +700,7 @@ public sealed partial class Store
                 continue;
             }
             settings.Add(e);
-            payload.Add(new PolicySettingPayload(def.Id, def.Title, def.Values(e.Value).Where(PolicyValueRules.IsValid).ToList()));
+            payload.Add(new PolicySettingPayload(def.Id, def.Title, def.ValuesFor(e.Value).Where(PolicyValueRules.IsValid).ToList()));
         }
         // Your own registry values, after the catalog's: one a catalog setting already writes is left to that setting.
         var writers = payload.SelectMany(x => x.Values.Select(v => (v.Id, x.Title))).GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First().Title, StringComparer.Ordinal);

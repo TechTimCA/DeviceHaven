@@ -775,6 +775,25 @@ public sealed class Database
         AddColumnIfMissing(connection, "device_groups", "block_inheritance", "INTEGER NOT NULL DEFAULT 0");
         if (AddColumnIfMissing(connection, "device_policies", "status", "TEXT")) LinkOlderPolicies(connection);
 
+        // Version 0.13.130: comments on a GPO's settings, and each GPO's History (every version, to restore one).
+        AddColumnIfMissing(connection, "device_policies", "comments", "TEXT");
+        using (var history = connection.CreateCommand())
+        {
+            history.CommandText = """
+                CREATE TABLE IF NOT EXISTS policy_versions (
+                    policy_id INTEGER NOT NULL,
+                    version   INTEGER NOT NULL,
+                    at        TEXT NOT NULL,
+                    actor     TEXT NOT NULL,
+                    reason    TEXT,
+                    changes   TEXT NOT NULL,
+                    snapshot  TEXT NOT NULL,
+                    PRIMARY KEY (policy_id, version)
+                ) WITHOUT ROWID;
+                """;
+            history.ExecuteNonQuery();
+        }
+
         // Version 0.14: passkeys and recovery codes, as more ways to do two-step sign-in.
         using (var signIn = connection.CreateCommand())
         {

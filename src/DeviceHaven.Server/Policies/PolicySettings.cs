@@ -19,6 +19,19 @@ public sealed record PolicySettingDef(string Id, string Area, string Title, stri
     int MaxLength = 100, bool Upper = false, string? TextHelp = null)
 {
     [JsonIgnore] internal Func<string, IReadOnlyList<PolicyValue>> Values { get; init; } = _ => [];
+
+    /// <summary>
+    /// Whether the setting has a Disabled state, as a Group Policy setting does: it has one managed state (its
+    /// only choice) and writes only on/off numbers, so Disabled writes each of them the other way round.
+    /// </summary>
+    [JsonIgnore]
+    public bool CanDisable => Kind == "choice" && Options is { Count: 1 } && Values(Options[0].Value) is { Count: > 0 } v
+        && v.All(x => x.Type == "DWORD" && x.Data is "0" or "1");
+
+    /// <summary>What the setting writes with this value; Disabled writes its one state's numbers flipped.</summary>
+    public IReadOnlyList<PolicyValue> ValuesFor(string value) => value == PolicySettings.Disabled
+        ? CanDisable ? Values(Options![0].Value).Select(x => x with { Data = x.Data == "1" ? "0" : "1" }).ToList() : []
+        : Values(value);
 }
 
 public sealed record PolicyArea(string Id, string Title, string Help);
@@ -209,8 +222,11 @@ public static partial class PolicySettings
 
     public static PolicySettingDef? Find(string id) => ById.GetValueOrDefault(id);
 
+    /// <summary>The stored value of a setting that's Disabled (see PolicySettingDef.CanDisable).</summary>
+    public const string Disabled = "~disabled";
+
     /// <summary>Whether a setting is a User Configuration one: everything it writes is for the person signed in (HKCU).</summary>
-    public static bool IsUserSetting(string id, string value) => Find(id) is { } d && d.Values(value) is { Count: > 0 } v && v.All(x => x.User);
+    public static bool IsUserSetting(string id, string value) => Find(id) is { } d && d.ValuesFor(value) is { Count: > 0 } v && v.All(x => x.User);
 
     /// <summary>Settings that hand updates back to Windows: left out where DeviceHaven installs Windows updates itself.</summary>
     public static readonly IReadOnlySet<string> ConflictWithUpdateControl = new HashSet<string>(StringComparer.Ordinal) { "updates-auto" };
@@ -220,6 +236,7 @@ public static partial class PolicySettings
     {
         if (Find(id) is not { } s || value is null) return null;
         value = value.Trim();
+        if (value == Disabled) return s.CanDisable ? Disabled : null;
         switch (s.Kind)
         {
             case "number":
@@ -259,6 +276,7 @@ public static partial class PolicySettings
             "number" => $"{s.Title}: a whole number from {s.Min} to {s.Max}{(s.Unit is null ? "" : " " + s.Unit)}.",
             "hours" => $"{s.Title}: two different hours, at most 18 hours apart.",
             "text" => $"{s.Title}: {s.TextHelp ?? $"at most {s.MaxLength} characters"}.",
+            _ when value?.Trim() == Disabled => $"{s.Title} has no Disabled state: pick one of its choices.",
             _ => $"{s.Title}: pick one of the choices.",
         };
     }

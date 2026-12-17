@@ -92,10 +92,11 @@ public static partial class PolicySettings
 
     /// <summary>What the setting writes with this value (null when the value isn't one it takes).</summary>
     public static IReadOnlyList<RegistryWrite>? Writes(string id, string? value) =>
-        Find(id) is { } d && Normalize(id, value) is { } v ? d.Values(v).Select(Write).ToList() : null;
+        Find(id) is { } d && Normalize(id, value) is { } v ? d.ValuesFor(v).Select(Write).ToList() : null;
 
     /// <summary>For a list setting, what each choice writes; for the others, what the default value writes.</summary>
     public static IReadOnlyList<SettingWrites> Examples(PolicySettingDef d) => d.Kind == "choice"
-        ? d.Options!.Select(o => new SettingWrites(o.Value, o.Label, d.Values(o.Value).Select(Write).ToList())).ToList()
+        ? [.. d.Options!.Select(o => new SettingWrites(o.Value, o.Label, d.Values(o.Value).Select(Write).ToList())),
+            .. d.CanDisable ? [new SettingWrites(Disabled, "Disabled", d.ValuesFor(Disabled).Select(Write).ToList())] : Array.Empty<SettingWrites>()]
         : [new SettingWrites(d.Default, $"With {d.Default}{(d.Unit is null ? "" : " " + d.Unit)}", d.Values(d.Default).Select(Write).ToList())];
 }
