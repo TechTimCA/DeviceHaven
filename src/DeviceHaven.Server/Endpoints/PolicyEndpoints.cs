@@ -191,6 +191,7 @@ public static class PolicyEndpoints
             Settings = PolicySettings.All.Select(d => new
             {
                 d.Id, d.Area, d.Title, d.Help, d.Kind, d.Default, d.Min, d.Max, d.Unit, d.Options, d.Pattern, d.Note, d.MaxLength, d.Upper, d.TextHelp, d.CanDisable,
+                User = PolicySettings.IsUserSetting(d.Id, d.Default),
                 Category = PolicySettings.Category(d.Id),
                 AppliesTo = PolicySettings.AppliesTo(d),
                 Examples = PolicySettings.Examples(d),

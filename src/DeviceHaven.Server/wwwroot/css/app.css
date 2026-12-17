@@ -1267,3 +1267,116 @@ textarea.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, mono
 .pol-row-extra { display: flex; flex-direction: column; gap: 6px; }
 .pol-row-extra[hidden] { display: none; }
 @media (max-width: 860px) { .pol-set-head { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---------- GPO editor (like the Group Policy Management Editor) ---------- */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+form.stack { display: flex; flex-direction: column; gap: 12px; }
+.gpo-page { display: flex; flex-direction: column; gap: 12px; }
+.gpo-head h1 { display: flex; align-items: center; gap: 12px; }
+.gpo-icon { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); flex: none; }
+.gpo-icon svg.i { width: 22px; height: 22px; }
+.gpo-sub { margin: 4px 0 0 52px; color: var(--muted); }
+.gpo-cmdbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.gpo-cmd-sep { width: 1px; height: 22px; background: var(--line); margin: 0 6px; }
+.gpo-unsaved { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); border-radius: var(--radius); background: var(--info-soft); }
+.gpo-unsaved[hidden] { display: none; }
+.gpo-unsaved > svg.i { color: var(--accent); flex: none; }
+.gpo-unsaved > span:nth-child(2) { flex: 1; }
+.gpo-unsaved-actions { display: flex; gap: 8px; }
+.gpo-pane[hidden] { display: none; }
+.gpo-pane { display: flex; flex-direction: column; gap: 16px; }
+.gpo-pad { padding: 0 16px 12px; }
+.gpo-editor { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); min-height: 560px; }
+.gpo-tree-wrap { border-right: 1px solid var(--line); padding: 10px 6px; overflow: auto; max-height: 78vh; }
+.gpo-tree { display: flex; flex-direction: column; }
+.gpo-node { display: flex; align-items: center; gap: 2px; min-height: 28px; border-radius: 4px; }
+.gpo-node.on { background: var(--accent-soft); }
+.gpo-node.d1 { padding-left: 16px; } .gpo-node.d2 { padding-left: 32px; } .gpo-node.d3 { padding-left: 48px; }
+.gpo-node.d4 { padding-left: 64px; } .gpo-node.d5 { padding-left: 80px; } .gpo-node.d6 { padding-left: 96px; } .gpo-node.d7 { padding-left: 112px; }
+.gpo-twist { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; border: 0; background: none; padding: 0; color: var(--muted); cursor: pointer; border-radius: 4px; }
+button.gpo-twist:hover { background: var(--hover); }
+.gpo-node-name { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; border: 0; background: none; padding: 3px 6px; font: inherit; color: var(--ink); cursor: pointer; text-align: left; border-radius: 4px; }
+.gpo-node-name.static { cursor: default; }
+button.gpo-node-name:hover { background: var(--hover); }
+.gpo-node-name svg.i { color: var(--muted); flex: none; }
+.gpo-node-name > span:not(.count) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gpo-node-name .count { margin-left: auto; font-size: 11.5px; color: var(--accent); font-weight: 600; }
+.gpo-main { display: flex; flex-direction: column; min-width: 0; }
+.gpo-list-head { padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.gpo-list-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.gpo-list-title strong { font-size: 15px; }
+.gpo-main-body { display: grid; grid-template-columns: minmax(200px, 270px) minmax(0, 1fr); flex: 1; min-height: 0; }
+.gpo-about { padding: 14px 16px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.gpo-about h3 { font-size: 14px; margin: 0; }
+.gpo-about h5 { margin: 8px 0 0; font-size: 12.5px; }
+.gpo-about p { margin: 0; color: var(--ink-2); }
+.gpo-list-wrap { padding: 12px 14px; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.gpo-list { display: flex; flex-direction: column; gap: 10px; }
+.gpo-list-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.gpo-list-tools input[type=search] { flex: 1; min-width: 200px; }
+.gpo-list-tools .btn[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+.gpo-table .gpo-row { cursor: default; }
+.gpo-table .gpo-row:hover { background: var(--hover); }
+.gpo-table .gpo-row.focus { background: var(--accent-soft); }
+.gpo-table .gpo-row:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.gpo-set-name { display: flex; gap: 6px; align-items: flex-start; }
+.gpo-set-name svg.i { color: var(--muted); flex: none; margin-top: 2px; }
+.gpo-row.focus .gpo-set-name { font-weight: 600; }
+.gpo-state.enabled { color: var(--ok); font-weight: 600; }
+.gpo-state.disabled { color: var(--warn); font-weight: 600; }
+.gpo-state.none { color: var(--muted); }
+.gpo-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-left: 6px; vertical-align: middle; }
+.gpo-list-foot .gpo-dot { margin-left: 0; }
+.gpo-list-foot { margin: 0; }
+dialog.gpo-setting { width: min(1000px, 96vw); }
+dialog.gpo-setting[open] { display: flex; flex-direction: column; max-height: 92vh; }
+.gpo-setting-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.gpo-setting-head h2 { display: flex; align-items: center; gap: 8px; font-size: 17px; }
+.gpo-setting-nav { display: flex; gap: 8px; align-items: center; }
+.gpo-setting-body { padding: 16px 18px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
+.gpo-setting-top { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 18px; }
+.gpo-radios { display: flex; flex-direction: column; gap: 10px; }
+.gpo-setting-meta { display: flex; flex-direction: column; gap: 10px; }
+.gpo-supported { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px; }
+.gpo-setting-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.gpo-box { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.gpo-box > h4 { margin: 0; padding: 9px 14px; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.gpo-options-body, .gpo-help-body { border: 0; margin: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.gpo-options-body[disabled] { opacity: .6; }
+.gpo-help-body p { margin: 0; color: var(--ink-2); }
+.gpo-fold > summary { padding: 10px 14px; cursor: pointer; color: var(--accent); }
+.gpo-fold[open] > summary { border-bottom: 1px solid var(--line); }
+.gpo-writes, .gpo-reg-changes { padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
+.gpo-reg-item { display: flex; flex-direction: column; gap: 4px; }
+.gpo-setting-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-top: 1px solid var(--line); }
+.gpo-reach { display: flex; align-items: center; gap: 6px; padding: 0 16px 8px; margin: 0; }
+.gpo-details { display: flex; flex-direction: column; gap: 14px; max-width: 760px; }
+.gpo-facts { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 6px 14px; margin: 0; }
+.gpo-facts dt { color: var(--muted); }
+.gpo-facts dd { margin: 0; }
+.gpo-review { display: flex; flex-direction: column; gap: 12px; }
+.gpo-review h3 { margin: 8px 0 0; font-size: 15px; }
+.gpo-was { color: var(--muted); }
+.gpo-when-list { display: flex; flex-direction: column; gap: 10px; }
+.gpo-when small { display: block; color: var(--muted); }
+.gpo-reason-box { display: flex; flex-direction: column; gap: 6px; }
+.gpo-review-foot { border-top: 1px solid var(--line); padding-top: 14px; }
+.gpo-versions { list-style: none; margin: 0; padding: 0 16px 16px; display: flex; flex-direction: column; }
+.gpo-versions > li { padding: 12px 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.gpo-versions > li:first-child { border-top: 0; }
+.gpo-version-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.gpo-version-head .btn { margin-left: auto; }
+.gpo-reason { margin: 0; }
+.gpo-version-changes { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 13px; }
+@media (max-width: 1500px) {
+  .gpo-main-body { grid-template-columns: 1fr; align-content: start; }
+  .gpo-about { order: 2; border-right: 0; border-top: 1px solid var(--line); }
+}
+.pol-targets label.check.every small { display: block; color: var(--muted); font-weight: 400; }
+@media (max-width: 800px) {
+  .gpo-editor { grid-template-columns: 1fr; }
+  .gpo-tree-wrap { border-right: 0; border-bottom: 1px solid var(--line); max-height: 40vh; }
+  .gpo-setting-top, .gpo-setting-cols { grid-template-columns: 1fr; }
+}
