@@ -794,6 +794,21 @@ public sealed class Database
             history.ExecuteNonQuery();
         }
 
+        // Version 0.13.133: Refresh policy now (like gpupdate /force): the PC re-applies its GPOs at its next check-in.
+        using (var refresh = connection.CreateCommand())
+        {
+            refresh.CommandText = """
+                CREATE TABLE IF NOT EXISTS policy_refresh (
+                    device_id    TEXT PRIMARY KEY,
+                    requested_at TEXT NOT NULL,
+                    requested_by TEXT NOT NULL,
+                    sent_at      TEXT,
+                    done_at      TEXT
+                );
+                """;
+            refresh.ExecuteNonQuery();
+        }
+
         // Version 0.14: passkeys and recovery codes, as more ways to do two-step sign-in.
         using (var signIn = connection.CreateCommand())
         {

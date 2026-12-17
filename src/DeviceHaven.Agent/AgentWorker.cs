@@ -320,7 +320,8 @@ public sealed class AgentWorker : BackgroundService
             {
                 if (_security.ApplyDevicePolicy(wantedPolicy) is { } report)
                 {
-                    var news = DevicePolicyEngine.IsNews(state.DevicePolicyResult, report);
+                    // The server sends the policy when it changed or when someone chose Refresh policy now: report either way.
+                    var news = response.DevicePolicy is not null || DevicePolicyEngine.IsNews(state.DevicePolicyResult, report);
                     state = _store.Update(s =>
                     {
                         s.DevicePolicyResult = report;

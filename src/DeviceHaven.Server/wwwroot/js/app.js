@@ -3452,7 +3452,8 @@
         : el('div', { class: 'empty-state' }, icon('lock'), el('strong', {}, 'Nothing linked here'), el('span', {}, 'Link a GPO here and the PCs here get it.')),
       linked.length > 1 ? el('p', { class: 'muted small gp-note' }, 'Link order 1 wins when two GPOs linked here set the same thing.') : null,
       admin ? el('div', { class: 'gp-tools' }, pick,
-        el('button', { type: 'button', class: 'btn', onclick: () => newGpo({ linkHere: { kind, id } }) }, icon('plus'), 'New GPO linked here')) : null);
+        el('button', { type: 'button', class: 'btn', onclick: () => newGpo({ linkHere: { kind, id } }) }, icon('plus'), 'New GPO linked here'),
+        el('button', { type: 'button', class: 'btn', onclick: () => refreshPlace(kind, id, name) }, icon('refresh-cw'), 'Refresh policy on these PCs')) : null);
 
     const cards = [linksCard];
     if (group) {
@@ -3498,6 +3499,16 @@
           `Blocked by Block inheritance: ${inh.blocked.map((b) => `${b.name} (linked to ${b.where})`).join(', ')}.`) : null));
     }
     $('gp-detail').replaceChildren(...cards);
+  }
+
+  /** Refresh policy now on every PC at a place in the tree (like gpupdate /force on an OU). */
+  async function refreshPlace(kind, id, name) {
+    const r = await api('gp/refresh', { method: 'POST', body: JSON.stringify({ kind, id }) }).catch(() => null);
+    if (!r) return;
+    toast(!r.devices ? `There are no PCs in ${name}.`
+      : r.devices === r.connected ? `${plural(r.devices, 'PC')} in ${name} ${r.devices === 1 ? 'is' : 'are'} applying ${r.devices === 1 ? 'its' : 'their'} GPOs again now.`
+        : !r.connected ? `${plural(r.devices, 'PC')} in ${name}: ${r.devices === 1 ? 'it applies its' : 'they apply their'} GPOs again when ${r.devices === 1 ? 'it next checks' : 'they next check'} in.`
+          : `${plural(r.devices, 'PC')} in ${name}: ${r.connected} applying GPOs again now, the rest when they next check in.`, r.devices ? 'ok' : 'info');
   }
 
   function gpPathTo(group) {
@@ -4448,48 +4459,88 @@
   }
   $('po-history-search').addEventListener('input', drawPolicyHistory);
 
-  /** The Policy tab on a PC: what it gets, from where, and whether Windows has it. */
+  /**
+   * The Group Policy tab on a PC, like gpresult: where the PC sits, the GPOs it gets (winner first) and the
+   * ones it doesn't with why, each setting with the GPO that won it, and Refresh policy now (like gpupdate /force).
+   */
   function devicePolicyPane(d) {
-    const body = el('div', {}, el('p', { class: 'empty' }, 'Loading…'));
+    const body = el('div', { class: 'gpr-body' }, el('p', { class: 'empty' }, 'Loading…'));
+    const refreshBtn = canAct() ? el('button', { type: 'button', class: 'btn', onclick: () => refreshPcPolicy() }, icon('refresh-cw'), 'Refresh policy now') : null;
     const card = el('div', { class: 'card' },
-      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'Policy on this PC'),
-        el('p', { class: 'muted small' }, 'The Group Policy settings this PC gets, which GPO each comes from, and whether Windows has it.'))),
+      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'Group Policy results'),
+        el('p', { class: 'muted small' }, 'Like gpresult: the GPOs this PC gets and the ones it doesn\'t, with why, and which GPO won each setting.')), refreshBtn),
       body);
+    let poll = null;
+    const refreshText = (r) => {
+      const f = r.refresh;
+      if (!f) return null;
+      if (f.doneAt) return el('span', { class: 'pill ok' }, `Refreshed ${ago(f.doneAt).toLowerCase()}`);
+      if (f.sentAt) return el('span', { class: 'pill' }, 'Refresh: the PC is applying its GPOs…');
+      return el('span', { class: 'pill warn' }, r.connected ? 'Refresh: asking the PC…' : 'Refresh: waiting for the PC to check in');
+    };
+    async function refreshPcPolicy() {
+      refreshBtn.disabled = true;
+      const r = await api(`devices/${d.id}/policy/refresh`, { method: 'POST' }).catch(() => null);
+      refreshBtn.disabled = false;
+      if (!r) return;
+      toast(r.connected ? `${d.hostname} is applying its GPOs again now.` : `${d.hostname} isn't connected. It applies its GPOs again when it next checks in.`, r.connected ? 'ok' : 'info');
+      draw();
+    }
     const draw = async () => {
-      const [, r] = await Promise.all([policyMeta(), api(`devices/${d.id}/policy`)]);
+      if (!card.isConnected && poll) { clearTimeout(poll); return; }
+      const [, r, own] = await Promise.all([policyMeta(), api(`devices/${d.id}/gp-results`), api(`devices/${d.id}/policy`)]);
       const admin = isFullAdmin();
-      const own = new Map(r.overrides.map((o) => [o.settingId, o]));
-      const menu = (id) => (admin ? moreMenu([
-        { label: 'Give this PC its own value', icon: 'pencil', onclick: () => openPcValue(d, id, own.get(id)?.value, draw) },
-        own.has(id) ? { label: 'Back to the policy', icon: 'rotate-ccw', onclick: () => clearPcValue(d, id, draw) }
+      const mine = new Map(own.overrides.map((o) => [o.settingId, o]));
+      const menu = (id) => (admin && policyDef(id) ? moreMenu([
+        { label: 'Give this PC its own value', icon: 'pencil', onclick: () => openPcValue(d, id, mine.get(id)?.value, draw) },
+        mine.has(id) ? { label: 'Back to the GPOs', icon: 'rotate-ccw', onclick: () => clearPcValue(d, id, draw) }
           : { label: 'Don\'t manage on this PC', icon: 'ban', onclick: () => setPcValue(d, id, null, draw) },
       ], `Actions for ${policyDef(id)?.title ?? id}`) : null);
-      const rows = r.settings.map((s) => el('tr', {},
-        el('td', {}, s.title ?? policyDef(s.id)?.title ?? s.id),
-        el('td', {}, policyValueText(policyDef(s.id), s.value)),
-        el('td', {}, s.fromPc ? el('span', { class: 'pill tag' }, 'This PC only') : s.source),
+      const gpoLink = (id, name) => (id ? el('a', { href: `#gpo/${id}` }, name) : name);
+
+      const applied = r.applied.map((a) => el('tr', {},
+        el('td', {}, el('strong', {}, String(a.precedence))),
+        el('td', {}, gpoLink(a.id, a.name), a.appliesTo ? el('span', { class: 'sub-line' }, `Applies to ${a.appliesTo}`) : null),
+        el('td', {}, a.through),
+        el('td', {}, a.enforced ? el('span', { class: 'pill warn' }, 'Enforced') : 'No'),
+        el('td', {}, `${a.wins} of ${a.sets}`, a.wins < a.sets ? el('span', { class: 'sub-line' }, 'The rest are won by a GPO above it') : null),
+        el('td', {}, a.status === 'enabled' ? 'Enabled' : el('span', { class: 'pill warn' }, a.statusText))));
+      const denied = r.denied.map((x) => el('tr', {}, el('td', {}, gpoLink(x.id, x.name)), el('td', { class: 'wrap-cell' }, x.reason)));
+      const settings = r.settings.map((s) => el('tr', {},
+        el('td', {}, s.title, el('span', { class: 'sub-line' }, `${s.user ? 'User' : 'Computer'} · ${s.area}`)),
+        el('td', { class: 'gpr-value' }, s.value),
+        el('td', {}, s.winnerId ? gpoLink(s.winnerId, s.winner) : el('span', { class: 'pill tag' }, s.winner), s.through ? el('span', { class: 'sub-line' }, s.through) : null),
+        el('td', { class: 'wrap-cell small' }, s.also.length ? s.also.map((x) => el('div', {}, el('s', { class: 'gpo-was' }, `${x.name}: ${x.value}`))) : el('span', { class: 'muted' }, '—')),
         el('td', {}, el('span', { class: `pill ${policyStateClass[s.state] ?? ''}` }, s.stateText), s.detail ? el('span', { class: 'sub-line' }, s.detail) : null),
-        el('td', { class: 'actions-cell' }, policyDef(s.id) ? menu(s.id) : null)));
-      for (const o of r.overrides.filter((x) => x.notManaged)) {
-        rows.push(el('tr', {},
-          el('td', {}, policyDef(o.settingId)?.title ?? o.settingId),
-          el('td', { class: 'muted' }, 'Not managed on this PC'),
-          el('td', {}, el('span', { class: 'pill tag' }, 'This PC only')),
-          el('td', {}, '—'),
-          el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: 'Back to the policy', icon: 'rotate-ccw', onclick: () => clearPcValue(d, o.settingId, draw) }], 'Actions') : null)));
+        el('td', { class: 'actions-cell' }, menu(s.id))));
+      for (const o of own.overrides.filter((x) => x.notManaged)) {
+        settings.push(el('tr', {},
+          el('td', {}, policyDef(o.settingId)?.title ?? o.settingId), el('td', { class: 'muted' }, 'Not managed on this PC'),
+          el('td', {}, el('span', { class: 'pill tag' }, 'This PC only')), el('td', {}, '—'), el('td', {}, '—'),
+          el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: 'Back to the GPOs', icon: 'rotate-ccw', onclick: () => clearPcValue(d, o.settingId, draw) }], 'Actions') : null)));
       }
-      body.replaceChildren(...[
-        el('div', { class: 'pol-head' },
-          el('span', { class: `pill ${policyStateClass[r.status] ?? ''}` }, r.statusText),
-          r.checkedAt ? el('span', { class: 'muted small' }, `Checked ${ago(r.checkedAt).toLowerCase()}`) : null,
-          el('span', { class: 'muted small' }, r.policies.length ? `GPOs, winner first: ${r.policies.map((p) => `${p.name} (${p.through})`).join('; ')}` : 'No GPOs reach this PC'),
-          admin ? el('button', { type: 'button', class: 'btn small', onclick: () => openPcValue(d, null, null, draw) }, icon('plus'), 'Set a value for this PC') : null),
-        rows.length ? simpleTable(['Setting', 'Value', 'From', 'Status', ''], rows)
-          : el('div', { class: 'empty-state' }, icon('lock'), el('strong', {}, 'No policy settings on this PC'), el('span', {}, 'Link a GPO to its group on the Group Policy page.')),
-        r.corrections.length ? el('div', { class: 'd-section' }, el('h3', {}, 'Put back in the last 30 days'),
-          ...r.corrections.slice(0, 20).map((c) => el('div', { class: 'small' }, `${ago(c.at)}: ${c.setting}`))) : null].filter(Boolean));
+      const section = (title, lead, node) => el('div', { class: 'd-section gpr-section' }, el('h3', {}, title), lead ? el('p', { class: 'muted small' }, lead) : null, node);
+      fill(body,
+        el('dl', { class: 'gpo-facts gpr-facts' },
+          el('dt', {}, 'Where it sits'), el('dd', {}, r.path.join(' › '), r.blocks.length ? el('span', { class: 'sub-line' }, `${r.blocks.join(', ')} blocks inheritance`) : null),
+          el('dt', {}, 'Smart groups'), el('dd', {}, r.smart.length ? r.smart.join(', ') : el('span', { class: 'muted' }, 'None')),
+          el('dt', {}, 'Status'), el('dd', { class: 'gpr-status' }, el('span', { class: `pill ${policyStateClass[r.status] ?? ''}` }, r.statusText),
+            el('span', { class: 'muted small' }, r.checkedAt ? `Last applied ${ago(r.checkedAt).toLowerCase()}` : 'Not applied yet'), refreshText(r))),
+        section('Applied GPOs', 'Winner first. When two set the same thing, the one higher up wins.',
+          applied.length ? simpleTable(['Precedence', 'GPO', 'Linked at', 'Enforced', 'Settings it wins', 'GPO status'], applied)
+            : el('div', { class: 'empty-state' }, icon('lock'), el('strong', {}, 'No GPOs reach this PC'), el('span', {}, 'Link a GPO to Every PC or to this PC\'s group on the Group Policy page.'))),
+        denied.length ? section('Denied GPOs', 'GPOs this PC doesn\'t get, and why.', simpleTable(['GPO', 'Why not'], denied)) : null,
+        section('Settings', 'What the PC has, the GPO that won each one, and any GPO that set it too but lost.',
+          el('div', {}, admin ? el('div', { class: 'gpr-tools' }, el('button', { type: 'button', class: 'btn small', onclick: () => openPcValue(d, null, null, draw) }, icon('plus'), 'Set a value for this PC')) : null,
+            settings.length ? simpleTable(['Setting', 'Value', 'Winning GPO', 'Also set by', 'Status', ''], settings)
+              : el('p', { class: 'muted' }, 'No settings on this PC.'))),
+        own.corrections.length ? section('Put back in the last 30 days', null,
+          el('div', {}, ...own.corrections.slice(0, 20).map((c) => el('div', { class: 'small' }, `${ago(c.at)}: ${c.setting}`)))) : null);
+      // While a refresh is under way, look again every few seconds (for up to five minutes).
+      clearTimeout(poll);
+      if (r.refresh && !r.refresh.doneAt && Date.now() - new Date(r.refresh.requestedAt).getTime() < 300000) poll = setTimeout(() => { if (card.isConnected) draw().catch(() => {}); }, 4000);
     };
-    draw().catch(() => body.replaceChildren(el('p', { class: 'empty' }, 'Couldn\'t load this PC\'s policy.')));
+    draw().catch(() => fill(body, el('p', { class: 'empty' }, 'Couldn\'t load this PC\'s Group Policy results.')));
     return card;
   }
 
@@ -7405,7 +7456,7 @@
     // Tabs
     const apps = inv?.apps ?? [];
     const tabs = [
-      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['vulns', factsOf(d.id)?.vulnerabilities ? `Vulnerabilities (${factsOf(d.id).vulnerabilities})` : 'Vulnerabilities'], ['configs', 'Configurations'], ['policy', 'Policy'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
+      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['vulns', factsOf(d.id)?.vulnerabilities ? `Vulnerabilities (${factsOf(d.id).vulnerabilities})` : 'Vulnerabilities'], ['configs', 'Configurations'], ['policy', 'Group Policy'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
       ['software', `Software${apps.length ? ` (${apps.length})` : ''}`], ['hardware', 'Hardware'],
       admin ? ['tools', 'Remote tools'] : null, ['activity', 'Activity'],
     ].filter(Boolean);

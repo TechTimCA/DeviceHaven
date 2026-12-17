@@ -1380,3 +1380,14 @@ dialog.gpo-setting[open] { display: flex; flex-direction: column; max-height: 92
   .gpo-tree-wrap { border-right: 0; border-bottom: 1px solid var(--line); max-height: 40vh; }
   .gpo-setting-top, .gpo-setting-cols { grid-template-columns: 1fr; }
 }
+
+/* Group Policy results on a PC */
+.gpr-facts { margin-bottom: 8px; }
+.gpr-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gpr-section { margin-top: 18px; }
+.gpr-section > h3 { margin-bottom: 2px; }
+.gpr-tools { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+.gpr-body { padding: 4px 20px 18px; }
+.gpr-section td:first-child { min-width: 190px; }
+.gpr-section td .pill { white-space: nowrap; }
+.gpr-value { overflow-wrap: break-word; min-width: 100px; max-width: 260px; }

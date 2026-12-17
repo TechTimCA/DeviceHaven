@@ -99,8 +99,10 @@ public static class AgentEndpoints
             if (request.DevicePolicyHash is { } heldPolicy)
             {
                 store.SaveDevicePolicyState(device.Id, heldPolicy, request.DevicePolicyResult);
+                if (request.DevicePolicyResult is not null) store.CompletePolicyRefresh(device.Id);
                 var wantedPolicy = store.ResolveDevicePolicy(device.Id).Payload;
-                if (!string.Equals(heldPolicy, wantedPolicy.Hash, StringComparison.Ordinal)) devicePolicy = wantedPolicy;
+                // Refresh policy now: send it even when the PC holds it, so the agent applies and checks it again, and reports.
+                if (!string.Equals(heldPolicy, wantedPolicy.Hash, StringComparison.Ordinal) | store.TakePolicyRefresh(device.Id)) devicePolicy = wantedPolicy;
             }
 
             // A PC installed from an image: pre-staged group at its first inventory, then its after-install steps.

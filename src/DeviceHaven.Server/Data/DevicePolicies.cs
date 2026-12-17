@@ -112,6 +112,9 @@ internal sealed partial class DevicePolicyJson : JsonSerializerContext;
 /// <summary>A GPO a PC gets, the link it comes through, and where that link is ("Finance", "Every PC").</summary>
 public sealed record RankedPolicy(DevicePolicy Policy, PolicyLink Link, string Where);
 
+/// <summary>A Refresh policy now for one PC: asked when and by whom, when the PC picked it up and when it reported back (null: not yet).</summary>
+public sealed record PolicyRefresh(DateTimeOffset RequestedAt, string RequestedBy, DateTimeOffset? SentAt, DateTimeOffset? DoneAt);
+
 public sealed partial class Store
 {
     public const int MaxPolicyTargets = 50;
@@ -621,6 +624,118 @@ public sealed partial class Store
         tree ??= GroupTree();
         var path = tree.PathTo(groupId);
         return RankLinks(path, smartGroups, policies, tree).Where(x => PolicyFiltersPass(x.Policy, deviceId, path, smartGroups)).ToList();
+    }
+
+    /// <summary>
+    /// The GPOs a PC doesn't get, each with why, as gpresult lists them under "denied": not linked where the PC is,
+    /// the link switched off, the GPO's status, blocked by Block inheritance, not in its Applies to, or Excluded.
+    /// </summary>
+    public IReadOnlyList<(DevicePolicy Policy, string Reason)> DeniedPolicies(Guid deviceId, long groupId, IReadOnlySet<long> smartGroups,
+        IReadOnlyList<DevicePolicy> policies, GroupTree? tree = null)
+    {
+        tree ??= GroupTree();
+        var path = tree.PathTo(groupId);
+        var got = PoliciesFor(deviceId, groupId, smartGroups, policies, tree).Select(r => r.Policy.Id).ToHashSet();
+        long Id(string? s) => long.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
+        bool Here(PolicyLink l) => l.Kind switch
+        {
+            PolicyLinkKinds.Root => true,
+            PolicyLinkKinds.Group => path.Contains(Id(l.Id)),
+            PolicyLinkKinds.Smart => smartGroups.Contains(Id(l.Id)),
+            _ => false,
+        };
+        string Place(PolicyLink l) => l.Kind switch
+        {
+            PolicyLinkKinds.Root => "Every PC",
+            PolicyLinkKinds.Group => tree.Get(Id(l.Id))?.Name ?? "(deleted group)",
+            _ => tree.SmartName(Id(l.Id)),
+        };
+        string Target(PolicyTarget t) => t.Kind switch
+        {
+            PolicyTargetKinds.Device => "this PC",
+            PolicyTargetKinds.Group => $"the group {tree.Get(Id(t.Id))?.Name ?? "(deleted group)"}",
+            PolicyTargetKinds.Smart => $"the smart group {tree.SmartName(Id(t.Id))}",
+            _ => "every PC",
+        };
+        bool Matches(PolicyTarget t) => PolicyFiltersPass(new DevicePolicy(0, "", null, 0, new Dictionary<string, string>(), [t with { Exclude = false }], default, ""),
+            deviceId, path, smartGroups);
+        var denied = new List<(DevicePolicy, string)>();
+        foreach (var p in policies.Where(p => !got.Contains(p.Id)).OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var here = p.Linked.Where(Here).ToList();
+            string reason;
+            if (p.Linked.Count == 0) reason = "Not linked anywhere.";
+            else if (here.Count == 0) reason = $"Not linked where this PC is (it's linked to {string.Join(", ", p.Linked.Select(Place).Distinct())}).";
+            else if (here.All(l => !l.Enabled)) reason = $"The link at {string.Join(", ", here.Select(Place))} is switched off.";
+            else if (p.Status == GpoStatus.Disabled) reason = "Its GPO status is All settings disabled.";
+            else if (RankLinks(path, smartGroups, [p], tree).Count == 0)
+            {
+                var blocker = path.Select(tree.Get).LastOrDefault(g => g is { BlockInheritance: true });
+                reason = $"Blocked: {blocker?.Name ?? "a group above it"} blocks inheritance, and the link isn't Enforced.";
+            }
+            else if (p.Targets.FirstOrDefault(t => t.Exclude && Matches(t)) is { } ex) reason = $"Excluded: {Target(ex)} is excluded.";
+            else reason = $"Filtered out: it applies only to {string.Join(", ", p.Targets.Where(t => !t.Exclude).Select(Target))}.";
+            denied.Add((p, reason));
+        }
+        return denied;
+    }
+
+    // ---------- Refresh policy now ----------
+
+    /// <summary>Asks these PCs to apply their GPOs again at their next check-in, and check every setting (like gpupdate /force).</summary>
+    public void RequestPolicyRefresh(IEnumerable<Guid> deviceIds, string actor)
+    {
+        using var c = Db.Open();
+        using var tx = c.BeginTransaction();
+        foreach (var id in deviceIds)
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO policy_refresh (device_id, requested_at, requested_by, sent_at) VALUES ($d, $at, $by, NULL)
+                ON CONFLICT (device_id) DO UPDATE SET requested_at = excluded.requested_at, requested_by = excluded.requested_by, sent_at = NULL, done_at = NULL
+                """;
+            cmd.Parameters.AddWithValue("$d", id.ToString());
+            cmd.Parameters.AddWithValue("$at", Time.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("$by", actor);
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    /// <summary>At a check-in: whether a refresh is waiting for this PC (then it's marked sent).</summary>
+    public bool TakePolicyRefresh(Guid deviceId)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE policy_refresh SET sent_at = $at WHERE device_id = $d AND sent_at IS NULL";
+        cmd.Parameters.AddWithValue("$d", deviceId.ToString());
+        cmd.Parameters.AddWithValue("$at", Time.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    /// <summary>A PC's report arrived: a refresh it picked up at an earlier check-in is done.</summary>
+    public void CompletePolicyRefresh(Guid deviceId)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE policy_refresh SET done_at = $at WHERE device_id = $d AND sent_at IS NOT NULL AND done_at IS NULL";
+        cmd.Parameters.AddWithValue("$d", deviceId.ToString());
+        cmd.Parameters.AddWithValue("$at", Time.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>The last refresh asked for a PC: when, by whom, when the PC picked it up, and when it reported back.</summary>
+    public PolicyRefresh? GetPolicyRefresh(Guid deviceId)
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT requested_at, requested_by, sent_at, done_at FROM policy_refresh WHERE device_id = $d";
+        cmd.Parameters.AddWithValue("$d", deviceId.ToString());
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new PolicyRefresh(DateTimeOffset.Parse(r.GetString(0), CultureInfo.InvariantCulture), r.GetString(1),
+            r.IsDBNull(2) ? null : DateTimeOffset.Parse(r.GetString(2), CultureInfo.InvariantCulture),
+            r.IsDBNull(3) ? null : DateTimeOffset.Parse(r.GetString(3), CultureInfo.InvariantCulture));
     }
 
     /// <summary>The GPOs linked along a group path and to these smart groups, winner first, before filters.</summary>

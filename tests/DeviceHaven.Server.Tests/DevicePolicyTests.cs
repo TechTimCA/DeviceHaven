@@ -945,4 +945,76 @@ public sealed class DevicePolicyTests : IDisposable
         var audit = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies/history");
         Assert.Contains(audit.EnumerateArray(), h => h.GetProperty("changes").EnumerateArray().Any(l => l.GetString() == "Reason: Ticket 2 was wrong"));
     }
+
+    // ---------- Group Policy results on a PC (like gpresult), and Refresh policy now ----------
+
+    [Fact]
+    public async Task Results_show_each_gpo_the_pc_gets_and_why_it_doesnt_get_the_others()
+    {
+        var (_, _, _, pc) = await CreateAgentAsync();
+        var office = await GroupAsync("Office");
+        var lab = await GroupAsync("Lab", office, block: true);
+        var warehouse = await GroupAsync("Warehouse");
+        await MoveAsync(pc, lab);
+        await GpoAsync("Domain", new Dictionary<string, string> { ["lock-after"] = "5" }, [Link("root")]);
+        await GpoAsync("Baseline", new Dictionary<string, string> { ["copilot"] = "on" }, [Link("root", enforced: true)]);
+        await GpoAsync("Lab A", new Dictionary<string, string> { ["lock-after"] = "15" }, [Link("group", lab)]);
+        await GpoAsync("Lab B", new Dictionary<string, string> { ["lock-after"] = "20" }, [Link("group", lab)]);
+        await GpoAsync("Stores", new Dictionary<string, string> { ["lock-after"] = "1" }, [Link("group", warehouse)]);
+        await GpoAsync("Draft", new Dictionary<string, string> { ["lock-after"] = "2" }, []);
+        await GpoAsync("Paused link", new Dictionary<string, string> { ["lock-after"] = "3" }, [Link("group", lab, enabled: false)]);
+        await GpoAsync("Off", new Dictionary<string, string> { ["lock-after"] = "4" }, [Link("group", lab)], status: "disabled");
+        await GpoAsync("Not here", new Dictionary<string, string> { ["lock-after"] = "6" }, [Link("group", lab)], [new { kind = "device", id = pc.ToString(), exclude = true }]);
+        await GpoAsync("Warehouse only", new Dictionary<string, string> { ["lock-after"] = "7" }, [Link("group", lab)], [new { kind = "group", id = warehouse.ToString(), exclude = false }]);
+
+        var r = await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/devices/{pc}/gp-results");
+        Assert.Equal(["Every PC", "Office", "Lab"], r.GetProperty("path").EnumerateArray().Select(x => x.GetString()));
+        Assert.Equal(["Lab"], r.GetProperty("blocks").EnumerateArray().Select(x => x.GetString()));
+        Assert.Equal(["Baseline", "Lab A", "Lab B"], r.GetProperty("applied").EnumerateArray().Select(x => x.GetProperty("name").GetString()));
+        var denied = r.GetProperty("denied").EnumerateArray().ToDictionary(x => x.GetProperty("name").GetString()!, x => x.GetProperty("reason").GetString()!);
+        Assert.StartsWith("Blocked: Lab blocks inheritance", denied["Domain"], StringComparison.Ordinal);
+        Assert.Equal("Not linked where this PC is (it's linked to Warehouse).", denied["Stores"]);
+        Assert.Equal("Not linked anywhere.", denied["Draft"]);
+        Assert.Equal("The link at Lab is switched off.", denied["Paused link"]);
+        Assert.Equal("Its GPO status is All settings disabled.", denied["Off"]);
+        Assert.Equal("Excluded: this PC is excluded.", denied["Not here"]);
+        Assert.Equal("Filtered out: it applies only to the group Warehouse.", denied["Warehouse only"]);
+
+        var lockAfter = r.GetProperty("settings").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "lock-after");
+        Assert.Equal("Lab A", lockAfter.GetProperty("winner").GetString());
+        Assert.Equal("Lab, link order 1", lockAfter.GetProperty("through").GetString());
+        var also = Assert.Single(lockAfter.GetProperty("also").EnumerateArray());
+        Assert.Equal("Lab B", also.GetProperty("name").GetString());
+        Assert.Equal("20 minutes", also.GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public async Task Refresh_policy_now_makes_the_pc_apply_its_gpos_again_and_report_back()
+    {
+        var (worker, _, _, pc) = await CreateAgentAsync();
+        await GpoAsync("Domain", new Dictionary<string, string> { ["lock-after"] = "5" }, [Link("root")]);
+        await SyncAsync(worker);
+        async Task<JsonElement> RefreshAsync() => (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/devices/{pc}/gp-results")).GetProperty("refresh");
+        Assert.Equal(JsonValueKind.Null, (await RefreshAsync()).ValueKind);
+
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsync($"/api/admin/devices/{pc}/policy/refresh", null)).StatusCode);
+        var asked = await RefreshAsync();
+        Assert.Equal(JsonValueKind.Null, asked.GetProperty("sentAt").ValueKind);
+        Assert.Equal(JsonValueKind.Null, asked.GetProperty("doneAt").ValueKind);
+
+        await worker.RunOnceAsync(CancellationToken.None);   // picks it up (the policy comes again although the PC has it)
+        Assert.NotEqual(JsonValueKind.Null, (await RefreshAsync()).GetProperty("sentAt").ValueKind);
+        await worker.RunOnceAsync(CancellationToken.None);   // and reports back
+        Assert.NotEqual(JsonValueKind.Null, (await RefreshAsync()).GetProperty("doneAt").ValueKind);
+
+        // A whole place at once: the groups inside a group too.
+        var office = await GroupAsync("Office");
+        var sales = await GroupAsync("Sales", office);
+        await MoveAsync(pc, sales);
+        var many = await (await _admin.PostAsJsonAsync("/api/admin/gp/refresh", new { kind = "group", id = office.ToString() })).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, many.GetProperty("devices").GetInt32());
+        Assert.Equal(JsonValueKind.Null, (await RefreshAsync()).GetProperty("sentAt").ValueKind);
+        var history = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/policies/history");
+        Assert.Contains(history.EnumerateArray(), h => h.GetProperty("action").GetString() == "policy.refresh");
+    }
 }

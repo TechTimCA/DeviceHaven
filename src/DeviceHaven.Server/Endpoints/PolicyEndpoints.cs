@@ -32,6 +32,7 @@ public sealed record PolicyChange(string Label, string Before, string After, str
 
 /// <summary>Restore an older version of a GPO, saying why.</summary>
 public sealed record PolicyRestoreRequest(string? Reason, string? Apply = null);
+public sealed record GpRefreshRequest(string? Kind, string? Id);
 
 /// <summary>A PC's own value for one setting. NotManaged: the setting is left alone on this PC whatever its policies say.</summary>
 public sealed record PolicyOverrideRequest(string? Value, bool NotManaged = false);
@@ -400,6 +401,7 @@ public static class PolicyEndpoints
         });
 
         MapGroupPolicy(admin);
+        MapResults(admin);
 
         admin.MapPut("/devices/{id:guid}/policy/{setting}", (Guid id, string setting, PolicyOverrideRequest request, Store store, LiveHub live) =>
         {
@@ -660,6 +662,110 @@ public static class PolicyEndpoints
     /// Group Policy management: the tree of groups with the GPOs linked at each place, links (Enforced, Link
     /// enabled, link order), where groups sit and blocking inheritance, and what a group inherits.
     /// </summary>
+    /// <summary>
+    /// Group Policy results on one PC, like gpresult: the GPOs it gets (winner first) and the ones it doesn't with why,
+    /// each setting with the GPO that won it and the GPOs that set it too, and Refresh policy now.
+    /// </summary>
+    private static void MapResults(RouteGroupBuilder admin)
+    {
+        admin.MapGet("/devices/{id:guid}/gp-results", (Guid id, Store store, LiveHub live) =>
+        {
+            if (store.ListDevices().FirstOrDefault(d => d.Id == id && !d.Revoked) is not { } device) return Results.NotFound();
+            var policies = store.ListDevicePolicies();
+            var reach = new Reach(store);
+            var tree = reach.Tree;
+            var smart = reach.SmartOf(id);
+            var ranked = reach.For(device, policies);
+            var view = Views(store, policies, d => d.Id == id, tree).Single();
+            static bool On(DevicePolicy p, bool user) => p.Status switch
+            {
+                GpoStatus.ComputerDisabled => user,
+                GpoStatus.UserDisabled => !user,
+                _ => true,
+            };
+            // What each GPO sets for a setting id (catalog or its own registry value), with whether that half is on.
+            (string Value, bool User)? Sets(DevicePolicy p, string settingId)
+            {
+                if (p.Settings.TryGetValue(settingId, out var v) && PolicySettings.Find(settingId) is { } def)
+                    return (Describe(def, v), PolicySettings.IsUserSetting(settingId, v));
+                return (p.Custom ?? []).FirstOrDefault(c => c.SettingId == settingId) is { } c ? (CustomText(c), c.User) : null;
+            }
+            var settings = view.Settings.Select(e =>
+            {
+                var def = PolicySettings.Find(e.Id);
+                var state = view.SettingState(e);
+                var also = ranked.Where(r => r.Policy.Id != e.PolicyId && Sets(r.Policy, e.Id) is { } s && On(r.Policy, s.User))
+                    .Select(r => new { r.Policy.Id, r.Policy.Name, Value = Sets(r.Policy, e.Id)!.Value.Value }).ToList();
+                var winner = ranked.FirstOrDefault(r => r.Policy.Id == e.PolicyId);
+                return new
+                {
+                    e.Id, Title = Title(e.Id, policies),
+                    Value = def is null ? (policies.SelectMany(p => p.Custom ?? []).FirstOrDefault(c => c.SettingId == e.Id) is { } c ? CustomText(c) : e.Value) : Describe(def, e.Value),
+                    User = def is null ? policies.SelectMany(p => p.Custom ?? []).FirstOrDefault(c => c.SettingId == e.Id)?.User ?? false : PolicySettings.IsUserSetting(e.Id, e.Value),
+                    Area = def is null ? "Registry" : PolicySettings.Areas.FirstOrDefault(a => a.Id == def.Area)?.Title ?? def.Area,
+                    Winner = e.FromPc ? "This PC's own value" : e.PolicyName, WinnerId = e.PolicyId, Through = winner is null ? null : LinkText(winner),
+                    State = state, StateText = StateText(state), Detail = view.SettingDetail(e), Also = also,
+                };
+            }).ToList();
+            var refresh = store.GetPolicyRefresh(id);
+            var reportAt = view.State?.Report?.At;
+            var path = tree.PathTo(device.GroupId);
+            var names = Names.Of(store);
+            return Results.Ok(new
+            {
+                Hostname = device.DisplayName ?? device.Hostname, Connected = live.IsConnected(id), device.LastSeen,
+                Path = new[] { "Every PC" }.Concat(path.Select(g => tree.Get(g)?.Name ?? "")).ToList(),
+                Blocks = path.Select(tree.Get).Where(g => g is { BlockInheritance: true }).Select(g => g!.Name).ToList(),
+                Smart = smart.Select(tree.SmartName).Order(StringComparer.OrdinalIgnoreCase).ToList(),
+                Status = view.Overall(view.Settings), StatusText = StateText(view.Overall(view.Settings)), CheckedAt = reportAt,
+                Refresh = refresh is null ? null : new
+                {
+                    refresh.RequestedAt, refresh.RequestedBy, refresh.SentAt, refresh.DoneAt,
+                },
+                Applied = ranked.Select((r, i) => new
+                {
+                    r.Policy.Id, r.Policy.Name, Precedence = i + 1, Through = LinkText(r), r.Link.Enforced, r.Policy.Status, StatusText = StatusText(r.Policy.Status),
+                    Wins = settings.Count(s => s.WinnerId == r.Policy.Id),
+                    Sets = r.Policy.Settings.Count + (r.Policy.Custom?.Count ?? 0),
+                    AppliesTo = FilterNames(r.Policy, names),
+                }).ToList(),
+                Denied = store.DeniedPolicies(id, device.GroupId, smart, policies, tree).Select(x => new { x.Policy.Id, x.Policy.Name, x.Reason }).ToList(),
+                Settings = settings,
+            });
+        });
+
+        // Refresh policy now on one PC: like gpupdate /force, it applies its GPOs again and checks every setting.
+        admin.MapPost("/devices/{id:guid}/policy/refresh", (Guid id, Store store, LiveHub live) =>
+        {
+            if (store.ListDevices().FirstOrDefault(d => d.Id == id && !d.Revoked) is not { } device) return Results.NotFound();
+            store.RequestPolicyRefresh([id], AdminEndpoints.Actor);
+            store.Audit(AdminEndpoints.Actor, "policy.refresh", device.DisplayName ?? device.Hostname, "Refresh policy now");
+            live.Wake(id);
+            return Results.Ok(new { devices = 1, connected = live.IsConnected(id) ? 1 : 0 });
+        });
+
+        // Refresh policy now on every PC at a place in the tree: Every PC, a group (and the groups inside it) or a smart group.
+        admin.MapPost("/gp/refresh", (GpRefreshRequest request, Store store, LiveHub live) =>
+        {
+            var reach = new Reach(store);
+            var tree = reach.Tree;
+            var n = long.TryParse(request.Id, NumberStyles.None, CultureInfo.InvariantCulture, out var x) ? x : 0;
+            Func<DeviceSummary, bool>? at = request.Kind switch
+            {
+                PolicyLinkKinds.Root => _ => true,
+                PolicyLinkKinds.Group when tree.Get(n) is not null => d => tree.IsWithin(d.GroupId, n),
+                PolicyLinkKinds.Smart => d => reach.SmartOf(d.Id).Contains(n),
+                _ => null,
+            };
+            if (at is null) return AgentEndpoints.Error(400, "unknown_place", "That group doesn't exist any more.");
+            var ids = store.ListDevices().Where(d => !d.Revoked && at(d)).Select(d => d.Id).ToList();
+            store.RequestPolicyRefresh(ids, AdminEndpoints.Actor);
+            store.Audit(AdminEndpoints.Actor, "policy.refresh", PlaceName(request.Kind ?? "", request.Id, tree), $"Refresh policy now: {ids.Count} PCs");
+            Wake(live, ids);
+            return Results.Ok(new { devices = ids.Count, connected = ids.Count(live.IsConnected) });
+        });
+    }
+
     private static void MapGroupPolicy(RouteGroupBuilder admin)
     {
         admin.MapGet("/gp/tree", (Store store) =>
