@@ -48,6 +48,7 @@ public static class CatalogSuggestions
         ("AnyDeskSoftwareGmbH.AnyDesk", "AnyDesk", "AnyDesk"),
         ("RustDesk.RustDesk", "RustDesk", "RustDesk"),
         ("TeamViewer.TeamViewer", "TeamViewer", "TeamViewer"),
+        ("Ubiquiti.IdentityDesktop.Endpoint", "UniFi Endpoint", "Ubiquiti"),
         ("Dropbox.Dropbox", "Dropbox", "Dropbox"),
         ("Google.GoogleDrive", "Google Drive", "Google"),
         ("Microsoft.OneDrive", "OneDrive", "Microsoft"),
