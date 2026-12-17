@@ -83,11 +83,12 @@ public sealed class RealWindowsPolicyTests : IDisposable
             Apply(new DevicePolicyPayload("none", []));
         }
         Settle();
-        foreach (var v in machineValues) Assert.Null(Read(v));
+        Assert.Empty(machineValues.Where(v => Read(v) is not null).Select(v => $@"HKLM\{v.Key}\{v.Name} = {Read(v)}"));
         var left = PolFile.Read(File.ReadAllBytes(Path.Combine(Environment.SystemDirectory, "GroupPolicy", "Machine", "Registry.pol")));
         Assert.DoesNotContain(left, e => machineValues.Any(v => e.Key.Equals(v.Key, StringComparison.OrdinalIgnoreCase) && e.ValueName.Equals(v.Name, StringComparison.OrdinalIgnoreCase)));
         GpUpdate();
-        foreach (var v in machineValues) Assert.Null(Read(v));
+        // Named, so a value something else on the PC puts back (another policy, the image) is easy to find.
+        Assert.Empty(machineValues.Where(v => Read(v) is not null).Select(v => $@"HKLM\{v.Key}\{v.Name} = {Read(v)}"));
     }
 
     private static string? Read(PolicyValue v)
