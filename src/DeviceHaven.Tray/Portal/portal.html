@@ -106,6 +106,7 @@ main { flex: 1; min-width: 0; overflow-x: hidden; background: #FAFAFA; border-le
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 16px; }
 .chips button { border-radius: 16px; padding: 4px 14px; min-height: 30px; }
 .chips button.on { background: var(--accent); border-color: var(--accent); color: #FFF; }
+.agrid { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
 .acard { display: flex; gap: 14px; align-items: flex-start; cursor: pointer; }
 .acard:hover { border-color: #C8C8C8; }
 .acard .t { flex: 1; min-width: 0; }
@@ -456,7 +457,7 @@ const PAGES = {
       const q = search.trim().toLowerCase();
       const items = list.filter(a => (appCat === 'all' || a.category === appCat)
         && (!q || `${a.name} ${a.publisher || ''} ${a.category || ''}`.toLowerCase().includes(q)));
-      holder.replaceChildren(items.length ? h('div', { class: 'grid g3' }, items.map(appCard))
+      holder.replaceChildren(items.length ? h('div', { class: 'grid agrid' }, items.map(appCard))
         : h('div', { class: 'card empty', text: q ? 'No apps match your search.'
           : appTab === 'installed' ? "None of IT's apps are on this PC yet."
           : appTab === 'required' ? 'IT doesn\'t require any apps on this PC.'
