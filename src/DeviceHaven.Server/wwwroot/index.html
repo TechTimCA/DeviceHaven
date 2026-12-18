@@ -238,6 +238,7 @@
         <a href="#overview" data-area="home"><svg class="i"><use href="#i-layout-dashboard"/></svg><span>Home</span></a>
         <a href="#devices" data-area="devices"><svg class="i"><use href="#i-monitor"/></svg><span>Devices</span></a>
         <a href="#apps" data-area="apps"><svg class="i"><use href="#i-app-window"/></svg><span>Apps</span></a>
+        <a href="#rings" data-area="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates</span></a>
         <a href="#security" data-area="security"><svg class="i"><use href="#i-shield-check"/></svg><span>Endpoint security</span></a>
         <a href="#reports" data-area="reports"><svg class="i"><use href="#i-chart-column"/></svg><span>Reports</span></a>
         <a href="#groups" data-area="groups"><svg class="i"><use href="#i-users"/></svg><span>Groups</span></a>
@@ -258,7 +259,6 @@
           <a href="#policies" data-view="policies"><svg class="i"><use href="#i-lock"/></svg><span>Group Policy</span></a>
           <a href="#configurations" data-view="configurations" class="full-admin-only"><svg class="i"><use href="#i-sliders"/></svg><span>Configurations</span></a>
           <a href="#scripts" data-view="scripts"><svg class="i"><use href="#i-square-terminal"/></svg><span>Scripts</span></a>
-          <a href="#updates" data-view="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates</span> <span id="nav-updates" class="badge" hidden></span></a>
           <div class="nav-title">Automation</div>
           <a href="#schedules" data-view="schedules" class="full-admin-only"><svg class="i"><use href="#i-calendar-clock"/></svg><span>Schedules</span></a>
           <a href="#automations" data-view="automations" class="full-admin-only"><svg class="i"><use href="#i-zap"/></svg><span>Automations</span></a>
@@ -271,6 +271,11 @@
           <a href="#apps" data-view="apps"><svg class="i"><use href="#i-app-window"/></svg><span>All apps</span></a>
           <a href="#library" data-view="library"><svg class="i"><use href="#i-layers"/></svg><span>App library</span></a>
           <a href="#packages" data-view="packages"><svg class="i"><use href="#i-package"/></svg><span>Packages</span></a>
+        </div>
+        <div class="area-group" data-area="updates">
+          <div class="area-title">Updates</div>
+          <a href="#rings" data-view="rings"><svg class="i"><use href="#i-layers"/></svg><span>Update rings</span></a>
+          <a href="#updates" data-view="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates waiting</span> <span id="nav-updates" class="badge" hidden></span></a>
         </div>
         <div class="area-group" data-area="security">
           <div class="area-title">Endpoint security</div>
@@ -450,7 +455,7 @@
       <!-- Updates -->
       <section id="view-updates" class="view" hidden>
         <div class="page-head">
-          <div><h1>Updates</h1><p>DeviceHaven installs an update once you or a <a href="#groups">group rule</a> approves it, at each PC's next check-in or in its group's maintenance window. On PCs with Windows Update control, nothing else installs updates.</p></div>
+          <div><h1>Updates waiting</h1><p>DeviceHaven installs an update once you or the PC's <a href="#rings">update ring</a> approves it, at the PC's next check-in or in its ring's maintenance window. On PCs with Windows Update control, nothing else installs updates.</p></div>
           <div class="page-actions admin-only"><button type="button" class="btn" id="scan-all"><svg class="i"><use href="#i-scan-search"/></svg>Scan all PCs now</button></div>
         </div>
         <div id="updates-self-installing" class="callout warn page-callout" hidden></div>
@@ -539,15 +544,40 @@
         </div>
       </section>
 
+      <!-- Update rings -->
+      <section id="view-rings" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Update rings</h1><p>Windows and app updates for every PC: who gets them when, deadlines and maintenance windows.</p></div>
+        </div>
+        <div class="card">
+          <div class="cmdbar" id="rings-cmds"></div>
+          <p class="card-intro">An <strong>update ring</strong> says when a set of PCs gets updates: how long after Microsoft releases them, the deadline to install, and when installs happen. Rings run <strong>in order</strong>: a ring can wait until the ring above it has the update working. A PC is in exactly one ring; PCs no ring covers use <strong>Everyone</strong>. Virus definitions always install straight away, in every ring.</p>
+          <div class="table-wrap"><table class="rings">
+            <thead><tr><th class="pick"></th><th>Order</th><th>Ring</th><th>Assigned to</th><th>Monthly Windows updates</th><th>Drivers</th><th>App updates</th><th>Installs</th><th>PCs</th></tr></thead>
+            <tbody id="rings"></tbody>
+          </table></div>
+        </div>
+      </section>
+
+      <section id="view-ring" class="view" hidden>
+        <div class="app-head">
+          <span class="ring-icon" aria-hidden="true"><svg class="i"><use href="#i-layers"/></svg></span>
+          <div><h1 id="ring-name"></h1><p class="muted" id="ring-sub"></p></div>
+        </div>
+        <div class="callout info ring-bar" id="ring-bar"></div>
+        <div class="tabs page-tabs" id="ring-tabs" role="tablist"></div>
+        <div id="ring-pane"></div>
+      </section>
+
       <!-- Groups -->
       <section id="view-groups" class="view" hidden>
         <div class="page-head">
-          <div><h1>Groups</h1><p>Every PC is in one group. A group sets its update approval rules and maintenance window, and configurations can be deployed to it. New PCs join Everyone.</p></div>
+          <div><h1>Groups</h1><p>Every PC is in one group. Configurations, Group Policy, apps and <a href="#rings">update rings</a> are assigned to groups. New PCs join Everyone.</p></div>
           <div class="page-actions admin-only"><button type="button" class="btn primary" id="group-add"><svg class="i"><use href="#i-plus"/></svg>New group</button></div>
         </div>
         <div class="card">
           <div class="table-wrap"><table>
-            <thead><tr><th>Group</th><th>PCs</th><th>Windows updates</th><th>App updates</th><th>Installs and restarts</th><th>Configurations</th><th></th></tr></thead>
+            <thead><tr><th>Group</th><th>PCs</th><th>Update ring</th><th>Configurations</th><th></th></tr></thead>
             <tbody id="groups"></tbody>
           </table></div>
         </div>
@@ -588,67 +618,9 @@
           <h2 id="gf-title">Group</h2>
           <label>Name <input id="gf-name" required maxlength="64"></label>
           <fieldset class="toggles">
-            <legend>Windows updates</legend>
-            <label>Approve automatically
-              <select id="gf-win">
-                <option value="off">No, I'll approve them</option>
-                <option value="security">Security and critical updates</option>
-                <option value="all">All updates</option>
-              </select></label>
-            <label>Wait this many days after an update first appears
-              <input type="number" id="gf-win-days" min="0" max="60" required>
-              <small>0 days for a test group and a few days for everyone else gives test PCs updates first. Virus definitions never wait.</small></label>
-            <label class="check"><input type="checkbox" id="gf-drivers"> Never auto-approve drivers</label>
-          </fieldset>
-          <fieldset class="toggles">
-            <legend>App updates (winget)</legend>
-            <label>Approve automatically
-              <select id="gf-apps">
-                <option value="off">No, I'll approve them</option>
-                <option value="listed">Only the apps listed below</option>
-                <option value="all">All apps</option>
-              </select></label>
-            <label id="gf-list-wrap">Apps to update automatically (winget IDs, one per line)
-              <textarea id="gf-list" rows="5" spellcheck="false" placeholder="Google.Chrome&#10;Mozilla.Firefox&#10;7zip.7zip"></textarea>
-              <small id="gf-list-hint"></small></label>
-            <label>Wait this many days after an update first appears
-              <input type="number" id="gf-app-days" min="0" max="60" required></label>
-          </fieldset>
-          <fieldset class="toggles">
-            <legend>Rollout and deadline</legend>
-            <label>Wait for another group first
-              <select id="gf-ring"><option value="">No, don't wait</option></select>
-              <small>A patch ring: automatic approvals here wait until the update has installed on that group's PCs. Pair a small test group with everyone else.</small></label>
-            <label id="gf-ring-pct-wrap">Move on once it has installed on
-              <select id="gf-ring-pct">
-                <option value="50">half the PCs there that tried it</option>
-                <option value="80">80% of the PCs there that tried it</option>
-                <option value="90">90% of the PCs there that tried it</option>
-                <option value="100">every PC there that tried it</option>
-              </select></label>
-            <label>Install deadline
-              <select id="gf-deadline">
-                <option value="">None: always wait for the maintenance window</option>
-                <option value="1">1 day after approval</option>
-                <option value="2">2 days after approval</option>
-                <option value="3">3 days after approval</option>
-                <option value="5">5 days after approval</option>
-                <option value="7">7 days after approval</option>
-                <option value="14">14 days after approval</option>
-              </select>
-              <small>Approved updates still waiting this long install at the next check-in, even outside the maintenance window. Useful for PCs that are off at night.</small></label>
-          </fieldset>
-          <fieldset class="toggles">
-            <legend>Maintenance window</legend>
-            <label class="check"><input type="checkbox" id="gf-window-on"> Only install updates and force restarts during set hours</label>
-            <div id="gf-window" class="window-pick">
-              <div class="days" id="gf-days"></div>
-              <div class="hours">
-                <label>From <select id="gf-start"></select></label>
-                <label>To <select id="gf-end"></select></label>
-              </div>
-              <small class="hint">In the server's time zone. Messages, scans and restart reminders still happen any time, and users can always restart sooner.</small>
-            </div>
+            <legend>Updates</legend>
+            <p id="gf-ring-line" class="small"></p>
+            <small>When Windows and app updates install, deadlines and maintenance windows are set by update rings now. A group's PCs get the ring assigned closest to them.</small>
           </fieldset>
           <fieldset class="toggles">
             <legend>Configurations for this group</legend>
@@ -669,7 +641,7 @@
             <legend>Windows Update control</legend>
             <div class="managed-switch">
               <label class="check"><input type="checkbox" id="gf-managed"> <strong>Only DeviceHaven installs Windows updates</strong></label>
-              <small>Windows stops downloading and installing updates on its own, and the update buttons in Settings are turned off for everyone on these PCs. Updates go in only once you approve them (on the Updates page, or with the group's auto-approve rule), in the maintenance window if there is one. Virus definitions keep updating. Microsoft supports this on Windows Pro, Enterprise and Education; Windows Home usually follows it too, but without a guarantee.</small>
+              <small>Windows stops downloading and installing updates on its own, and the update buttons in Settings are turned off for everyone on these PCs. Updates go in only once you approve them (on the Updates page, or by the PC's update ring), in the ring's maintenance window if there is one. Virus definitions keep updating. Microsoft supports this on Windows Pro, Enterprise and Education; Windows Home usually follows it too, but without a guarantee.</small>
               <p id="gf-managed-home" class="warn-text" hidden></p>
             </div>
           </fieldset>

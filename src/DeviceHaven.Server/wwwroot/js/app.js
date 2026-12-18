@@ -293,7 +293,7 @@
   // ---------- Views ----------
 
   const titles = {
-    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps', app: 'App', library: 'App library',
+    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates waiting', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
@@ -303,13 +303,13 @@
   // Each page belongs to one area of the left menu; an area with more than one page has its own menu beside the page.
   const areaOf = {
     overview: 'home', reports: 'reports', groups: 'groups',
-    devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'devices',
+    devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', rings: 'updates',
     schedules: 'devices', automations: 'devices', add: 'devices', imaging: 'devices',
     apps: 'apps', app: 'apps', library: 'apps', packages: 'apps',
     security: 'security', defender: 'security', vulnerabilities: 'security', baselines: 'security',
     approvals: 'admin', settings: 'admin', windowsapp: 'admin', people: 'admin', audit: 'admin', backup: 'admin',
   };
-  const areaNames = { home: 'Home', devices: 'Devices', apps: 'Apps', security: 'Endpoint security', reports: 'Reports', groups: 'Groups', admin: 'Administration' };
+  const areaNames = { home: 'Home', devices: 'Devices', apps: 'Apps', updates: 'Updates', security: 'Endpoint security', reports: 'Reports', groups: 'Groups', admin: 'Administration' };
 
   function showArea(navView) {
     const area = areaOf[navView] ?? 'home';
@@ -346,7 +346,7 @@
     if (view !== 'device') { closeLive(); pageDevice = null; }
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== `view-${view}`; });
     if (view !== 'gpo') gpo = null;
-    showArea(view === 'device' ? 'devices' : view === 'gpo' ? 'policies' : view === 'app' ? 'apps' : view);
+    showArea(view === 'device' ? 'devices' : view === 'gpo' ? 'policies' : view === 'app' ? 'apps' : view === 'ring' ? 'rings' : view);
     // The GPO editor takes the whole width, as a resource page does in an admin center.
     if (view === 'gpo') { $('area-menu').hidden = true; $('blade').classList.add('no-menu'); }
     document.title = `${titles[view]} | DeviceHaven`;
@@ -358,6 +358,9 @@
     if (view === 'audit') loadAudit();
     if (view === 'settings') { fillSettings(); loadAgentUpdates().catch(() => {}); }
     if (view === 'updates') loadUpdates();
+    if (view === 'rings') loadRings();
+    if (view !== 'ring') ringPage = null;
+    if (view === 'ring') renderRingPage(arg);
     if (view === 'add') loadCodes();
     if (view === 'people') loadPeople();
     if (view === 'groups') loadGroups();
@@ -396,6 +399,15 @@
       }
       gpo = null;
     }
+    if (ringLeaving(location.hash)) {
+      const back = new URL(e.oldURL).hash;
+      if (!await ask('Leave without saving?', `Your changes to ${ringPage.draft.name} aren't saved. Nothing has reached any PC; if you leave, they're lost.`, { ok: 'Leave', danger: true })) {
+        gpoSkipHash = true;
+        location.hash = back;
+        return;
+      }
+      ringPage = null;
+    }
     show(location.hash.slice(1));
   });
   $('menu-toggle').addEventListener('click', () => $('shell').classList.toggle('nav-open'));
@@ -409,7 +421,7 @@
     if (!t) { box.hidden = true; return; }
     const devices = state.devices.filter((d) => !d.revoked &&
       `${d.hostname} ${d.computerName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${d.osName} ${assetText(d.id)}`.toLowerCase().includes(t)).slice(0, 8);
-    const pages = Object.entries(titles).filter(([k, v]) => k !== 'device' && k !== 'gpo' && k !== 'app' && v.toLowerCase().includes(t)).slice(0, 4);
+    const pages = Object.entries(titles).filter(([k, v]) => k !== 'device' && k !== 'gpo' && k !== 'app' && k !== 'ring' && v.toLowerCase().includes(t)).slice(0, 4);
     box.replaceChildren(
       ...(devices.length ? [el('div', { class: 'pop-label' }, 'Devices'), ...devices.map((d) => el('a', { class: 'pop-item', href: `#device/${d.id}`, role: 'option' },
         icon('monitor'), d.hostname, el('span', { class: 'sub' }, isOnline(d) ? 'Online' : `Seen ${ago(d.lastSeen).toLowerCase()}`)))] : []),
@@ -1168,7 +1180,7 @@
       u.devices.length === 1 ? u.devices[0].hostname : `${u.devices.length} PCs`);
     const admin = canAct();
     const declineItems = async (u, on) => {
-      if (on && !await ask(`Decline ${u.title}?`, 'It stops showing as waiting and no group rule approves it. PCs that were already sent it keep it. You can undo this.', { ok: 'Decline' })) return;
+      if (on && !await ask(`Decline ${u.title}?`, 'It stops showing as waiting and no update ring approves it. PCs that were already sent it keep it. You can undo this.', { ok: 'Decline' })) return;
       await api(on ? 'updates/decline' : 'updates/undecline', { method: 'POST', body: JSON.stringify({ items: [{ kind: u.kind, key: u.key }] }) });
       toast(on ? `Declined ${u.title}.` : `${u.title} is waiting for approval again.`, 'ok');
       loadUpdates();
@@ -1178,15 +1190,15 @@
       : [u.devices.every((d) => d.approvalStatus === 'approved') ? null
           : el('button', { type: 'button', class: 'btn small', onclick: () => approve([{ kind: u.kind, key: u.key }]) }, 'Approve'),
         moreMenu([{ label: 'Decline everywhere', icon: 'ban', onclick: () => declineItems(u, true) }], `More for ${u.title}`)]);
-    // Patch rings: a line per group that waits for another, for updates its PCs list.
+    // Update rings: a line per ring that waits for another, for rings with a PC that lists the update.
     const rolloutLine = (u) => {
-      const mine = new Set(u.devices.map((d) => state.devices.find((x) => x.id === d.id)?.groupId ?? 1).map(String));
-      const rings = (u.rollout ?? []).filter((r) => mine.has(String(r.groupId)));
-      return rings.length ? el('span', { class: 'sub-line ring-line' }, ...rings.map((r) => el('span', {
+      const rings = u.rollout ?? [];
+      return rings.length ? el('span', { class: 'sub-line ring-line' }, ...rings.map((r) => el('a', {
+        href: `#ring/${r.ringId}`,
         class: `pill ${r.released ? 'ok' : 'paused'}`,
-        title: r.tried ? `${r.after}: installed on ${r.installed} of ${r.tried} PCs that tried it${r.failed ? `, failed on ${r.failed}` : ''}. ${r.group} moves on at ${r.percent}%.`
+        title: r.tried ? `${r.after}: installed on ${r.installed} of ${r.tried} PCs that tried it${r.failed ? `, failed on ${r.failed}` : ''}. ${r.ring} moves on at ${r.percent}%.`
           : r.waiting ? `${r.after} hasn't installed it yet.` : `No PC in ${r.after} needs it.`,
-      }, r.released ? `${r.group}: released` : `${r.group}: waiting for ${r.after}${r.tried ? ` (${r.installed}/${r.tried})` : ''}`))) : null;
+      }, r.released ? `${r.ring}: released` : `${r.ring}: waiting for ${r.after}${r.tried ? ` (${r.installed}/${r.tried})` : ''}`))) : null;
     };
     const statusCell = (u) => el('td', {}, u.declinedAt
       ? el('span', { class: 'pill paused', title: `Declined by ${u.declinedBy} ${ago(u.declinedAt).toLowerCase()}` }, 'Declined')
@@ -1218,30 +1230,459 @@
     showNotice(`Asked ${r.devices} PC${r.devices === 1 ? '' : 's'} to look for updates. Results appear here within a few minutes.`);
   });
 
+  // ---------- Update rings ----------
+  // A ring says when its PCs get updates. Rings run in order, and each PC is in exactly one (the server works out which).
+
+  let ringsData = null;     // { rings, groups } as the server sent them
+  let ringPick = null;      // the ring picked on the list, for the toolbar
+  let ringPage = null;      // the open ring: { id, saved, draft, history, tab }
+
+  const RING_QUALITY = [
+    { key: 'all', title: 'All quality updates', text: 'Security, cumulative, .NET and servicing stack updates' },
+    { key: 'security', title: 'Only security and critical updates', text: 'Everything else waits for you on Updates waiting' },
+    { key: 'approve', title: 'Only the ones I approve', text: 'Nothing installs until you press Approve' },
+  ];
+  const RING_TABS = [['windows', 'Windows updates'], ['drivers', 'Drivers'], ['apps', 'Apps'], ['installs', 'Installs and restarts'], ['assigned', 'Assigned to'], ['history', 'History']];
+  const RING_ACTIONS = {
+    'updates.ring_created': 'Made', 'updates.ring_saved': 'Changed', 'updates.ring_moved': 'Moved', 'updates.ring_paused': 'Paused',
+    'updates.ring_resumed': 'Started again', 'updates.ring_deleted': 'Deleted',
+  };
+
+  function ringWindowText(w) {
+    if (!w) return null;
+    const days = w.days.length === 7 ? 'Every day' : [...w.days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => dayNames[d]).join(', ');
+    return `${days}, ${w.startHour === w.endHour ? 'all day' : `${hourName(w.startHour)} to ${hourName(w.endHour)}`}`;
+  }
+
+  function ringWindowsCell(r, rings) {
+    const s = r.settings;
+    const gate = s.gateRingId ? rings.find((x) => x.id === s.gateRingId) : null;
+    let main;
+    if (s.quality === 'approve') main = 'Only ones you approve';
+    else {
+      const wait = s.qualityDelayDays ? `${s.qualityDelayDays}+ days` : null;
+      main = gate ? `After ${gate.name}${wait ? `, ${wait}` : ''}` : wait ? `After ${plural(s.qualityDelayDays, 'day')}` : 'Right away';
+      if (s.quality === 'security') main += ', security only';
+    }
+    return [main, el('span', { class: 'sub-line' }, s.qualityDeadlineDays ? `deadline ${plural(s.qualityDeadlineDays, 'day')}` : 'no deadline')];
+  }
+
+  function ringAppsText(s) {
+    if (s.appsAuto === 'off') return 'You approve';
+    const what = s.appsAuto === 'all' ? 'All apps' : plural((s.appAllowList ?? []).length, 'listed app');
+    return `${what}, ${s.appDelayDays ? `after ${plural(s.appDelayDays, 'day')}` : 'right away'}`;
+  }
+
+  function ringAssignedCell(r) {
+    const inc = r.assigned.filter((t) => !t.excluded);
+    const exc = r.assigned.filter((t) => t.excluded);
+    const out = [];
+    if (r.isDefault) out.push(el('div', {}, 'Every PC'));
+    out.push(...inc.map((t) => el('div', {}, t.name ?? t.target)));
+    out.push(...exc.map((t) => el('div', {}, el('span', { class: 'bad' }, 'Not '), t.name ?? t.target)));
+    return out.length ? out : el('span', { class: 'muted' }, 'Nobody yet');
+  }
+
+  async function loadRings() {
+    ringsData = await api('update-rings');
+    renderRings();
+  }
+
+  function renderRings() {
+    const { rings } = ringsData;
+    if (!rings.some((r) => r.id === ringPick)) ringPick = null;
+    const admin = isFullAdmin();
+    const picked = rings.find((r) => r.id === ringPick);
+    const at = picked ? rings.indexOf(picked) : -1;
+    const btn = (label, ico, onclick, disabled) => el('button', { type: 'button', class: 'btn subtle', disabled: disabled ? '' : null, onclick }, icon(ico), label);
+    $('rings-cmds').replaceChildren(...(admin ? [
+      btn('Create ring', 'plus', () => createRing(null)),
+      btn('Move up', 'arrow-up', () => moveRing(picked, 'up'), !picked || at === 0),
+      btn('Move down', 'arrow-down', () => moveRing(picked, 'down'), !picked || at === rings.length - 1),
+      btn(picked?.settings.paused ? 'Start ring again' : 'Pause ring', picked?.settings.paused ? 'play' : 'pause', () => pauseRing(picked), !picked),
+      btn('Duplicate', 'copy', () => createRing(picked), !picked),
+      btn('Delete', 'trash-2', () => deleteRing(picked), !picked || picked.isDefault),
+      picked ? null : el('span', { class: 'muted small' }, 'Pick a ring to move, pause, copy or delete it.'),
+    ].filter(Boolean) : [el('span', { class: 'muted small' }, 'Only admins can change update rings.')]));
+    $('rings').replaceChildren(...rings.map((r) => clickableRow(el('tr', { class: r.id === ringPick ? 'picked' : null },
+      el('td', { class: 'pick' }, admin ? el('input', { type: 'radio', name: 'ring-pick', 'aria-label': `Pick ${r.name}`, checked: r.id === ringPick ? '' : null,
+        onchange: () => { ringPick = r.id; renderRings(); } }) : null),
+      el('td', {}, r.order),
+      el('td', {}, el('a', { href: `#ring/${r.id}`, class: 'name' }, r.name), r.settings.paused ? [' ', el('span', { class: 'pill paused' }, 'Paused')] : null,
+        r.isDefault ? el('span', { class: 'sub-line' }, 'For every PC no other ring covers') : null),
+      el('td', {}, ringAssignedCell(r)),
+      el('td', {}, ...ringWindowsCell(r, rings)),
+      el('td', {}, r.settings.drivers === 'auto' ? 'Automatic' : 'Off'),
+      el('td', {}, ringAppsText(r.settings)),
+      el('td', {}, ringWindowText(r.settings.window) ?? 'Any time'),
+      el('td', {}, r.pcs)), () => { location.hash = `ring/${r.id}`; })));
+  }
+
+  async function createRing(from) {
+    const name = await askText(from ? `Copy ${from.name}` : 'Create an update ring', 'Name', from ? `${from.name} copy` : '');
+    if (!name) return;
+    const r = await api('update-rings', { method: 'POST', body: JSON.stringify({ name, copyFrom: from?.id ?? null }) });
+    toast(`Made ${r.ring.name}. Assign it to groups or PCs on its Assigned to tab.`, 'ok');
+    location.hash = `ring/${r.ring.id}`;
+  }
+
+  async function moveRing(r, direction) {
+    await api(`update-rings/${r.id}/move`, { method: 'POST', body: JSON.stringify({ direction }) });
+    loadRings();
+  }
+
+  async function pauseRing(r) {
+    const paused = !r.settings.paused;
+    if (paused && !await ask(`Pause ${r.name}?`, 'It stops approving updates by itself (virus definitions still install). Updates already approved still install. Rings waiting for it wait too.', { ok: 'Pause ring' })) return;
+    await api(`update-rings/${r.id}/pause`, { method: 'POST', body: JSON.stringify({ paused }) });
+    toast(paused ? `${r.name} is paused.` : `${r.name} approves updates again.`, 'ok');
+    if (!$('view-rings').hidden) loadRings(); else loadRingPage(r.id);
+  }
+
+  async function deleteRing(r) {
+    if (!await ask(`Delete the ${r.name} ring?`, `${r.pcs ? `Its ${plural(r.pcs, 'PC')} move to the next ring that covers them (Everyone if none). ` : ''}Rings that waited for it wait for what it waited for.`, { ok: 'Delete ring', danger: true })) return;
+    await api(`update-rings/${r.id}`, { method: 'DELETE' });
+    toast(`Deleted ${r.name}.`, 'ok');
+    if (location.hash !== '#rings') location.hash = 'rings'; else loadRings();
+  }
+
+  // ----- One ring -----
+
+  const ringClone = (r) => ({
+    name: r.name, settings: JSON.parse(JSON.stringify(r.settings)),
+    assigned: r.assigned.map((t) => ({ kind: t.kind, target: t.target, excluded: !!t.excluded, name: t.name, path: t.path, pcs: t.pcs })),
+  });
+  const ringKey = (d) => JSON.stringify({ n: d.name, s: d.settings, a: d.assigned.map((t) => [t.kind, t.target, t.excluded]) });
+  const ringDirty = () => !!ringPage && ringKey(ringPage.draft) !== ringKey(ringClone(ringPage.saved));
+
+  function ringLeaving(newHash) {
+    if (!ringDirty()) return false;
+    return newHash.replace(/^#/, '') !== `ring/${ringPage.id}`;
+  }
+
+  async function renderRingPage(arg) {
+    const id = Number(arg);
+    if (!id) { location.hash = 'rings'; return; }
+    if (ringPage?.id !== id) ringPage = { id, tab: 'windows' };
+    await loadRingPage(id);
+  }
+
+  async function loadRingPage(id) {
+    let data;
+    try { [data, ringsData] = await Promise.all([api(`update-rings/${id}`), api('update-rings')]); } catch { location.hash = 'rings'; return; }
+    if (ringPage?.id !== id || $('view-ring').hidden) return;
+    ringPage.saved = data.ring;
+    ringPage.history = data.history;
+    ringPage.draft = ringClone(data.ring);
+    drawRingPage();
+  }
+
+  function drawRingPage() {
+    const r = ringPage.saved;
+    const rings = ringsData.rings;
+    document.title = `${r.name} | DeviceHaven`;
+    const crumbs = [el('a', { href: '#overview' }, 'Home'), el('a', { href: '#rings' }, 'Updates'), el('a', { href: '#rings' }, 'Update rings'), el('span', {}, r.name)];
+    $('crumbs').replaceChildren(...crumbs.flatMap((x, i) => (i ? [el('span', { class: 'sep', 'aria-hidden': 'true' }, '›'), x] : [x])));
+    $('ring-name').replaceChildren(...[ringPage.draft.name, el('span', { class: 'muted thin' }, ' | Update ring'), r.settings.paused ? el('span', { class: 'pill paused' }, 'Paused') : null].filter(Boolean));
+    $('ring-sub').textContent = `Ring ${r.order} of ${rings.length}. ${r.description ?? (r.isDefault ? 'Every PC that no other ring covers, including new PCs.' : '')}`;
+    $('ring-tabs').replaceChildren(...RING_TABS.map(([k, label]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(ringPage.tab === k),
+      onclick: () => { ringPage.tab = k; drawRingPage(); } }, label)));
+    drawRingBar();
+    $('ring-pane').replaceChildren(({ windows: ringWindowsPane, drivers: ringDriversPane, apps: ringAppsPane, installs: ringInstallsPane, assigned: ringAssignedPane, history: ringHistoryPane })[ringPage.tab]());
+  }
+
+  function drawRingBar() {
+    const r = ringPage.saved;
+    const gate = ringsData.rings.find((x) => x.id === ringPage.draft.settings.gateRingId);
+    const admin = isFullAdmin();
+    const dirty = ringDirty();
+    $('ring-bar').replaceChildren(...[icon('info', 'sm'),
+      el('span', { class: 'grow' }, 'Ring ', el('strong', {}, r.order), ' · ', el('strong', {}, ringPage.draft.name), ` · ${plural(r.pcs, 'PC')} · `,
+        gate ? ['starts after ', el('strong', {}, gate.name)] : 'starts right away',
+        dirty ? el('span', { class: 'warn-text' }, ' · changes not saved') : null),
+      admin ? el('button', { type: 'button', class: 'btn subtle', onclick: async () => {
+        const name = await askText('Rename this ring', 'Name', ringPage.draft.name);
+        if (name) { ringPage.draft.name = name; drawRingPage(); }
+      } }, icon('pencil'), 'Rename') : null,
+      admin ? el('button', { type: 'button', class: 'btn subtle', onclick: () => pauseRing(r) }, icon(r.settings.paused ? 'play' : 'pause'), r.settings.paused ? 'Start again' : 'Pause') : null,
+      admin && dirty ? el('button', { type: 'button', class: 'btn', onclick: () => { ringPage.draft = ringClone(r); drawRingPage(); } }, 'Discard') : null,
+      admin ? el('button', { type: 'button', class: 'btn primary', disabled: dirty ? null : '', onclick: reviewRing }, 'Review and save') : null].filter(Boolean));
+  }
+
+  /** A changed setting: redraw the bar, and the pane too when asked (for choices that show or hide things). */
+  function ringChanged(redraw = false) {
+    if (redraw) drawRingPage(); else drawRingBar();
+  }
+
+  const ringSec = (ico, title, note, ...rows) => el('div', { class: 'card ring-sec' },
+    el('div', { class: 'ring-sec-head' }, icon(ico), el('h2', {}, title), note ? el('span', { class: 'muted small' }, note) : null), ...rows);
+  const ringRow = (title, note, ...control) => el('div', { class: 'ring-row' },
+    el('div', { class: 'ring-row-label' }, el('strong', {}, title), note ? el('span', { class: 'muted small' }, note) : null), el('div', { class: 'ring-row-control' }, ...control));
+
+  function ringRadios(name, options, value, onpick) {
+    const ro = !isFullAdmin();
+    return el('div', { class: 'radio-list' }, ...options.map((o) => el('label', { class: 'radio' },
+      el('input', { type: 'radio', name, value: o.key, checked: o.key === value ? '' : null, disabled: ro ? '' : null, onchange: () => onpick(o.key) }),
+      el('span', {}, el('span', {}, o.title), o.text ? el('span', { class: 'muted small' }, o.text) : null))));
+  }
+
+  function ringNumber(value, min, max, onset, disabled) {
+    const input = el('input', { type: 'number', class: 'num', min, max, value, disabled: disabled || !isFullAdmin() ? '' : null });
+    input.addEventListener('input', () => {
+      const n = Math.round(Number(input.value));
+      if (input.value !== '' && Number.isFinite(n) && n >= min && n <= max) { onset(n); ringChanged(); }
+    });
+    return input;
+  }
+
+  function ringSelect(options, value, onset) {
+    const s = el('select', { disabled: isFullAdmin() ? null : '' }, ...options.map(([v, label]) => el('option', { value: v, selected: String(v) === String(value ?? '') ? '' : null }, label)));
+    s.addEventListener('change', () => onset(s.value));
+    return s;
+  }
+
+  function ringWindowsPane() {
+    const s = ringPage.draft.settings;
+    const off = s.quality === 'approve';
+    const deadlines = [['', 'No deadline'], ...[1, 2, 3, 5, 7, 10, 14, 21, 30].map((n) => [n, `${plural(n, 'day')} after it's approved`])];
+    if (s.qualityDeadlineDays && !deadlines.some(([v]) => v === s.qualityDeadlineDays)) deadlines.push([s.qualityDeadlineDays, `${plural(s.qualityDeadlineDays, 'day')} after it's approved`]);
+    return el('div', {},
+      ringSec('shield-check', 'Monthly security and quality updates', 'The cumulative update every second Tuesday, plus .NET and other fixes',
+        ringRow('Install automatically', 'Which updates go in without you approving each one',
+          ringRadios('rq', RING_QUALITY, s.quality, (k) => { s.quality = k; ringChanged(true); })),
+        ringRow('Wait after release', 'Gives the rings before this one time to find problems',
+          el('div', { class: 'inline' }, ringNumber(s.qualityDelayDays, 0, 60, (n) => { s.qualityDelayDays = n; $('ring-timeline')?.replaceWith(ringTimeline(s)); }, off), el('span', {}, 'days after Microsoft releases it')),
+          off ? el('small', { class: 'muted' }, 'Not used: you approve each update.') : null),
+        ringRow('Deadline', 'When an approved update must be installed by',
+          ringSelect(deadlines, s.qualityDeadlineDays, (v) => { s.qualityDeadlineDays = v ? Number(v) : null; ringChanged(true); }),
+          el('small', { class: 'muted' }, 'Installs happen in the maintenance window first. At the deadline they install at the PC\'s next check-in, window or not. Restarts are never forced: people get reminders.')),
+        off ? null : ringRow(`Timeline for ${new Date().toLocaleDateString([], { month: 'long' })}'s update`, null, ringTimeline(s))),
+      ringSec('monitor', 'New Windows versions', 'Feature updates such as Windows 11 25H2, once a year',
+        ringRow('Held', 'PCs never move to a newer version by themselves',
+          el('p', { class: 'small' }, 'New Windows versions are never approved by a ring. PCs stay on the version they have until you approve the upgrade on Updates waiting. Choosing the version for each ring comes with Feature updates.'))),
+      el('div', { class: 'callout info' }, icon('info', 'sm'), el('span', {}, el('strong', {}, 'Defender virus definitions'), ' always install as soon as PCs find them, in every ring, even a paused one. They never need a restart.')));
+  }
+
+  function ringTimeline(s) {
+    const now = new Date();
+    const first = new Date(now.getFullYear(), now.getMonth(), 1);
+    const release = new Date(first);
+    release.setDate(1 + ((2 - first.getDay() + 7) % 7) + 7);       // the second Tuesday
+    const offered = new Date(release);
+    offered.setDate(release.getDate() + s.qualityDelayDays);
+    const gate = ringsData.rings.find((x) => x.id === s.gateRingId);
+    const d = (x) => x.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    const points = [[d(release), 'Microsoft releases it', ''],
+      [d(offered), 'Approved for these PCs', [s.qualityDelayDays ? plural(s.qualityDelayDays, 'day') : 'Right away', gate ? `, once ${gate.name} has it on ${s.gatePercent}%` : ''].join('')]];
+    if (s.qualityDeadlineDays) {
+      const due = new Date(offered);
+      due.setDate(offered.getDate() + s.qualityDeadlineDays);
+      points.push([d(due), 'Deadline to install', `${plural(s.qualityDeadlineDays, 'day')} after approval`]);
+    }
+    return el('div', { class: 'timeline', id: 'ring-timeline' }, ...points.map(([when, what, note], i) => el('div', { class: `tl-point${i === points.length - 1 && i > 0 ? ' end' : ''}` },
+      el('span', { class: 'tl-dot' }), el('strong', {}, when), el('span', {}, what), note ? el('span', { class: 'muted small' }, note) : null)));
+  }
+
+  function ringDriversPane() {
+    const s = ringPage.draft.settings;
+    return el('div', {},
+      ringSec('cpu', 'Drivers from Windows Update', 'Graphics, network, chipset and other drivers Windows Update offers',
+        ringRow('Install automatically', null, ringRadios('rd', [
+          { key: 'auto', title: 'Automatic', text: 'With the same wait and deadline as monthly updates' },
+          { key: 'off', title: 'Only the ones I approve', text: 'They wait for you on Updates waiting' },
+        ], s.drivers, (k) => { s.drivers = k; ringChanged(true); })),
+        s.drivers === 'auto' && s.quality === 'approve' ? el('div', { class: 'callout warn' }, icon('triangle-alert', 'sm'), 'Monthly updates in this ring wait for you, but drivers install by themselves.') : null),
+      el('div', { class: 'callout info' }, icon('info', 'sm'), 'BIOS, firmware and driver updates from the PC maker\'s tool (Dell, HP, Lenovo) run from a PC\'s page or a schedule. They join the rings with Drivers and firmware.'));
+  }
+
+  function ringAppsPane() {
+    const s = ringPage.draft.settings;
+    const list = el('textarea', { rows: '6', spellcheck: 'false', placeholder: 'Google.Chrome\nMozilla.Firefox\n7zip.7zip', disabled: isFullAdmin() ? null : '' });
+    list.value = (s.appAllowList ?? []).join('\n');
+    list.addEventListener('input', () => { s.appAllowList = list.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean); ringChanged(); });
+    const waiting = [...new Set((state.updates ?? []).filter((u) => u.kind === 'app').map((u) => u.key))];
+    return el('div', {},
+      ringSec('app-window', 'App updates', 'New versions of installed apps, from winget',
+        ringRow('Install automatically', null, ringRadios('ra', [
+          { key: 'off', title: 'Only the ones I approve', text: 'They wait for you on Updates waiting' },
+          { key: 'listed', title: 'Only the apps I list', text: 'Others wait for you' },
+          { key: 'all', title: 'All apps', text: 'Every app winget can update' },
+        ], s.appsAuto, (k) => { s.appsAuto = k; ringChanged(true); })),
+        s.appsAuto === 'listed' ? ringRow('Apps to keep up to date', 'winget IDs, one per line', list,
+          waiting.length ? el('small', { class: 'muted' }, `Apps with updates waiting right now: ${waiting.slice(0, 12).join(', ')}`) : null) : null,
+        s.appsAuto === 'off' ? null : ringRow('Wait after release', null,
+          el('div', { class: 'inline' }, ringNumber(s.appDelayDays, 0, 60, (n) => { s.appDelayDays = n; }), el('span', {}, 'days after the new version appears')))),
+      el('div', { class: 'callout info' }, icon('info', 'sm'), 'Apps set to Always latest on the Apps page keep updating as they do now.'));
+  }
+
+  function ringInstallsPane() {
+    const s = ringPage.draft.settings;
+    const ro = !isFullAdmin();
+    const w = s.window;
+    const on = el('input', { type: 'checkbox', checked: w ? '' : null, disabled: ro ? '' : null, onchange: (e) => {
+      s.window = e.target.checked ? { days: [1, 2, 3, 4, 5], startHour: 22, endHour: 5 } : null;
+      ringChanged(true);
+    } });
+    const hours = (value, set) => ringSelect(Array.from({ length: 24 }, (_, h) => [h, hourName(h)]), value, (v) => { set(Number(v)); ringChanged(); });
+    return el('div', {},
+      ringSec('clock', 'Maintenance window', 'When approved updates install',
+        ringRow('Install during set hours', 'Outside them, approved updates wait (until the deadline)',
+          el('label', { class: 'check' }, on, ' Only install updates and force restarts during set hours'),
+          w ? el('div', { class: 'window-pick' },
+            el('div', { class: 'days' }, ...dayNames.map((name, i) => el('label', {}, el('input', { type: 'checkbox', checked: w.days.includes(i) ? '' : null, disabled: ro ? '' : null,
+              onchange: (e) => { w.days = e.target.checked ? [...w.days, i].sort() : w.days.filter((x) => x !== i); ringChanged(); } }), name))),
+            el('div', { class: 'hours' }, el('label', {}, 'From ', hours(w.startHour, (h) => { w.startHour = h; })), el('label', {}, 'To ', hours(w.endHour, (h) => { w.endHour = h; }))),
+            el('small', { class: 'hint' }, 'In the server\'s time zone. Messages, scans and restart reminders still happen any time.')) : null)),
+      ringSec('rotate-ccw', 'Restarts', null,
+        ringRow('Never forced', null, el('p', { class: 'small' }, 'People get reminders to restart, with the deadline from ', el('a', { href: '#settings' }, 'Agent settings'),
+          '. The restart planner in the DeviceHaven app and per-ring reminders come with Installs and restarts.'))));
+  }
+
+  function ringAssignedPane() {
+    const d = ringPage.draft;
+    const s = d.settings;
+    const r = ringPage.saved;
+    const admin = isFullAdmin();
+    const rows = [];
+    if (r.isDefault) rows.push(el('tr', {}, el('td', {}, el('span', { class: 'who-in' }, icon('layers'), el('strong', {}, 'Every PC'))),
+      el('td', {}, el('span', { class: 'pill info' }, 'Included')), el('td', {}, ''), el('td', { class: 'muted small' }, 'PCs no other ring covers land here, including new PCs'), el('td', {})));
+    for (const t of d.assigned) {
+      rows.push(el('tr', {},
+        el('td', {}, el('span', { class: 'who-in' }, icon(ASSIGN_KIND_ICON[t.kind] ?? 'monitor'), el('strong', {}, t.name ?? t.target),
+          t.path && t.path !== t.name ? el('span', { class: 'muted small' }, ` ${t.path}`) : null)),
+        el('td', {}, admin ? ringSelect([['in', 'Included'], ['out', 'Excluded']], t.excluded ? 'out' : 'in', (v) => { t.excluded = v === 'out'; ringChanged(true); })
+          : el('span', { class: `pill ${t.excluded ? 'failed' : 'info'}` }, t.excluded ? 'Excluded' : 'Included')),
+        el('td', {}, t.pcs == null ? el('span', { class: 'muted small' }, 'New') : t.kind === 'device' ? '1' : t.pcs),
+        el('td', { class: 'muted small' }, t.excluded ? 'These PCs go to the next ring that covers them' : ''),
+        el('td', { class: 'x' }, admin ? el('button', { type: 'button', class: 'btn icon', title: `Remove ${t.name}`, 'aria-label': `Remove ${t.name}`,
+          onclick: () => { d.assigned = d.assigned.filter((x) => x !== t); ringChanged(true); } }, icon('x')) : null)));
+    }
+    const addRow = admin ? el('div', { class: 'assign-add ring-add' }, el('button', { type: 'button', class: 'link-btn add-link', onclick: async (e) => {
+      await loadAssignTargets();
+      e.target.closest('.assign-add').replaceWith(ringAddPicker());
+    } }, icon('plus'), 'Add group, smart group or PC')) : null;
+
+    const above = ringsData.rings.filter((x) => x.order < r.order);
+    const gateOptions = [['', 'No: start right away'], ...above.map((x) => [x.id, `${x.order} · ${x.name}`])];
+    const gate = ringsData.rings.find((x) => x.id === s.gateRingId);
+    const pct = [[50, '50%'], [80, '80%'], [90, '90%'], [100, '100%']];
+    if (!pct.some(([v]) => v === s.gatePercent)) pct.push([s.gatePercent, `${s.gatePercent}%`]);
+    return el('div', {},
+      ringSec('users', 'Assigned to', 'Groups (with the groups inside them), smart groups or single PCs',
+        rows.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'dense ring-assigned' },
+          el('thead', {}, el('tr', {}, el('th', {}, 'Group, smart group or PC'), el('th', {}, ''), el('th', {}, 'PCs'), el('th', {}, 'Note'), el('th', {}))),
+          el('tbody', {}, ...rows))) : el('p', { class: 'empty' }, 'Not assigned to anyone yet, so no PC is in this ring.'),
+        addRow),
+      el('div', { class: 'callout info' }, icon('info', 'sm'), el('span', {}, el('strong', {}, 'Each PC is in one ring.'),
+        ' If two rings include it, the closer assignment wins (a PC beats its smart groups and group, a group beats the groups above it); if they\'re equally close, the ring higher in the list wins. Excluded always wins. A PC\'s Updates tab shows its ring and why.')),
+      ringSec('layers', 'When this ring starts', null,
+        ringRow('Wait for a ring above', 'A bad update stops before it reaches everyone',
+          above.length ? el('div', { class: 'inline wrap' },
+            ringSelect(gateOptions, s.gateRingId, (v) => { s.gateRingId = v ? Number(v) : null; ringChanged(true); }),
+            gate ? [el('span', {}, 'has it installed on at least'), ringSelect(pct, s.gatePercent, (v) => { s.gatePercent = Number(v); ringChanged(true); }), el('span', {}, 'of its PCs that tried it')] : null)
+            : el('p', { class: 'small muted' }, 'This is the first ring, so it starts right away. Move it down to have it wait for another ring.'),
+          gate ? el('small', { class: 'muted' }, `Only for updates this ring approves by itself. Until ${gate.name} gets there, those updates wait here; you can still approve them by hand.`) : null),
+        ringRow('In order', null, ringChain(r))));
+  }
+
+  function ringAddPicker() {
+    const t = assignTargets;
+    const d = ringPage.draft;
+    const used = new Set(d.assigned.map((x) => `${x.kind}:${x.target}`));
+    const opt = (value, label) => el('option', { value, disabled: used.has(value) ? '' : null }, label + (used.has(value) ? ' (already listed)' : ''));
+    const pick = el('select', { 'aria-label': 'Who to add' },
+      el('option', { value: '' }, 'Pick a group, smart group or PC…'),
+      t.groups.length ? el('optgroup', { label: 'Groups (with the groups inside them)' }, ...groupsInOrder(t.groups).map(({ g, depth }) => opt(`group:${g.id}`, `${'\u00a0\u00a0\u00a0'.repeat(depth)}${g.name}`))) : null,
+      t.smart.length ? el('optgroup', { label: 'Smart groups' }, ...t.smart.map((g) => opt(`smart:${g.id}`, g.name))) : null,
+      t.devices.length ? el('optgroup', { label: 'PCs' }, ...[...t.devices].filter((x) => !x.revoked).sort((x, y) => x.hostname.localeCompare(y.hostname)).map((x) => opt(`device:${x.id}`, x.hostname))) : null);
+    const add = (excluded) => {
+      if (!pick.value) { pick.focus(); return; }
+      const [kind, target] = pick.value.split(':');
+      d.assigned.push({ kind, target, excluded, name: pick.selectedOptions[0].textContent.trim(), pcs: null });
+      ringChanged(true);
+    };
+    setTimeout(() => pick.focus(), 0);
+    return el('div', { class: 'assign-add ring-add picking' }, pick,
+      el('button', { type: 'button', class: 'btn small', onclick: () => add(false) }, 'Include'),
+      el('button', { type: 'button', class: 'btn small', onclick: () => add(true) }, 'Exclude'),
+      el('button', { type: 'button', class: 'btn small subtle', onclick: () => ringChanged(true) }, 'Cancel'));
+  }
+
+  function ringChain(current) {
+    const rings = ringsData.rings;
+    return el('div', { class: 'ring-chain' }, ...rings.flatMap((x, i) => {
+      const s = x.id === current.id ? ringPage.draft.settings : x.settings;
+      const gate = rings.find((y) => y.id === s.gateRingId);
+      const card = el('a', { href: `#ring/${x.id}`, class: `ring-card${x.id === current.id ? ' here' : ''}` },
+        el('span', { class: 'ring-card-head' }, el('span', { class: 'ring-num' }, x.order), el('strong', {}, x.id === current.id ? ringPage.draft.name : x.name)),
+        el('span', { class: 'muted small' }, plural(x.pcs, 'PC')),
+        el('span', { class: 'small' }, s.paused ? 'Paused' : s.quality === 'approve' ? 'You approve' : gate ? `After ${gate.name} reaches ${s.gatePercent}%` : 'Starts right away'));
+      return i ? [el('span', { class: 'ring-arrow', 'aria-hidden': 'true' }, '›'), card] : [card];
+    }));
+  }
+
+  function ringHistoryPane() {
+    const h = ringPage.history ?? [];
+    return el('div', { class: 'card' }, h.length
+      ? simpleTable(['When', 'Who', 'What', 'Details'], h.map((x) => el('tr', {},
+        el('td', { class: 'small', title: new Date(x.at).toLocaleString() }, new Date(x.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })),
+        el('td', {}, x.actor), el('td', {}, RING_ACTIONS[x.action] ?? x.action), el('td', { class: 'small' }, x.detail ?? ''))))
+      : el('p', { class: 'empty' }, 'No changes yet.'));
+  }
+
+  /** The changes, in words, for the review before saving. */
+  function ringChanges() {
+    const a = ringClone(ringPage.saved);
+    const b = ringPage.draft;
+    const out = [];
+    const sa = a.settings;
+    const sb = b.settings;
+    const ringName = (id) => ringsData.rings.find((x) => x.id === id)?.name ?? 'a ring that\'s gone';
+    if (a.name !== b.name) out.push(`Name: ${a.name} → ${b.name}`);
+    if (sa.quality !== sb.quality) out.push(`Install automatically: ${RING_QUALITY.find((q) => q.key === sb.quality).title}`);
+    if (sa.qualityDelayDays !== sb.qualityDelayDays) out.push(`Wait after release: ${plural(sa.qualityDelayDays, 'day')} → ${plural(sb.qualityDelayDays, 'day')}`);
+    if (sa.qualityDeadlineDays !== sb.qualityDeadlineDays) out.push(`Deadline: ${sb.qualityDeadlineDays ? plural(sb.qualityDeadlineDays, 'day') : 'none'}`);
+    if (sa.drivers !== sb.drivers) out.push(`Drivers: ${sb.drivers === 'auto' ? 'automatic' : 'only the ones you approve'}`);
+    if (sa.appsAuto !== sb.appsAuto || sa.appDelayDays !== sb.appDelayDays || JSON.stringify(sa.appAllowList ?? []) !== JSON.stringify(sb.appAllowList ?? [])) out.push(`App updates: ${ringAppsText(sb).toLowerCase()}`);
+    if (ringWindowText(sa.window) !== ringWindowText(sb.window)) out.push(`Maintenance window: ${ringWindowText(sb.window) ?? 'any time'}`);
+    if (sa.gateRingId !== sb.gateRingId || (sb.gateRingId && sa.gatePercent !== sb.gatePercent))
+      out.push(sb.gateRingId ? `Starts once ${ringName(sb.gateRingId)} has it on ${sb.gatePercent}% of its PCs` : 'Starts right away');
+    const key = (t) => `${t.kind}:${t.target}`;
+    for (const t of b.assigned) {
+      const was = a.assigned.find((x) => key(x) === key(t));
+      if (!was) out.push(`${t.excluded ? 'Exclude' : 'Include'} ${t.name}`);
+      else if (was.excluded !== t.excluded) out.push(`${t.name}: ${t.excluded ? 'excluded' : 'included'}`);
+    }
+    for (const t of a.assigned) if (!b.assigned.some((x) => key(x) === key(t))) out.push(`Remove ${t.name}`);
+    return out;
+  }
+
+  async function reviewRing() {
+    const d = ringPage.draft;
+    if (d.settings.window && d.settings.window.days.length === 0) { toast('Pick at least one day for the maintenance window.', 'error'); return; }
+    const changes = ringChanges();
+    const done = ask(`Save ${d.name}?`, '', { ok: 'Save' });
+    $('cf-text').replaceWith(el('div', { id: 'cf-text' }, el('ul', { class: 'change-list' }, ...changes.map((c) => el('li', {}, c))),
+      el('p', { class: 'muted small' }, 'PCs pick up the changes at their next check-in. Updates already approved stay approved.')));
+    const ok = await done;
+    $('cf-text').replaceWith(el('p', { id: 'cf-text' }));
+    if (!ok) return;
+    await api(`update-rings/${ringPage.id}`, { method: 'PUT', body: JSON.stringify({
+      name: d.name, description: ringPage.saved.description, settings: d.settings,
+      assigned: d.assigned.map((t) => ({ kind: t.kind, target: t.target, excluded: t.excluded })),
+    }) });
+    toast(`Saved ${d.name}.`, 'ok');
+    loadRingPage(ringPage.id);
+  }
+
   // ---------- Groups ----------
 
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const hourName = (h) => (h % 24 === 0 ? 'Midnight' : h === 12 ? 'Noon' : h < 12 ? `${h} am` : `${h - 12} pm`);
 
-  function windowsText(p) {
-    const only = p.windowsManaged ? 'Only through DeviceHaven: ' : '';
-    if (p.windowsAuto === 'off') return `${only}${only ? 'you' : 'You'} approve`;
-    const what = p.windowsAuto === 'security' ? 'Security' : 'All';
-    const ring = p.rolloutAfter ? state.groups?.find((x) => x.id === p.rolloutAfter)?.name : null;
-    return `${only}${only ? what.toLowerCase() : what}, after ${p.windowsDelayDays} day${p.windowsDelayDays === 1 ? '' : 's'}${ring ? ` and ${ring}` : ''}${p.skipDrivers ? ', no drivers' : ''}`;
-  }
-  function appsText(p) {
-    if (p.appsAuto === 'off') return 'You approve';
-    const what = p.appsAuto === 'all' ? 'All apps' : `${(p.appAllowList ?? []).length} listed app${(p.appAllowList ?? []).length === 1 ? '' : 's'}`;
-    return `${what}, after ${p.appDelayDays} day${p.appDelayDays === 1 ? '' : 's'}`;
-  }
-  function describePolicy(g) {
-    const p = g.policy;
-    return `Windows: ${windowsText(p).toLowerCase()}. Apps: ${appsText(p).toLowerCase()}. ${g.windowText ? `Installs ${g.windowText}.` : 'Installs any time.'}`;
-  }
-
   async function loadGroups() {
-    [state.groups, state.configurations] = await Promise.all([api('groups'), api('configurations').catch(() => state.configurations ?? [])]);
+    [state.groups, state.configurations, ringsData] = await Promise.all([api('groups'), api('configurations').catch(() => state.configurations ?? []),
+      api('update-rings').catch(() => ringsData)]);
     loadSmartGroups();
     const admin = isFullAdmin();
     $('groups').replaceChildren(...state.groups.map((g) => {
@@ -1255,9 +1696,10 @@
       return clickableRow(el('tr', {},
         el('td', {}, el('span', { class: 'name' }, g.name), g.isDefault ? el('span', { class: 'sub-line' }, 'New PCs join this group') : null),
         el('td', {}, g.deviceCount),
-        el('td', {}, windowsText(g.policy)),
-        el('td', {}, appsText(g.policy)),
-        el('td', {}, g.windowText ?? 'Any time'),
+        el('td', {}, (() => {
+          const m = ringsData?.groups.find((x) => x.id === g.id);
+          return m?.ringId ? el('a', { href: `#ring/${m.ringId}` }, m.ring) : el('span', { class: 'muted' }, 'None: you approve');
+        })()),
         el('td', {}, (() => {
           const n = (state.configurations ?? []).filter((c) => !c.paused && c.targets.some((t) => t.kind === 'group' && String(t.id) === String(g.id) && !t.exclude)).length;
           return n ? el('span', { class: 'pill ok' }, plural(n, 'configuration')) : el('span', { class: 'muted' }, 'None');
@@ -1272,7 +1714,7 @@
   }
 
   async function deleteGroup(g) {
-    if (!await ask(`Delete the ${g.name} group?`, g.deviceCount ? `Its ${plural(g.deviceCount, 'PC')} move to Everyone and get Everyone's rules.` : '', { ok: 'Delete group', danger: true })) return;
+    if (!await ask(`Delete the ${g.name} group?`, g.deviceCount ? `Its ${plural(g.deviceCount, 'PC')} move to Everyone, and it leaves any update ring it was assigned to.` : '', { ok: 'Delete group', danger: true })) return;
     await api(`groups/${g.id}`, { method: 'DELETE' });
     if (inDrawer($('group-form'))) closeDrawer();
     toast(`Deleted ${g.name}.`, 'ok');
@@ -1444,26 +1886,12 @@
     loadSmartGroups();
   }
 
-  // Fill the hour pickers and day checkboxes once.
-  for (const id of ['gf-start', 'gf-end']) {
-    $(id).replaceChildren(...Array.from({ length: 24 }, (_, h) => el('option', { value: h }, hourName(h))));
-  }
-  $('gf-days').replaceChildren(...dayNames.map((name, i) =>
-    el('label', {}, el('input', { type: 'checkbox', value: i }), name)));
-
   let editing = null;
   function syncGroupForm() {
-    $('gf-window').hidden = !$('gf-window-on').checked;
-    $('gf-list-wrap').hidden = $('gf-apps').value !== 'listed';
-    const readOnly = !isFullAdmin();
-    $('gf-win-days').disabled = readOnly || $('gf-win').value === 'off';
-    $('gf-drivers').disabled = readOnly || $('gf-win').value === 'off';
-    $('gf-app-days').disabled = readOnly || $('gf-apps').value === 'off';
     $('gf-laps-wrap').hidden = !$('gf-laps').checked;
-    $('gf-ring-pct-wrap').hidden = !$('gf-ring').value;
     syncManagedUpdates();
   }
-  for (const id of ['gf-window-on', 'gf-apps', 'gf-win', 'gf-laps', 'gf-managed', 'gf-ring']) $(id).addEventListener('change', syncGroupForm);
+  for (const id of ['gf-laps', 'gf-managed']) $(id).addEventListener('change', syncGroupForm);
 
   // "Only DeviceHaven installs Windows updates": the Windows Update settings that would hand control back are
   // overruled, and PCs on Windows Home (which ignores update policies) are named.
@@ -1737,25 +2165,10 @@
     $('gf-name').value = g.name;
     $('gf-name').disabled = g.isDefault;
     renderGroupConfigs(g);
-    $('gf-win').value = p.windowsAuto;
-    $('gf-win-days').value = p.windowsDelayDays;
-    $('gf-drivers').checked = p.skipDrivers;
-    $('gf-apps').value = p.appsAuto;
-    $('gf-list').value = (p.appAllowList ?? []).join('\n');
-    $('gf-app-days').value = p.appDelayDays;
-    $('gf-ring').replaceChildren(el('option', { value: '' }, 'No, don\'t wait'),
-      ...state.groups.filter((x) => x.id !== g.id).map((x) => el('option', { value: x.id }, x.name)));
-    $('gf-ring').value = p.rolloutAfter && state.groups.some((x) => x.id === p.rolloutAfter) ? String(p.rolloutAfter) : '';
-    $('gf-ring-pct').value = String([50, 80, 90, 100].includes(p.rolloutPercent) ? p.rolloutPercent : 80);
-    $('gf-deadline').value = p.deadlineDays ? String(p.deadlineDays) : '';
-    if (p.deadlineDays && !$('gf-deadline').value) $('gf-deadline').append(el('option', { value: p.deadlineDays, selected: '' }, `${p.deadlineDays} days after approval`));
-    $('gf-window-on').checked = !!p.window;
-    const w = p.window ?? { days: [1, 2, 3, 4, 5], startHour: 22, endHour: 5 };
-    $('gf-days').querySelectorAll('input').forEach((b) => { b.checked = w.days.includes(Number(b.value)); });
-    $('gf-start').value = w.startHour;
-    $('gf-end').value = w.endHour;
-    const waiting = [...new Set(state.updates.filter((u) => u.kind === 'app').map((u) => u.key))];
-    $('gf-list-hint').textContent = waiting.length ? `Apps with updates waiting right now: ${waiting.slice(0, 12).join(', ')}` : '';
+    const m = ringsData?.groups.find((x) => x.id === g.id);
+    $('gf-ring-line').replaceChildren(...(m?.ringId
+      ? ['Its PCs get the ', el('a', { href: `#ring/${m.ringId}` }, m.ring), ' update ring: ', m.why, '. A single PC or smart group can be put in another ring.']
+      : ['No update ring covers its PCs, so updates wait for you to approve them. ', el('a', { href: '#rings' }, 'Update rings')]));
     const readOnly = !isFullAdmin();
     $('group-form').querySelectorAll('input, select, textarea, button[type=submit]').forEach((x) => { if (readOnly) x.disabled = true; });
     syncGroupForm();
@@ -1769,21 +2182,7 @@
   $('group-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!editing) return;
-    const days = [...$('gf-days').querySelectorAll('input:checked')].map((b) => Number(b.value));
-    if ($('gf-window-on').checked && days.length === 0) { showNotice('Pick at least one day for the maintenance window.'); return; }
-    const policy = {
-      windowsAuto: $('gf-win').value,
-      windowsDelayDays: Number($('gf-win-days').value),
-      skipDrivers: $('gf-drivers').checked,
-      appsAuto: $('gf-apps').value,
-      appAllowList: $('gf-list').value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean),
-      appDelayDays: Number($('gf-app-days').value),
-      window: $('gf-window-on').checked ? { days, startHour: Number($('gf-start').value), endHour: Number($('gf-end').value) } : null,
-      rolloutAfter: $('gf-ring').value ? Number($('gf-ring').value) : null,
-      rolloutPercent: Number($('gf-ring-pct').value),
-      deadlineDays: $('gf-deadline').value ? Number($('gf-deadline').value) : null,
-    };
-    await api(`groups/${editing.id}`, { method: 'PUT', body: JSON.stringify({ name: $('gf-name').value.trim(), policy }) });
+    await api(`groups/${editing.id}`, { method: 'PUT', body: JSON.stringify({ name: $('gf-name').value.trim() }) });
     toast(`Saved ${$('gf-name').value.trim()}. Its PCs pick up the changes at their next check-in.`, 'ok');
     await loadGroups();
     editing = state.groups.find((g) => g.id === editing?.id) ?? null;
@@ -7878,7 +8277,7 @@
     ].filter(Boolean);
     if (!tabs.some(([k]) => k === deviceTab)) deviceTab = 'overview';
     const panes = {
-      overview: overviewPane(d, inv, detail, probs),
+      overview: overviewPane(d, inv, detail, probs, upd),
       performance: performancePane(d),
       security: sec ? securityPane(d, sec) : el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The security report couldn\'t be loaded.')),
       configs: deviceConfigsPane(d),
@@ -7910,7 +8309,7 @@
     live.connect();
   }
 
-  function overviewPane(d, inv, detail, probs) {
+  function overviewPane(d, inv, detail, probs, upd) {
     const admin = canAct();
     const facts = el('div', { class: 'facts' },
       fact('Operating system', inv ? `${inv.osName} ${inv.osBuild ?? ''}`.trim() : d.osName),
@@ -7933,7 +8332,7 @@
     const groupNote = el('p', { class: 'muted small' });
     const describeGroup = (groupId) => {
       const g = state.groups.find((x) => x.id === groupId);
-      groupNote.textContent = g ? describePolicy(g) : '';
+      groupNote.textContent = !g ? '' : groupId === d.groupId && upd.ring ? `Update ring: ${upd.ring}.` : upd.ring ? 'Its update ring may change with the group; see the Updates tab after the change.' : 'No update ring: updates wait for you.';
     };
     describeGroup(d.groupId);
     groupSelect.addEventListener('change', async () => {
@@ -8032,6 +8431,8 @@
       } }, `Approve all ${waiting.length}`) : null);
     const home = /\bHome\b/i.test(d.osName ?? '');
     return el('div', { class: 'card' }, head,
+      el('div', { class: 'card-foot' }, el('div', { class: 'callout info' }, icon('layers', 'sm'), el('span', {},
+        upd.ringId ? ['Update ring: ', el('a', { href: `#ring/${upd.ringId}` }, el('strong', {}, upd.ring)), `. ${upd.ringWhy ?? ''}${upd.ringWhy && !/[.!?]$/.test(upd.ringWhy) ? '.' : ''}`] : upd.ringWhy ?? 'No update ring covers this PC. Updates wait for you to approve them.'))),
       upd.windowsManaged ? el('div', { class: 'card-foot' }, el('div', { class: `callout ${home ? 'warn' : 'info'}` }, icon(home ? 'circle-alert' : 'lock', 'sm'),
         home ? `Only DeviceHaven installs Windows updates on this PC. It runs Windows Home, where Microsoft doesn't officially support that, so check that Settings has no "Check for updates" button here.`
           : 'Only DeviceHaven installs Windows updates on this PC. Windows won\'t install them on its own and the update buttons in Settings are off; approve updates here or on the Updates page.')) : null,

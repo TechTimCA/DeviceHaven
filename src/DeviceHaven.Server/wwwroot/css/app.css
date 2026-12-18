@@ -1479,3 +1479,72 @@ dialog.gpo-setting[open] { display: flex; flex-direction: column; max-height: 92
 #wa-form .check span small { display: block; font-weight: 400; }
 .link-btn.add-link { display: inline-flex; align-items: center; gap: 6px; }
 .link-btn.add-link svg.i { width: 16px; height: 16px; }
+
+/* ---------- Update rings ---------- */
+.card-intro { margin: 12px 0; color: var(--muted); font-size: 13.5px; max-width: 900px; line-height: 1.5; }
+.card-intro strong { color: var(--ink); }
+#view-rings > .card { padding: 6px 20px 8px; }
+table.rings td { vertical-align: top; }
+table.rings td.pick, table.rings th.pick { width: 36px; padding-right: 0; }
+table.rings tbody tr { cursor: pointer; }
+table.rings tbody tr.picked { background: var(--accent-soft); }
+table.rings td .name { font-weight: 600; color: var(--ink); }
+.ring-icon { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); flex: none; }
+.ring-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 10px; }
+.ring-bar .grow { flex: 1 1 260px; min-width: 0; }
+.ring-bar .btn { flex: none; }
+#ring-pane { margin-top: 14px; max-width: 1100px; }
+#ring-pane > div { display: flex; flex-direction: column; gap: 14px; }
+.ring-sec { padding: 0; }
+.ring-sec-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 14px 20px 12px; border-bottom: 1px solid var(--line); }
+.ring-sec-head svg.i { color: var(--accent); width: 18px; height: 18px; }
+.ring-sec-head h2 { font-size: 15px; margin: 0; }
+.ring-sec-head > .muted { flex-basis: 100%; padding-left: 28px; }
+.ring-row { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 8px 24px; padding: 14px 20px; border-top: 1px solid var(--line); }
+.ring-sec-head + .ring-row { border-top: 0; }
+.ring-row-label { font-weight: 600; color: var(--ink); font-size: 13.5px; }
+.ring-row-label > .muted { display: block; font-weight: 400; margin-top: 3px; }
+.ring-row-control { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ring-row-control select { max-width: 360px; }
+.radio-list { display: flex; flex-direction: column; gap: 8px; }
+label.radio { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; font-weight: 500; color: var(--ink); cursor: pointer; }
+label.radio input { margin-top: 2px; }
+label.radio > span { display: flex; flex-direction: column; gap: 2px; }
+label.radio .sub-line, label.radio small { font-weight: 400; }
+.inline { display: flex; align-items: center; gap: 8px; }
+.inline.wrap { flex-wrap: wrap; }
+input.num { width: 84px; flex: none; }
+.muted.thin, .thin { font-weight: 400; }
+.change-list { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+/* When an update reaches this ring */
+.timeline { display: flex; align-items: flex-start; gap: 0; margin-top: 6px; overflow-x: auto; padding-bottom: 4px; }
+.tl-point { position: relative; flex: 1 1 0; min-width: 120px; padding-top: 22px; font-size: 12.5px; color: var(--muted); }
+.tl-point::before { content: ""; position: absolute; top: 6px; left: 6px; right: 0; height: 2px; background: var(--line-strong); }
+.tl-point.end::before, .tl-point:last-child::before { display: none; }
+.tl-point > span:not(.tl-dot), .tl-point strong { display: block; }
+.tl-point strong { color: var(--ink); font-size: 13px; }
+.tl-point > span:nth-of-type(2) { color: var(--ink-2); }
+.tl-dot { position: absolute; top: 0; left: 0; width: 14px; height: 14px; border-radius: 50%; background: var(--surface); border: 2px solid var(--accent); box-sizing: border-box; }
+/* Rings in order on the Assigned to tab */
+.ring-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+.ring-card { display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--surface); min-width: 150px; font-size: 13px; color: var(--ink-2); text-decoration: none; }
+a.ring-card:hover { border-color: var(--line-strong); text-decoration: none; }
+.ring-card.here { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.ring-card-head { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--ink); }
+.ring-num { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: var(--surface-2); color: var(--muted); font-size: 11.5px; font-weight: 600; }
+.ring-card.here .ring-num { background: var(--accent); color: #fff; }
+.ring-arrow { color: var(--muted); font-size: 20px; line-height: 1; }
+.ring-sec .assign-sec { padding-left: 20px; padding-right: 20px; }
+.assign-add.picking { padding: 8px 10px; border: 1px dashed var(--line-strong); border-radius: 8px; }
+.pill.info { background: var(--info-soft); color: var(--accent-ink); border-color: transparent; }
+@media (max-width: 800px) {
+  .ring-row { grid-template-columns: 1fr; }
+}
+table.ring-assigned { width: 100%; }
+table.ring-assigned th:first-child, table.ring-assigned td:first-child { padding-left: 20px; }
+table.ring-assigned td.x { width: 52px; text-align: right; padding-right: 20px; }
+table.ring-assigned td:nth-child(2) select { width: auto; min-width: 130px; }
+.ring-sec .who-in { display: inline-flex; align-items: center; gap: 8px; }
+.ring-sec .who-in svg.i { flex: none; color: var(--accent); }
+.assign-add.ring-add { margin: 0; padding: 10px 20px 14px; }
+.assign-add.ring-add.picking { margin: 8px 20px 14px; padding: 8px 10px; }

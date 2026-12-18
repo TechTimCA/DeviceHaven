@@ -440,7 +440,8 @@ public sealed partial class Store
         using var c = Db.Open();
         return updates.Select(u => u with
         {
-            Rollout = rings.Select(ring =>
+            // Only rings with a PC that lists this update.
+            Rollout = rings.Where(ring => u.Devices.Any(d => everyPc.GetValueOrDefault(d.Id) == ring.Id)).Select(ring =>
             {
                 var before = resolver.Get(ring.Settings.GateRingId!.Value)!;
                 var gate = RolloutState(c, u.Kind, u.Key, u.Kind == UpdateKinds.App ? u.AvailableVersion : null, In(before.Id), ring.Settings.GatePercent);
