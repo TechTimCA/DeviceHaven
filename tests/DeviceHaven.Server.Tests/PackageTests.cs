@@ -148,6 +148,11 @@ public sealed class PackageTests : IDisposable
         var first = Assert.Single((await CheckInAsync(pc)).Commands, c => c.Kind == CommandKinds.InstallPackage);
         Assert.DoesNotContain((await CheckInAsync(pc)).Commands, c => c.Kind == CommandKinds.InstallPackage);   // not sent twice
         await CheckInAsync(pc, [new CommandResult(first.Id, true, "Installed", DateTimeOffset.UtcNow)]);
+        var app = Assert.Single((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/apps")).GetProperty("apps").EnumerateArray());
+        Assert.Equal("approved", app.GetProperty("keepsCurrent").GetString());
+        Assert.Equal("1.0", app.GetProperty("version").GetString());
+        Assert.Equal(1, app.GetProperty("counts").GetProperty("installed").GetInt32());
+        Assert.Equal("Everyone", Assert.Single(app.GetProperty("required").EnumerateArray()).GetProperty("name").GetString());
 
         var newer = new ByteArrayContent(FakeMsi(6000, 9));
         var replaced = await _admin.PostAsync($"/api/admin/packages/{id}/file?fileName=app-1.1.msi&version=1.1", newer);

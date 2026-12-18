@@ -177,6 +177,23 @@ public sealed partial class Store
                 update.Parameters.AddWithValue("$d", deviceId.ToString());
                 kind = update.ExecuteScalar() as string;
             }
+            if (kind is CommandKinds.InstallApps or CommandKinds.UninstallApps)
+            {
+                // Each app in the job reports on its own, so one failure doesn't mark the others failed.
+                foreach (var item in result.Items ?? [])
+                {
+                    using var app = c.CreateCommand();
+                    app.Transaction = tx;
+                    app.CommandText = "UPDATE app_deployments SET status = $s, message = $m WHERE device_id = $d AND app_id = $k AND command_id = $cid";
+                    app.Parameters.AddWithValue("$s", item.Success ? "done" : "failed");
+                    app.Parameters.AddWithValue("$m", (object?)Clip(item.Message, 500) ?? DBNull.Value);
+                    app.Parameters.AddWithValue("$d", deviceId.ToString());
+                    app.Parameters.AddWithValue("$k", item.Key);
+                    app.Parameters.AddWithValue("$cid", result.Id.ToString());
+                    app.ExecuteNonQuery();
+                }
+                continue;
+            }
             if (kind is not (CommandKinds.InstallAppUpdates or CommandKinds.InstallWindowsUpdates)) continue;
 
             foreach (var item in result.Items ?? [])

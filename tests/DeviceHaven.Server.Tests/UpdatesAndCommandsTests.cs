@@ -44,10 +44,15 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         public List<string> InstalledPackages { get; } = [];
         public List<string> RemovedPackages { get; } = [];
 
+        /// <summary>Package ids whose install fails, with winget's message.</summary>
+        public HashSet<string> Failing { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         public Task<IReadOnlyList<ItemResult>> InstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct)
         {
-            InstalledPackages.AddRange(ids);
-            return Task.FromResult<IReadOnlyList<ItemResult>>(ids.Select(i => new ItemResult(i, true, "Installed")).ToList());
+            InstalledPackages.AddRange(ids.Where(i => !Failing.Contains(i)));
+            return Task.FromResult<IReadOnlyList<ItemResult>>(ids.Select(i => Failing.Contains(i)
+                ? new ItemResult(i, false, "Another installation is in progress (1618).")
+                : new ItemResult(i, true, "Installed")).ToList());
         }
 
         public Task<IReadOnlyList<ItemResult>> UninstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct)

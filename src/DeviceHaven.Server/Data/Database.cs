@@ -809,6 +809,24 @@ public sealed class Database
             refresh.ExecuteNonQuery();
         }
 
+        // Version 0.13.135: which PCs each catalog app was sent to, and how each went, like package_deployments.
+        using (var apps = connection.CreateCommand())
+        {
+            apps.CommandText = """
+                CREATE TABLE IF NOT EXISTS app_deployments (
+                    app_id     TEXT NOT NULL COLLATE NOCASE,
+                    device_id  TEXT NOT NULL,
+                    action     TEXT NOT NULL,
+                    command_id TEXT NOT NULL,
+                    at         TEXT NOT NULL,
+                    status     TEXT,
+                    message    TEXT,
+                    PRIMARY KEY (app_id, device_id)
+                );
+                """;
+            apps.ExecuteNonQuery();
+        }
+
         // Version 0.14: passkeys and recovery codes, as more ways to do two-step sign-in.
         using (var signIn = connection.CreateCommand())
         {

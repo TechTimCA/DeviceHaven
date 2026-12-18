@@ -1391,3 +1391,22 @@ dialog.gpo-setting[open] { display: flex; flex-direction: column; max-height: 92
 .gpr-section td:first-child { min-width: 190px; }
 .gpr-section td .pill { white-space: nowrap; }
 .gpr-value { overflow-wrap: break-word; min-width: 100px; max-width: 260px; }
+
+/* ---------- Apps: one list, and one app's page ---------- */
+.app-cell { display: flex; align-items: center; gap: 10px; }
+.app-cell .name { font-weight: 600; color: var(--ink); text-decoration: none; }
+.app-cell .name:hover { text-decoration: underline; }
+.app-icon { flex: none; width: 32px; height: 32px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12.5px; font-weight: 700; letter-spacing: 0.02em; color: #fff; background: #0F6CBD; }
+.app-icon.lg { width: 48px; height: 48px; border-radius: 10px; font-size: 17px; }
+.app-icon.c1 { background: #107C10; } .app-icon.c2 { background: #8764B8; } .app-icon.c3 { background: #C239B3; }
+.app-icon.c4 { background: #CA5010; } .app-icon.c5 { background: #038387; }
+.apps-table td { vertical-align: middle; }
+.apps-table .status-cell { min-width: 170px; }
+.app-head { display: flex; align-items: center; gap: 14px; }
+.app-head h1 { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.app-head h1 .pill { font-size: 12px; }
+.cmdbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.cmdbar .grow { flex: 1; }
+.app-devices td.small { max-width: 360px; }
+.card-title { font-size: 15px; font-weight: 600; padding: 14px 16px 6px; }

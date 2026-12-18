@@ -96,9 +96,15 @@ public sealed partial class Store
     {
         var payload = JsonSerializer.Serialize(new AppsPayload(apps.Select(a => new CatalogApp(a.Id, a.Name)).ToList(), requestedBy), ProtocolJson.Default.AppsPayload);
         var count = 0;
+        var action = kind == CommandKinds.UninstallApps ? "uninstall" : "install";
         foreach (var device in deviceIds)
         {
-            CreateCommand(device, kind, payload, actor);
+            var commandId = CreateCommand(device, kind, payload, actor);
+            foreach (var app in apps)
+                Execute("""
+                    INSERT INTO app_deployments (app_id, device_id, action, command_id, at) VALUES ($a, $d, $x, $c, $now)
+                    ON CONFLICT (app_id, device_id) DO UPDATE SET action = $x, command_id = $c, at = $now, status = NULL, message = NULL
+                    """, ("$a", app.Id), ("$d", device.ToString()), ("$x", action), ("$c", commandId.ToString()), ("$now", Now));
             count++;
         }
         return count;

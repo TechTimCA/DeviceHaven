@@ -292,7 +292,7 @@
   // ---------- Views ----------
 
   const titles = {
-    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps',
+    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps', app: 'App',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
@@ -304,7 +304,7 @@
     overview: 'home', reports: 'reports', groups: 'groups',
     devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'devices',
     schedules: 'devices', automations: 'devices', add: 'devices', imaging: 'devices',
-    apps: 'apps', packages: 'apps',
+    apps: 'apps', app: 'apps', packages: 'apps',
     security: 'security', defender: 'security', vulnerabilities: 'security', baselines: 'security',
     approvals: 'admin', settings: 'admin', people: 'admin', audit: 'admin', backup: 'admin',
   };
@@ -345,7 +345,7 @@
     if (view !== 'device') { closeLive(); pageDevice = null; }
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== `view-${view}`; });
     if (view !== 'gpo') gpo = null;
-    showArea(view === 'device' ? 'devices' : view === 'gpo' ? 'policies' : view);
+    showArea(view === 'device' ? 'devices' : view === 'gpo' ? 'policies' : view === 'app' ? 'apps' : view);
     // The GPO editor takes the whole width, as a resource page does in an admin center.
     if (view === 'gpo') { $('area-menu').hidden = true; $('blade').classList.add('no-menu'); }
     document.title = `${titles[view]} | DeviceHaven`;
@@ -361,7 +361,9 @@
     if (view === 'people') loadPeople();
     if (view === 'groups') loadGroups();
     if (view === 'alerts') loadAlerts();
+    if (view !== 'app') { clearTimeout(appTimer); appPage = null; }
     if (view === 'apps') loadCatalog();
+    if (view === 'app') renderAppRoute();
     if (view === 'packages') loadPackages();
     if (view === 'schedules') loadSchedules();
     if (view === 'automations') loadAutomations();
@@ -404,7 +406,7 @@
     if (!t) { box.hidden = true; return; }
     const devices = state.devices.filter((d) => !d.revoked &&
       `${d.hostname} ${d.computerName ?? ''} ${d.primaryIp ?? ''} ${d.lastIp ?? ''} ${d.osName} ${assetText(d.id)}`.toLowerCase().includes(t)).slice(0, 8);
-    const pages = Object.entries(titles).filter(([k, v]) => k !== 'device' && k !== 'gpo' && v.toLowerCase().includes(t)).slice(0, 4);
+    const pages = Object.entries(titles).filter(([k, v]) => k !== 'device' && k !== 'gpo' && k !== 'app' && v.toLowerCase().includes(t)).slice(0, 4);
     box.replaceChildren(
       ...(devices.length ? [el('div', { class: 'pop-label' }, 'Devices'), ...devices.map((d) => el('a', { class: 'pop-item', href: `#device/${d.id}`, role: 'option' },
         icon('monitor'), d.hostname, el('span', { class: 'sub' }, isOnline(d) ? 'Online' : `Seen ${ago(d.lastSeen).toLowerCase()}`)))] : []),
@@ -1994,40 +1996,249 @@
 
   // ---------- Apps ----------
 
+  // The catalog: what the Install or remove form and the suggestions offer.
   async function loadCatalog() {
     const data = state.catalog = await api('catalog');
-    const admin = canAct();
-    $('catalog').replaceChildren(...data.apps.map((a) => {
-      const self = el('input', { type: 'checkbox', class: 'switch', 'aria-label': `Self-service for ${a.name}` });
-      self.checked = a.selfService;
-      self.disabled = !admin;
-      self.addEventListener('change', async () => {
-        await api(`catalog/${encodeURIComponent(a.id)}`, { method: 'PUT', body: JSON.stringify({ selfService: self.checked }) });
-        selfLabel.textContent = self.checked ? 'In the tray' : 'Admins only';
-        toast(self.checked ? `${a.name} now appears in the tray menu on every PC (after their next check-in).` : `${a.name} is no longer offered in the tray.`, 'ok');
-      });
-      const selfLabel = el('span', {}, a.selfService ? 'In the tray' : 'Admins only');
-      return el('tr', {},
-        el('td', { class: 'name' }, a.name),
-        el('td', {}, el('code', {}, a.id)),
-        el('td', {}, a.publisher ?? '–'),
-        el('td', {}, el('label', { class: 'switch-label' }, self, selfLabel)),
-        el('td', { class: 'actions-cell' }, admin ? moreMenu([
-          { label: 'Install on PCs', icon: 'download', onclick: () => openAppJob(null, [a.id]) },
-          '-',
-          { label: 'Remove from catalog', icon: 'trash-2', danger: true, onclick: async () => {
-            if (!await ask(`Take ${a.name} out of the catalog?`, 'It stays installed on PCs that have it.', { ok: 'Remove from catalog', danger: true })) return;
-            await api(`catalog/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
-            loadCatalog();
-          } },
-        ], `Actions for ${a.name}`) : null));
-    }));
-    $('no-catalog').hidden = data.apps.length > 0;
     const have = new Set(data.apps.map((a) => a.id.toLowerCase()));
     $('cat-suggestions').replaceChildren(...data.suggestions.filter((s) => !have.has(s.id.toLowerCase())).map((s) =>
       el('button', { type: 'button', title: s.id, onclick: () => { $('lib-q').value = s.name; showLibraryApp(s.id); } }, s.name)));
     $('appjob-apps').replaceChildren(...data.apps.map((a) => el('label', {}, el('input', { type: 'checkbox', value: a.id }), a.name)));
+    refreshAppViews();
+    return data;
   }
+
+  // Whichever apps page is showing, read it again.
+  function refreshAppViews() {
+    if (!$('view-apps').hidden) loadApps();
+    if (!$('view-app').hidden && appPage) loadAppPage(false);
+  }
+
+  let appsFilter = 'all';
+  function appInitials(name) {
+    const w = name.replace(/[^A-Za-z0-9 ]/g, ' ').trim().split(/\s+/);
+    return ((w[0]?.[0] ?? '?') + (w.length > 1 ? w[1][0] : w[0]?.[1] ?? '')).toUpperCase();
+  }
+  function appIcon(a, cls = '') {
+    let h = 0;
+    for (const c of a.name) h = (h * 31 + c.charCodeAt(0)) % 6;
+    return el('span', { class: `app-icon c${h} ${cls}`.trim(), 'aria-hidden': 'true' }, appInitials(a.name));
+  }
+  function keepsPill(a) {
+    return a.keepsCurrent === 'latest'
+      ? el('span', { class: 'pill ok', title: 'PCs install the newest version from the publisher, with winget.' }, 'Always latest')
+      : el('span', { class: 'pill', title: 'Your server keeps this installer, and PCs get exactly this version.' }, 'Approved version');
+  }
+  function targetNames(list) { return list.map((t) => t.name).join(', '); }
+  function assignedCell(a) {
+    const parts = [];
+    if (a.required.length) parts.push(el('div', {}, el('span', { class: 'muted' }, 'Required: '), targetNames(a.required)));
+    if (a.available.length) parts.push(el('div', {}, el('span', { class: 'muted' }, 'Available: '), targetNames(a.available)));
+    return parts.length ? el('div', { class: 'small' }, ...parts) : el('span', { class: 'muted small' }, 'Not assigned');
+  }
+  function appStatusCell(c) {
+    const total = c.installed + c.failed + c.pending;
+    if (!total) return el('span', { class: 'muted small' }, c.removed ? `Removed from ${plural(c.removed, 'PC')}` : 'Not on any PC');
+    const seg = (cls, v) => {
+      if (!v) return null;
+      const x = el('span', { class: `seg ${cls}` });
+      x.style.flexGrow = String(v);   // CSP allows CSSOM, not style attributes
+      return x;
+    };
+    const bar = el('div', { class: 'status-bar', role: 'img', 'aria-label': `${c.installed} installed, ${c.pending} pending, ${c.failed} failed` },
+      seg('ok', c.installed), seg('wait', c.pending), seg('bad', c.failed));
+    const words = [`${c.installed} installed`];
+    if (c.pending) words.push(`${c.pending} pending`);
+    if (c.failed) words.push(`${c.failed} failed`);
+    return el('div', { class: 'status-cell' }, bar, el('span', { class: `small ${c.failed ? 'bad-text' : 'muted'}` }, words.join(' · ')));
+  }
+
+  async function loadApps() {
+    const data = await api('apps');
+    state.apps = data.apps;
+    renderApps();
+  }
+
+  function renderApps() {
+    const apps = state.apps ?? [];
+    const t = $('apps-search').value.trim().toLowerCase();
+    const counts = { all: apps.length, latest: 0, approved: 0, failed: 0 };
+    for (const a of apps) { counts[a.keepsCurrent]++; if (a.counts.failed) counts.failed++; }
+    for (const k of Object.keys(counts)) $(`appsc-${k}`).textContent = counts[k] ? String(counts[k]) : '';
+    const shown = apps.filter((a) =>
+      (appsFilter === 'all' || (appsFilter === 'failed' ? a.counts.failed > 0 : a.keepsCurrent === appsFilter)) &&
+      (!t || `${a.name} ${a.publisher ?? ''} ${a.wingetId ?? ''}`.toLowerCase().includes(t)));
+    $('apps-list').replaceChildren(...shown.map((a) => clickableRow(el('tr', {},
+      el('td', {}, el('div', { class: 'app-cell' }, appIcon(a),
+        el('div', {}, el('a', { href: `#app/${a.key}`, class: 'name' }, a.name),
+          el('div', { class: 'small muted' }, a.publisher ?? a.wingetId ?? '')))),
+      el('td', {}, keepsPill(a)),
+      el('td', {}, a.version ?? el('span', { class: 'muted' }, a.keepsCurrent === 'latest' ? 'Newest' : '–')),
+      el('td', {}, assignedCell(a)),
+      el('td', {}, appStatusCell(a.counts))), () => { location.hash = `app/${a.key}`; })));
+    $('no-apps').hidden = apps.length > 0;
+    $('no-apps-match').hidden = !apps.length || shown.length > 0;
+  }
+
+  $('apps-search').addEventListener('input', renderApps);
+  $('apps-filter').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-filter]');
+    if (!b) return;
+    appsFilter = b.dataset.filter;
+    $('apps-filter').querySelectorAll('button').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+    renderApps();
+  });
+  $('apps-upload').addEventListener('click', async () => {
+    if (!state.groups.length) { try { state.groups = await api('groups'); } catch { /* shown when signed in */ } }
+    $('pkg-new').click();
+  });
+
+  // ---------- One app: where it stands on every PC ----------
+
+  let appPage = null;     // { kind, id }
+  let appData = null;
+  let appTimer = null;
+  let appFilter = 'all';
+
+  function renderAppRoute() {
+    // The hash is #app/catalog/<winget id> or #app/package/<guid>; a winget ID has dots but no slashes.
+    const m = /^#?app\/(catalog|package)\/(.+)$/.exec(location.hash);
+    if (!m) { location.hash = 'apps'; return; }
+    const next = { kind: m[1], id: decodeURIComponent(m[2]) };
+    if (!appPage || appPage.kind !== next.kind || appPage.id !== next.id) { appFilter = 'all'; $('app-search').value = ''; setAppFilterTabs(); appData = null; }
+    appPage = next;
+    loadAppPage(true);
+  }
+
+  function setAppFilterTabs() {
+    $('app-filter').querySelectorAll('button').forEach((x) => x.setAttribute('aria-selected', String(x.dataset.filter === appFilter)));
+  }
+
+  function appUrl() { return `apps/${appPage.kind}/${encodeURIComponent(appPage.id)}`; }
+
+  async function loadAppPage(first) {
+    clearTimeout(appTimer);
+    const want = appPage;
+    let data;
+    try { data = await api(appUrl()); } catch {
+      if (first) { toast('That app isn\'t in your list any more.'); location.hash = 'apps'; }
+      return;
+    }
+    if (want !== appPage || $('view-app').hidden) return;
+    appData = data;
+    renderAppPage();
+    // While PCs are still getting it, look again every few seconds.
+    if (data.devices.some((d) => d.status === 'pending' || d.status === 'working')) appTimer = setTimeout(() => { if (!$('view-app').hidden) loadAppPage(false); }, 5000);
+  }
+
+  function appStatusPill(d) {
+    const map = {
+      installed: ['ok', 'Installed'], failed: ['bad', 'Failed'], pending: ['', 'Pending'], working: ['warn', d.detail?.startsWith('Removing') ? 'Removing' : 'Installing'],
+      removed: ['', 'Removed'], 'remove-failed': ['bad', 'Remove failed'],
+    };
+    const [cls, text] = map[d.status] ?? ['', d.status];
+    return el('span', { class: `pill ${cls}`.trim() }, text);
+  }
+
+  function renderAppPage() {
+    const { app: a, devices } = appData;
+    const admin = canAct();
+    const isCatalog = a.kind === 'catalog';
+    document.title = `${a.name} | DeviceHaven`;
+    const crumbs = [el('a', { href: '#overview' }, 'Home'), el('a', { href: '#apps' }, 'Apps'), el('a', { href: '#apps' }, 'All apps'), el('span', {}, a.name)];
+    $('crumbs').replaceChildren(...crumbs.flatMap((x, i) => (i ? [el('span', { class: 'sep', 'aria-hidden': 'true' }, '›'), x] : [x])));
+    $('app-icon').replaceWith(Object.assign(appIcon(a, 'lg'), { id: 'app-icon' }));
+    $('app-name').replaceChildren(a.name, ' ', keepsPill(a));
+    $('app-sub').textContent = isCatalog
+      ? `${a.publisher ? `${a.publisher} · ` : ''}${a.wingetId} · installs the newest version${a.version ? ` (now ${a.version})` : ''} with winget`
+      : `Version ${a.version} · uploaded ${ago(a.addedAt).toLowerCase()} by ${a.addedBy}`;
+
+    const failed = devices.filter((d) => d.status === 'failed').length;
+    const retryAll = async () => {
+      const r = await api(`${appUrl()}/retry`, { method: 'POST', body: JSON.stringify({}) });
+      toast(r.devices ? `Trying again on ${plural(r.devices, 'PC')}.` : 'Nothing to retry.', r.devices ? 'ok' : undefined);
+      loadAppPage(false);
+    };
+    const btn = (label, ico, onclick, extra = {}) => el('button', { type: 'button', class: 'btn', ...extra, onclick }, icon(ico), label);
+    const cmds = [];
+    if (isCatalog) {
+      if (admin) cmds.push(btn('Install on PCs', 'download', () => openAppJob(null, [a.wingetId])));
+      if (admin && failed) cmds.push(btn(`Retry ${plural(failed, 'failed PC')}`, 'rotate-ccw', retryAll));
+      if (admin) {
+        const self = el('input', { type: 'checkbox', class: 'switch', 'aria-label': 'Offer it in the tray' });
+        self.checked = a.available.length > 0;
+        self.addEventListener('change', async () => {
+          await api(`catalog/${encodeURIComponent(a.wingetId)}`, { method: 'PUT', body: JSON.stringify({ selfService: self.checked }) });
+          toast(self.checked ? `${a.name} now appears in the tray menu on every PC (after their next check-in).` : `${a.name} is no longer offered in the tray.`, 'ok');
+          loadAppPage(false);
+        });
+        cmds.push(el('label', { class: 'switch-label', title: 'Available: people can install it themselves from the DeviceHaven tray menu.' }, self, 'Self-service in the tray'));
+        cmds.push(el('span', { class: 'grow' }));
+        cmds.push(btn('Remove from list', 'trash-2', async () => {
+          if (!await ask(`Take ${a.name} out of your apps?`, 'It stays installed on PCs that have it.', { ok: 'Remove from list', danger: true })) return;
+          await api(`catalog/${encodeURIComponent(a.wingetId)}`, { method: 'DELETE' });
+          location.hash = 'apps';
+          loadCatalog();
+        }, { class: 'btn danger' }));
+      }
+    } else {
+      cmds.push(btn('Package details', 'package', () => showPackage(a.packageId)));
+      if (admin && failed) cmds.push(btn(`Retry ${plural(failed, 'failed PC')}`, 'rotate-ccw', retryAll));
+      if (admin) {
+        cmds.push(btn('Edit settings', 'pencil', async () => {
+          if (!state.groups.length) state.groups = await api('groups');
+          editPackage((await api(`packages/${a.packageId}`)).package);
+        }));
+        cmds.push(el('span', { class: 'grow' }));
+        cmds.push(btn('Delete', 'trash-2', async () => {
+          const p = (await api(`packages/${a.packageId}`)).package;
+          if (!await ask(`Delete ${p.name}?`, 'It stays installed on PCs that have it, but you won\'t be able to send it or remove it from here.', { ok: 'Delete package', danger: true })) return;
+          await api(`packages/${p.id}`, { method: 'DELETE' });
+          location.hash = 'apps';
+        }, { class: 'btn danger' }));
+      }
+    }
+    $('app-cmds').replaceChildren(...cmds);
+    $('app-cmds').hidden = cmds.length === 0;
+
+    const c = a.counts;
+    const stat = (label, value, cls, note) => el('div', { class: 'stat card' },
+      el('span', { class: 'label' }, label), el('span', { class: `value ${value && cls ? cls : ''}`.trim() }, String(value)), el('span', { class: 'note' }, note));
+    const assigned = [a.required.length ? `Required for ${targetNames(a.required)}` : null, a.available.length ? `Available to ${targetNames(a.available)}` : null].filter(Boolean).join(' · ');
+    $('app-stats').replaceChildren(
+      stat('Installed', c.installed, 'ok', assigned || 'Not assigned to anyone'),
+      stat('Failed', c.failed, 'bad', c.failed ? 'Open a PC below to see why' : ''),
+      stat('Pending', c.pending, '', c.pending ? 'PCs pick it up when they check in' : ''),
+      stat('Removed', c.removed, '', ''));
+
+    const t = $('app-search').value.trim().toLowerCase();
+    const shown = devices.filter((d) =>
+      (appFilter === 'all' || (appFilter === 'pending' ? d.status === 'pending' || d.status === 'working' : appFilter === 'failed' ? d.status.endsWith('failed') : d.status === appFilter)) &&
+      (!t || `${d.hostname} ${d.user ?? ''}`.toLowerCase().includes(t)));
+    $('app-devices').replaceChildren(...shown.map((d) => el('tr', {},
+      el('td', {}, el('a', { href: `#device/${d.deviceId}`, class: 'name' }, d.hostname), d.online ? null : el('span', { class: 'small muted' }, ' · offline')),
+      el('td', {}, d.user ?? el('span', { class: 'muted' }, '–')),
+      el('td', {}, appStatusPill(d)),
+      el('td', {}, d.version ?? el('span', { class: 'muted' }, '–')),
+      el('td', { class: 'small' }, d.detail ?? ''),
+      el('td', { class: 'small muted', title: d.at ? new Date(d.at).toLocaleString() : '' }, d.at ? `${ago(d.at)}${d.by ? ` by ${d.by}` : ''}` : '–'),
+      el('td', { class: 'actions-cell' }, admin && d.status === 'failed' ? el('button', { type: 'button', class: 'btn small', onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        const r = await api(`${appUrl()}/retry`, { method: 'POST', body: JSON.stringify({ deviceIds: [d.deviceId] }) });
+        toast(r.devices ? `Trying ${a.name} again on ${d.hostname}.` : 'Nothing to retry.', r.devices ? 'ok' : undefined);
+        loadAppPage(false);
+      } }, icon('rotate-ccw'), 'Retry now') : null))));
+    $('app-none').hidden = devices.length > 0;
+    $('app-none-text').textContent = isCatalog ? 'Click Install on PCs, or turn on Self-service so people can install it from the tray.' : 'Click Edit settings and pick the groups that need it.';
+  }
+
+  $('app-search').addEventListener('input', () => { if (appData) renderAppPage(); });
+  $('app-filter').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-filter]');
+    if (!b) return;
+    appFilter = b.dataset.filter;
+    setAppFilterTabs();
+    if (appData) renderAppPage();
+  });
 
   async function openAppJob(ids = null, appIds = []) {
     if (!state.catalog) await loadCatalog();
@@ -5780,6 +5991,7 @@
     $('no-packages').hidden = data.packages.length > 0;
     if (!editingPackage) resetPackageForm();
     if (openPackage) showPackage(openPackage, false);
+    refreshAppViews();
   }
 
   function groupBoxes(selected) {

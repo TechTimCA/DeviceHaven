@@ -121,6 +121,13 @@ public sealed class AppLibrary(string folder, IHttpClientFactory httpFactory, Ti
         : name.Contains(" " + q, StringComparison.OrdinalIgnoreCase) || id.Contains("." + q, StringComparison.OrdinalIgnoreCase) ? 2
         : 3;
 
+    /// <summary>The newest version the library knows for an app, or null if the list isn't here or doesn't have it.</summary>
+    public string? NewestVersion(string id)
+    {
+        try { return Latest(id)?.Version; }
+        catch (SqliteException) { return null; }
+    }
+
     /// <summary>The newest version of one app and where its manifest is.</summary>
     private (string Name, string Version, string Path)? Latest(string id)
     {

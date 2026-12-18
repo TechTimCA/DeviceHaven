@@ -111,6 +111,49 @@ public sealed class ToolsAndCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task All_apps_shows_each_app_on_each_pc_and_retries_the_ones_that_failed()
+    {
+        var agent = await EnrolledAgentAsync();
+        foreach (var (id, name) in new[] { ("VideoLAN.VLC", "VLC media player"), ("Valve.Steam", "Steam"), ("Google.Chrome", "Google Chrome"), ("Zoom.Zoom", "Zoom Workplace") })
+            await _admin.PostAsJsonAsync("/api/admin/catalog", new { id, name, selfService = id == "Zoom.Zoom" });
+        agent.Updates.Failing.Add("Valve.Steam");
+        await _admin.PostAsJsonAsync("/api/admin/catalog/jobs", new { appIds = new[] { "VideoLAN.VLC", "Valve.Steam" }, deviceIds = new[] { agent.DeviceId } });
+
+        // Sent but not picked up yet: pending.
+        var waiting = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/apps/catalog/VideoLAN.VLC");
+        Assert.Equal("pending", Assert.Single(waiting.GetProperty("devices").EnumerateArray()).GetProperty("status").GetString());
+
+        await CycleAsync(agent.Worker);
+        var apps = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/apps")).GetProperty("apps").EnumerateArray()
+            .ToDictionary(a => a.GetProperty("name").GetString()!);
+        Assert.Equal(["Google Chrome", "Steam", "VLC media player", "Zoom Workplace"], apps.Keys.Order(StringComparer.Ordinal));
+        Assert.All(apps.Values, a => Assert.Equal("latest", a.GetProperty("keepsCurrent").GetString()));
+        int Count(string app, string what) => apps[app].GetProperty("counts").GetProperty(what).GetInt32();
+        Assert.Equal(1, Count("VLC media player", "installed"));
+        Assert.Equal(1, Count("Steam", "failed"));                  // one failure doesn't fail the other app in the same job
+        Assert.Equal(1, Count("Google Chrome", "installed"));       // never sent, but it's in the PC's installed programs
+        Assert.Equal(0, Count("Zoom Workplace", "installed"));
+        Assert.Equal("Every PC", Assert.Single(apps["Zoom Workplace"].GetProperty("available").EnumerateArray()).GetProperty("name").GetString());
+
+        var steam = Assert.Single((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/apps/catalog/Valve.Steam")).GetProperty("devices").EnumerateArray());
+        Assert.Equal("failed", steam.GetProperty("status").GetString());
+        Assert.Equal("Another installation is in progress (1618).", steam.GetProperty("detail").GetString());
+        var chrome = Assert.Single((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/apps/catalog/Google.Chrome")).GetProperty("devices").EnumerateArray());
+        Assert.Equal("131.0", chrome.GetProperty("version").GetString());
+
+        // Retry: only where it failed. A technician may do it.
+        agent.Updates.Failing.Clear();
+        using var tech = _factory.CreateAdminClient(Roles.Technician);
+        var retry = await tech.PostAsJsonAsync("/api/admin/apps/catalog/Valve.Steam/retry", new { });
+        Assert.Equal(1, (await retry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("devices").GetInt32());
+        Assert.Equal(0, (await (await _admin.PostAsJsonAsync("/api/admin/apps/catalog/VideoLAN.VLC/retry", new { })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("devices").GetInt32());
+        await CycleAsync(agent.Worker);
+        steam = Assert.Single((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/apps/catalog/Valve.Steam")).GetProperty("devices").EnumerateArray());
+        Assert.Equal("installed", steam.GetProperty("status").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await _admin.GetAsync("/api/admin/apps/catalog/Nope.Nope")).StatusCode);
+    }
+
+    [Fact]
     public async Task Self_service_apps_reach_the_tray_and_install_when_asked()
     {
         var agent = await EnrolledAgentAsync();

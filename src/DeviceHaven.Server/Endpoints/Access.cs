@@ -16,6 +16,7 @@ public static partial class Access
         DeviceWork(),
         new("^/api/admin/commands/broadcast$"),
         new("^/api/admin/catalog/jobs$"),
+        new("^/api/admin/apps/(catalog/[^/]+|package/[0-9a-fA-F-]{36})/retry$"),
         new("^/api/admin/packages/[0-9a-fA-F-]{36}/jobs$"),
         new("^/api/admin/scripts/run$"),
         new("^/api/admin/updates/approve$"),

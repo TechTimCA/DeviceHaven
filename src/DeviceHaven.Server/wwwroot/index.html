@@ -926,18 +926,29 @@
       <!-- Apps -->
       <section id="view-apps" class="view" hidden>
         <div class="page-head">
-          <div><h1>Apps</h1><p>Apps you can install on any PC, silently. Type a program's name to add one. Self-service apps also appear in the tray menu on every PC.</p></div>
+          <div><h1>All apps</h1><p>Every app you manage, in one list. <strong>Always latest</strong> apps install the newest version from the publisher. <strong>Approved version</strong> apps install exactly the installer your server keeps.</p></div>
           <div class="page-actions admin-only">
             <button type="button" class="btn" id="appjob-open"><svg class="i"><use href="#i-download"/></svg>Install or remove</button>
+            <button type="button" class="btn" id="apps-upload"><svg class="i"><use href="#i-upload"/></svg>Upload an installer</button>
             <button type="button" class="btn primary" id="cat-add"><svg class="i"><use href="#i-plus"/></svg>Add app</button>
           </div>
         </div>
+        <div class="toolbar">
+          <div class="tabs" id="apps-filter" role="tablist">
+            <button type="button" role="tab" data-filter="all" aria-selected="true">All <span class="count" id="appsc-all"></span></button>
+            <button type="button" role="tab" data-filter="latest" aria-selected="false">Always latest <span class="count" id="appsc-latest"></span></button>
+            <button type="button" role="tab" data-filter="approved" aria-selected="false">Approved version <span class="count" id="appsc-approved"></span></button>
+            <button type="button" role="tab" data-filter="failed" aria-selected="false">Failed somewhere <span class="count" id="appsc-failed"></span></button>
+          </div>
+          <label class="search"><span class="sr">Search apps</span><input type="search" id="apps-search" placeholder="Search apps"></label>
+        </div>
         <div class="card">
-          <div class="table-wrap"><table>
-            <thead><tr><th>App</th><th>winget ID</th><th>Publisher</th><th>Self-service</th><th></th></tr></thead>
-            <tbody id="catalog"></tbody>
+          <div class="table-wrap"><table class="apps-table">
+            <thead><tr><th>App</th><th>Keeps current</th><th>Version</th><th>Assigned</th><th>Install status</th></tr></thead>
+            <tbody id="apps-list"></tbody>
           </table></div>
-          <div id="no-catalog" class="empty-state" hidden><svg class="i"><use href="#i-app-window"/></svg><strong>The catalog is empty</strong><span>Click Add app and type a program's name, like Chrome or 1Password.</span></div>
+          <div id="no-apps" class="empty-state" hidden><svg class="i"><use href="#i-app-window"/></svg><strong>No apps yet</strong><span>Click Add app and type a program's name, like Chrome or 1Password.</span></div>
+          <div id="no-apps-match" class="empty-state" hidden><svg class="i"><use href="#i-search"/></svg><strong>No apps match</strong><span>Try another word, or pick All.</span></div>
         </div>
         <div class="dest-form admin-only" id="catalog-drawer" hidden>
           <div class="picker">
@@ -995,6 +1006,32 @@
             <span id="appjob-sent" class="ok" hidden></span>
           </div>
         </form>
+      </section>
+
+      <section id="view-app" class="view" hidden>
+        <div class="app-head">
+          <span class="app-icon lg" id="app-icon" aria-hidden="true"></span>
+          <div><h1 id="app-name"></h1><p class="muted" id="app-sub"></p></div>
+        </div>
+        <div class="cmdbar" id="app-cmds"></div>
+        <div class="stats" id="app-stats"></div>
+        <div class="toolbar">
+          <div class="tabs" id="app-filter" role="tablist">
+            <button type="button" role="tab" data-filter="all" aria-selected="true">All PCs</button>
+            <button type="button" role="tab" data-filter="failed" aria-selected="false">Failed</button>
+            <button type="button" role="tab" data-filter="pending" aria-selected="false">Pending</button>
+            <button type="button" role="tab" data-filter="installed" aria-selected="false">Installed</button>
+          </div>
+          <label class="search"><span class="sr">Search PCs or users</span><input type="search" id="app-search" placeholder="Search PCs or users"></label>
+        </div>
+        <div class="card">
+          <h2 class="card-title">Device install status</h2>
+          <div class="table-wrap"><table class="app-devices">
+            <thead><tr><th>PC</th><th>User</th><th>Status</th><th>Version</th><th>Details</th><th>Last change</th><th></th></tr></thead>
+            <tbody id="app-devices"></tbody>
+          </table></div>
+          <div id="app-none" class="empty-state" hidden><svg class="i"><use href="#i-monitor"/></svg><strong>Not on any PC yet</strong><span id="app-none-text">Install it on PCs, or assign it to a group.</span></div>
+        </div>
       </section>
 
       <!-- Imaging -->
