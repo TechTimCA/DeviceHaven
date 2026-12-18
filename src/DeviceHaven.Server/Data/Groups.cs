@@ -273,6 +273,7 @@ public sealed partial class Store
         // Its PCs go to the default group, the groups inside it move up to where it was, and links to it go.
         cmd.CommandText = """
             UPDATE devices SET group_id = 1 WHERE group_id = $id;
+            DELETE FROM update_ring_targets WHERE kind = 'group' AND target = CAST($id AS TEXT);
             UPDATE device_groups SET parent_id = (SELECT parent_id FROM device_groups WHERE id = $id) WHERE parent_id = $id;
             DELETE FROM policy_links WHERE kind = 'group' AND target = CAST($id AS TEXT);
             DELETE FROM device_groups WHERE id = $id
@@ -307,24 +308,26 @@ public sealed partial class Store
         return (groupId, r.GetString(1), EffectivePolicy(deviceId, groupId, ReadPolicy(r.IsDBNull(2) ? null : r.GetString(2))));
     }
 
-    /// <summary>The agent settings this PC should use: the global ones plus its group's maintenance window.</summary>
+    /// <summary>The agent settings this PC should use: the global ones plus its update ring's maintenance window.</summary>
     public AgentSettings GetAgentSettingsFor(Guid deviceId) =>
-        GetAgentSettings() with { Maintenance = GetDeviceGroup(deviceId).Policy.Window };
+        GetAgentSettings() with { Maintenance = RingFor(deviceId).Ring?.Settings.Window };
 
     private static UpdatePolicy ReadPolicy(string? json) =>
         (json is null ? null : JsonSerializer.Deserialize(json, GroupJson.Default.UpdatePolicy))?.Normalize() ?? UpdatePolicy.Default;
 
     /// <summary>
-    /// Applies the PC's group policy: approves every waiting update that the
-    /// rules allow and whose delay has passed. Updates you've already decided
-    /// on (approved, installed, or failed) are left alone. Returns how many
-    /// were approved.
+    /// Applies the PC's update ring: approves every waiting update the ring installs by itself, once its wait has
+    /// passed and the ring it waits for has the update working. Virus definitions are approved as they arrive, in
+    /// every ring. Updates you've already decided on (approved, installed, failed or declined) are left alone.
+    /// Returns how many were approved.
     /// </summary>
     public int AutoApprove(Guid deviceId)
     {
-        var (groupId, groupName, policy) = GetDeviceGroup(deviceId);
-        if (policy.WindowsAuto == AutoModes.Off && policy.AppsAuto == AutoModes.Off && !policy.WindowsManaged) return 0;
-        var pilot = policy.RolloutAfter is { } after && after != groupId ? after : (long?)null;
+        var resolver = RingResolver();
+        var ring = resolver.For(deviceId, DeviceGroupId(deviceId)).Ring;
+        var settings = ring?.Settings;
+        var gate = settings?.GateRingId is { } g && resolver.Get(g) is { } before && before.Id != ring!.Id ? before : null;
+        IReadOnlyList<Guid>? gateMembers = null;
 
         var now = Time.GetUtcNow();
         var items = new List<ApprovalItem>();
@@ -340,57 +343,61 @@ public sealed partial class Store
                   AND NOT EXISTS (SELECT 1 FROM update_declines x WHERE x.kind = u.kind AND x.key = u.key)
                 """;
             cmd.Parameters.AddWithValue("$d", deviceId.ToString());
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
+            var rows = new List<(string Kind, string Key, string? Severity, string[] Categories, TimeSpan Age, string? Version)>();
+            using (var r = cmd.ExecuteReader())
+                while (r.Read())
+                {
+                    var firstSeen = r.IsDBNull(4) ? now : DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                    rows.Add((r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
+                        r.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries), now - firstSeen, r.IsDBNull(5) ? null : r.GetString(5)));
+                }
+            foreach (var (kind, key, severity, categories, age, version) in rows)
             {
-                var kind = r.GetString(0);
-                var key = r.GetString(1);
-                var severity = r.IsDBNull(2) ? null : r.GetString(2);
-                var categories = r.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries);
-                var firstSeen = r.IsDBNull(4) ? now : DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-                var age = now - firstSeen;
-                var version = r.IsDBNull(5) ? null : r.GetString(5);
-                var definitions = categories.Any(cat => cat.Contains("Definition", StringComparison.OrdinalIgnoreCase));
-
-                var allowed = (kind == UpdateKinds.Windows && Allows(policy, severity, categories, age))
-                    || (kind == UpdateKinds.App && AllowsApp(policy, key, age));
-                // Patch ring: wait until the earlier group has installed it (virus definitions never wait).
-                if (allowed && pilot is { } ring && !definitions && !RolloutState(c, kind, key, version, ring, policy.RolloutPercent).Released)
-                    allowed = false;
+                var definitions = kind == UpdateKinds.Windows && IsDefinition(categories);
+                var allowed = definitions
+                    || (settings is not null && kind == UpdateKinds.Windows && RingAllows(settings, severity, categories, age))
+                    || (settings is not null && kind == UpdateKinds.App && RingAllowsApp(settings, key, age));
+                // The ring before has to have it working first (virus definitions never wait).
+                if (allowed && !definitions && gate is not null)
+                {
+                    gateMembers ??= RingMembers(gate.Id, resolver);
+                    if (!RolloutState(c, kind, key, version, gateMembers, settings!.GatePercent).Released) allowed = false;
+                }
                 if (allowed) items.Add(new ApprovalItem(kind, key, [deviceId]));
             }
         }
 
         if (items.Count == 0) return 0;
-        var count = Approve(items, $"auto-approve ({groupName})");
+        var who = $"auto-approve ({ring?.Name ?? "virus definitions"})";
+        var count = Approve(items, who);
         if (count > 0)
-            Audit($"auto-approve ({groupName})", "updates.auto_approved", deviceId.ToString(),
-                string.Join(", ", items.Take(20).Select(i => $"{i.Kind}:{i.Key}")));
+            Audit(who, "updates.auto_approved", deviceId.ToString(), string.Join(", ", items.Take(20).Select(i => $"{i.Kind}:{i.Key}")));
         return count;
     }
 
-    /// <summary>How an update is doing in a patch ring's earlier group.</summary>
+    /// <summary>How an update is doing in the ring before.</summary>
     public sealed record RolloutGate(bool Released, int Installed, int Failed, int Tried, int Waiting);
 
     /// <summary>
-    /// Has an update gone well enough on the earlier group's PCs to move on? Yes once it installed on at least
+    /// Has an update gone well enough on the ring before's PCs to move on? Yes once it installed on at least
     /// <paramref name="percent"/>% of the PCs there that tried it (and on at least one). If no PC there needs it,
     /// it doesn't hold anything up. For apps, it's the same version that counts.
     /// </summary>
-    internal RolloutGate RolloutState(Microsoft.Data.Sqlite.SqliteConnection c, string kind, string key, string? version, long group, int percent)
+    internal RolloutGate RolloutState(Microsoft.Data.Sqlite.SqliteConnection c, string kind, string key, string? version, IReadOnlyCollection<Guid> devices, int percent)
     {
         int installed = 0, failed = 0, pending = 0, waiting = 0;
+        var ids = JsonSerializer.Serialize(devices.Select(d => d.ToString()).ToList());
         using (var cmd = c.CreateCommand())
         {
-            // The latest result per PC in that group, from the last 90 days.
+            // The latest result per PC there, from the last 90 days.
             cmd.CommandText = """
                 SELECT h.status FROM update_history h
-                JOIN devices d ON d.id = h.device_id AND d.revoked = 0 AND COALESCE(d.group_id, 1) = $g
-                WHERE h.kind = $k AND h.key = $key AND ($v IS NULL OR h.version IS NULL OR h.version = $v) AND h.at >= $since
+                WHERE h.device_id IN (SELECT value FROM json_each($ids))
+                  AND h.kind = $k AND h.key = $key AND ($v IS NULL OR h.version IS NULL OR h.version = $v) AND h.at >= $since
                   AND h.rowid = (SELECT MAX(h2.rowid) FROM update_history h2 WHERE h2.device_id = h.device_id AND h2.kind = h.kind AND h2.key = h.key
                               AND ($v IS NULL OR h2.version IS NULL OR h2.version = $v))
                 """;
-            cmd.Parameters.AddWithValue("$g", group);
+            cmd.Parameters.AddWithValue("$ids", ids);
             cmd.Parameters.AddWithValue("$k", kind);
             cmd.Parameters.AddWithValue("$key", key);
             cmd.Parameters.AddWithValue("$v", (object?)version ?? DBNull.Value);
@@ -403,11 +410,11 @@ public sealed partial class Store
             cmd.CommandText = """
                 SELECT SUM(a.status = 'approved'), COUNT(u.device_id)
                 FROM device_updates u
-                JOIN devices d ON d.id = u.device_id AND d.revoked = 0 AND COALESCE(d.group_id, 1) = $g
                 LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
-                WHERE u.kind = $k AND u.key = $key AND ($v IS NULL OR u.available_version IS NULL OR u.available_version = $v)
+                WHERE u.device_id IN (SELECT value FROM json_each($ids))
+                  AND u.kind = $k AND u.key = $key AND ($v IS NULL OR u.available_version IS NULL OR u.available_version = $v)
                 """;
-            cmd.Parameters.AddWithValue("$g", group);
+            cmd.Parameters.AddWithValue("$ids", ids);
             cmd.Parameters.AddWithValue("$k", kind);
             cmd.Parameters.AddWithValue("$key", key);
             cmd.Parameters.AddWithValue("$v", (object?)version ?? DBNull.Value);
@@ -416,25 +423,28 @@ public sealed partial class Store
         }
         var tried = installed + failed + pending;
         var released = tried == 0
-            ? waiting == 0                                   // nobody there needs it: don't hold the next group
+            ? waiting == 0                                   // nobody there needs it: don't hold the next ring
             : installed > 0 && installed * 100 >= percent * tried;
         return new RolloutGate(released, installed, failed, tried, waiting);
     }
 
-    /// <summary>For the Updates page: where each update stands in every group that waits on another.</summary>
+    /// <summary>For the Updates page: where each update stands for every ring that waits for another.</summary>
     public IReadOnlyList<UpdateGroup> WithRollout(IReadOnlyList<UpdateGroup> updates)
     {
-        var groups = ListGroups().ToDictionary(g => g.Id);
-        var rings = groups.Values.Where(g => g.Policy.RolloutAfter is { } p && p != g.Id && groups.ContainsKey(p)).ToList();
+        var resolver = RingResolver();
+        var rings = resolver.Rings.Where(r => r.Settings.GateRingId is { } p && p != r.Id && resolver.Get(p) is not null).ToList();
         if (rings.Count == 0) return updates;
+        var members = new Dictionary<long, IReadOnlyList<Guid>>();
+        var everyPc = RingOfEveryPc(resolver);
+        IReadOnlyList<Guid> In(long ring) => members.TryGetValue(ring, out var m) ? m : members[ring] = everyPc.Where(x => x.Value == ring).Select(x => x.Key).ToList();
         using var c = Db.Open();
         return updates.Select(u => u with
         {
-            Rollout = rings.Select(g =>
+            Rollout = rings.Select(ring =>
             {
-                var pilot = groups[g.Policy.RolloutAfter!.Value];
-                var gate = RolloutState(c, u.Kind, u.Key, u.Kind == UpdateKinds.App ? u.AvailableVersion : null, pilot.Id, g.Policy.RolloutPercent);
-                return new RolloutStatus(g.Id, g.Name, pilot.Id, pilot.Name, gate.Released, gate.Installed, gate.Failed, gate.Tried, gate.Waiting, g.Policy.RolloutPercent);
+                var before = resolver.Get(ring.Settings.GateRingId!.Value)!;
+                var gate = RolloutState(c, u.Kind, u.Key, u.Kind == UpdateKinds.App ? u.AvailableVersion : null, In(before.Id), ring.Settings.GatePercent);
+                return new RolloutStatus(ring.Id, ring.Name, before.Id, before.Name, gate.Released, gate.Installed, gate.Failed, gate.Tried, gate.Waiting, ring.Settings.GatePercent);
             }).ToList(),
         }).ToList();
     }
@@ -448,33 +458,12 @@ public sealed partial class Store
                             || c.Contains("Critical", StringComparison.OrdinalIgnoreCase)
                             || c.Contains("Definition", StringComparison.OrdinalIgnoreCase));
 
-    private static bool Allows(UpdatePolicy policy, string? severity, string[] categories, TimeSpan age)
-    {
-        // When only DeviceHaven installs updates, Windows no longer fetches virus definitions on its own schedule
-        // through Windows Update, so they're approved as they arrive (Defender also updates them itself).
-        if (policy.WindowsManaged && categories.Any(c => c.Contains("Definition", StringComparison.OrdinalIgnoreCase))) return true;
-        if (policy.WindowsAuto == AutoModes.Off) return false;
-        if (policy.SkipDrivers && IsDriver(categories)) return false;
-        if (policy.WindowsAuto == AutoModes.Security && !IsSecurity(severity, categories)) return false;
-        // Defender definitions come out several times a day; holding them back helps no one.
-        var definitions = categories.Any(c => c.Contains("Definition", StringComparison.OrdinalIgnoreCase));
-        return definitions || age >= TimeSpan.FromDays(policy.WindowsDelayDays);
-    }
+    /// <summary>Is the maintenance window of the PC's update ring open now? (No window means any time.)</summary>
+    public bool InMaintenanceWindow(Guid deviceId) => InMaintenanceWindow(RingFor(deviceId).Ring?.Settings);
 
-    private static bool AllowsApp(UpdatePolicy policy, string wingetId, TimeSpan age) =>
-        policy.AppsAuto switch
-        {
-            AutoModes.All => true,
-            AutoModes.Listed => (policy.AppAllowList ?? []).Contains(wingetId, StringComparer.OrdinalIgnoreCase),
-            _ => false,
-        } && age >= TimeSpan.FromDays(policy.AppDelayDays);
-
-    /// <summary>Is the PC's maintenance window open now? (No window means any time.)</summary>
-    public bool InMaintenanceWindow(Guid deviceId)
-    {
-        var window = GetDeviceGroup(deviceId).Policy.Window;
-        return window is null || window.Contains(Time.GetLocalNow().DateTime);
-    }
+    internal bool InMaintenanceWindow(RingSettings? ring) =>
+        ring?.Window is not { } window || window.Contains(Time.GetLocalNow().DateTime);
 }
 
-public sealed record RolloutStatus(long GroupId, string Group, long AfterId, string After, bool Released, int Installed, int Failed, int Tried, int Waiting, int Percent);
+/// <summary>How an update is doing in the ring a ring waits for.</summary>
+public sealed record RolloutStatus(long RingId, string Ring, long AfterId, string After, bool Released, int Installed, int Failed, int Tried, int Waiting, int Percent);

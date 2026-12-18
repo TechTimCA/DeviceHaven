@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace DeviceHaven.Server.Tests;
 
-/// <summary>Patch rings (a group waits for another), install deadlines, the compliance report, and maker driver updates.</summary>
+/// <summary>Update rings (a ring waits for another), install deadlines, the compliance report, and maker driver updates.</summary>
 public sealed class PatchRingTests : IDisposable
 {
     private const string Cumulative = "11111111-2222-3333-4444-555555555555";
@@ -32,12 +32,26 @@ public sealed class PatchRingTests : IDisposable
         return (await response.Content.ReadFromJsonAsync<EnrollResponse>())!.DeviceId;
     }
 
-    private long Group(string name, UpdatePolicy policy)
+    private long Group(string name) => Store.CreateGroup(name)!.Value;
+
+    private long DefaultRing => Store.ListRingsRaw().Single(r => r.IsDefault).Id;
+
+    /// <summary>Sets a ring's settings (and, if given, what it's assigned to).</summary>
+    private void SetRing(long id, RingSettings settings, params RingTarget[] assigned)
     {
-        var id = Store.CreateGroup(name)!.Value;
-        Store.UpdateGroup(id, name, policy.Normalize());
-        return id;
+        var ring = Store.ListRingsRaw().Single(r => r.Id == id);
+        Assert.Null(Store.SaveRing(id, new RingSave(ring.Name, ring.Description, settings, assigned.Length == 0 ? ring.Assigned : assigned), "tim"));
     }
+
+    private long Ring(string name, RingSettings settings, params RingTarget[] assigned)
+    {
+        var (id, error) = Store.CreateRing(name, null, "tim");
+        Assert.Null(error);
+        SetRing(id!.Value, settings, assigned);
+        return id.Value;
+    }
+
+    private static RingTarget ToGroup(long id) => new(RingTargetKinds.Group, id.ToString(), false);
 
     private void Report(Guid device, params WindowsUpdate[] updates) =>
         Store.SaveUpdateReport(device, new UpdateReport([], updates, _factory.Time.GetUtcNow(), false), Guid.NewGuid().ToString());
@@ -57,13 +71,14 @@ public sealed class PatchRingTests : IDisposable
             .Select(x => x.d.ApprovalStatus).FirstOrDefault();
 
     [Fact]
-    public async Task The_broad_group_waits_until_the_pilot_group_installs_the_update()
+    public async Task The_broad_ring_waits_until_the_pilot_ring_installs_the_update()
     {
-        var pilot = Group("Pilot", new UpdatePolicy(WindowsAuto: AutoModes.All));
-        Store.UpdateGroup(1, "Everyone", new UpdatePolicy(WindowsAuto: AutoModes.All, RolloutAfter: pilot, RolloutPercent: 100).Normalize());
+        var pilotGroup = Group("Pilot");
+        var pilot = Ring("Pilot", new RingSettings(Quality: QualityModes.All), ToGroup(pilotGroup));
+        SetRing(DefaultRing, new RingSettings(Quality: QualityModes.All, GateRingId: pilot, GatePercent: 100));
         var testPc = await EnrollAsync("PILOT-1");
         var officePc = await EnrollAsync("OFFICE-1");
-        Store.SetDeviceGroup(testPc, pilot);
+        Store.SetDeviceGroup(testPc, pilotGroup);
         Report(testPc, Cu);
         Report(officePc, Cu);
 
@@ -71,7 +86,7 @@ public sealed class PatchRingTests : IDisposable
         Assert.Equal(0, Store.AutoApprove(officePc));
         var rollout = Assert.Single(Store.WithRollout(Store.ListUpdateGroups()).Single(u => u.Key == Cumulative).Rollout!);
         Assert.False(rollout.Released);
-        Assert.Equal(("Everyone", "Pilot", 1), (rollout.Group, rollout.After, rollout.Waiting));
+        Assert.Equal(("Everyone", "Pilot", 1), (rollout.Ring, rollout.After, rollout.Waiting));
 
         // It failed on the pilot: still waiting.
         Assert.Equal(1, Store.AutoApprove(testPc));
@@ -90,30 +105,37 @@ public sealed class PatchRingTests : IDisposable
     [Fact]
     public async Task An_update_no_pilot_pc_needs_doesnt_hold_anyone_up()
     {
-        var pilot = Group("Pilot", new UpdatePolicy(WindowsAuto: AutoModes.All));
-        Store.UpdateGroup(1, "Everyone", new UpdatePolicy(WindowsAuto: AutoModes.All, RolloutAfter: pilot).Normalize());
+        var pilotGroup = Group("Pilot");
+        var pilot = Ring("Pilot", new RingSettings(Quality: QualityModes.All), ToGroup(pilotGroup));
+        SetRing(DefaultRing, new RingSettings(Quality: QualityModes.All, GateRingId: pilot));
         var testPc = await EnrollAsync("PILOT-1");
         var officePc = await EnrollAsync("OFFICE-1");
-        Store.SetDeviceGroup(testPc, pilot);
+        Store.SetDeviceGroup(testPc, pilotGroup);
         Report(testPc);
         Report(officePc, Cu);
         Assert.Equal(1, Store.AutoApprove(officePc));
     }
 
     [Fact]
-    public async Task Rings_must_point_at_another_group_without_going_in_a_circle()
+    public async Task A_ring_can_only_wait_for_a_ring_above_it()
     {
-        var pilot = Group("Pilot", new UpdatePolicy(WindowsAuto: AutoModes.All));
-        var put = await _admin.PutAsJsonAsync("/api/admin/groups/1", new { name = "Everyone", policy = new { windowsAuto = "all", rolloutAfter = pilot, rolloutPercent = 90, deadlineDays = 3 } });
-        Assert.Equal(HttpStatusCode.NoContent, put.StatusCode);
-        var everyone = Store.ListGroups().Single(g => g.Id == 1).Policy;
-        Assert.Equal((pilot, 90, 3), (everyone.RolloutAfter, everyone.RolloutPercent, everyone.DeadlineDays));
+        var pilot = Ring("Pilot", new RingSettings(Quality: QualityModes.All));
+        var everyone = DefaultRing;
+        var put = await _admin.PutAsJsonAsync($"/api/admin/update-rings/{everyone}",
+            new { name = "Everyone", settings = new { quality = "all", gateRingId = pilot, gatePercent = 90, qualityDeadlineDays = 3 } });
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        var saved = Store.GetRing(everyone)!.Settings;
+        Assert.Equal((pilot, 90, 3), (saved.GateRingId, saved.GatePercent, saved.QualityDeadlineDays));
 
-        var circle = await _admin.PutAsJsonAsync($"/api/admin/groups/{pilot}", new { name = "Pilot", policy = new { windowsAuto = "all", rolloutAfter = 1 } });
-        Assert.Equal(HttpStatusCode.BadRequest, circle.StatusCode);
-        Assert.Contains("circle", await circle.Content.ReadAsStringAsync(), StringComparison.Ordinal);
-        var self = await _admin.PutAsJsonAsync($"/api/admin/groups/{pilot}", new { name = "Pilot", policy = new { windowsAuto = "all", rolloutAfter = pilot } });
+        var below = await _admin.PutAsJsonAsync($"/api/admin/update-rings/{pilot}", new { name = "Pilot", settings = new { quality = "all", gateRingId = everyone } });
+        Assert.Equal(HttpStatusCode.BadRequest, below.StatusCode);
+        Assert.Contains("above it", await below.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        var self = await _admin.PutAsJsonAsync($"/api/admin/update-rings/{pilot}", new { name = "Pilot", settings = new { quality = "all", gateRingId = pilot } });
         Assert.Equal(HttpStatusCode.BadRequest, self.StatusCode);
+
+        // Everyone waits for Pilot, so it can't move above it.
+        var move = await _admin.PostAsJsonAsync($"/api/admin/update-rings/{everyone}/move", new { direction = "up" });
+        Assert.Equal(HttpStatusCode.BadRequest, move.StatusCode);
     }
 
     [Fact]
@@ -122,7 +144,7 @@ public sealed class PatchRingTests : IDisposable
         // A window that's never open now: one hour on a day that isn't today.
         var today = (int)_factory.Time.GetLocalNow().DayOfWeek;
         var window = new MaintenanceWindow([(today + 3) % 7], 3, 4);
-        Store.UpdateGroup(1, "Everyone", new UpdatePolicy(Window: window, DeadlineDays: 2).Normalize());
+        SetRing(DefaultRing, new RingSettings(Window: window, QualityDeadlineDays: 2));
         var pc = await EnrollAsync("LATE-1");
         Report(pc, Cu);
         Store.Approve([new ApprovalItem(UpdateKinds.Windows, Cumulative, [pc])], "tim");

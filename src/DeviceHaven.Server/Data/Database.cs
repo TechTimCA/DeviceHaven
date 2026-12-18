@@ -892,6 +892,32 @@ public sealed class Database
         packages.ExecuteNonQuery();
 
         MigrateAppAssignments(connection);
+
+        // 0.13.144: update rings (who gets updates when), and who each ring is for.
+        using var rings = connection.CreateCommand();
+        rings.CommandText = """
+            CREATE TABLE IF NOT EXISTS update_rings (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                description TEXT,
+                sort        INTEGER NOT NULL DEFAULT 0,
+                is_default  INTEGER NOT NULL DEFAULT 0,
+                settings    TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT,
+                updated_by  TEXT
+            );
+            CREATE TABLE IF NOT EXISTS update_ring_targets (
+                ring_id  INTEGER NOT NULL,
+                kind     TEXT NOT NULL,
+                target   TEXT NOT NULL COLLATE NOCASE,
+                excluded INTEGER NOT NULL DEFAULT 0,
+                added_at TEXT NOT NULL,
+                added_by TEXT NOT NULL,
+                PRIMARY KEY (ring_id, kind, target)
+            );
+            """;
+        rings.ExecuteNonQuery();
     }
 
     /// <summary>

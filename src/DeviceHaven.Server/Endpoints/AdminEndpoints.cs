@@ -517,6 +517,7 @@ public static class AdminEndpoints
         UploadEndpoints.MapUploadAdmin(admin);
         LibraryEndpoints.MapLibraryAdmin(admin);
         AppEndpoints.MapAppsAdmin(admin);
+        UpdateRingEndpoints.MapRingsAdmin(admin);
         BaselineEndpoints.MapBaselineAdmin(admin);
         VulnerabilityEndpoints.MapVulnerabilityAdmin(admin);
         RequestEndpoints.MapRequestAdmin(admin);
@@ -746,7 +747,7 @@ public static class AdminEndpoints
                 policy = sealedPolicy;
             }
             if (store.CreateGroup(request.Name) is not { } id) return AgentEndpoints.Error(409, "exists", "There's already a group with that name.");
-            if (policy is not null) store.UpdateGroup(id, request.Name, policy);
+            if (policy is not null) store.UpdateGroup(id, request.Name, KeepUpdateSettings(policy, UpdatePolicy.Default));
             store.Audit(Actor, "group.created", request.Name.Trim());
             return Results.Ok(new { id });
         });
@@ -766,11 +767,11 @@ public static class AdminEndpoints
                 if (error is not null) return AgentEndpoints.Error(400, "invalid_wifi", error);
                 policy = sealedPolicy;
             }
-            policy = policy.Normalize();
-            if (RolloutProblem(store, id, policy) is { } ringProblem) return AgentEndpoints.Error(400, "invalid_rollout", ringProblem);
+            // Update settings live in update rings now; the group keeps what it had (for the record), whatever is sent.
+            policy = KeepUpdateSettings(policy, existing.Policy).Normalize();
             if (!store.UpdateGroup(id, name, policy)) return AgentEndpoints.Error(409, "exists", "There's already a group with that name.");
             store.Audit(Actor, "group.policy_changed", name,
-                $"Windows {(policy.WindowsManaged ? "only through DeviceHaven, " : "")}{policy.WindowsAuto} after {policy.WindowsDelayDays}d{(policy.SkipDrivers ? ", no drivers" : "")}{(policy.RolloutAfter is { } ra ? $", after group {ra} reaches {policy.RolloutPercent}%" : "")}{(policy.DeadlineDays is { } dd ? $", deadline {dd}d" : "")}; apps {policy.AppsAuto} after {policy.AppDelayDays}d; window {policy.Window?.Describe() ?? "any time"}; " +
+                $"Windows {(policy.WindowsManaged ? "only through DeviceHaven" : "as Windows decides")}; " +
                 $"settings {policy.Settings?.Count ?? 0} + {policy.Registry?.Count ?? 0} registry; blocked programs {string.Join(", ", policy.BlockedApps ?? [])}; admins {(policy.AdminRights is { } ar ? $"only {string.Join(", ", ar.Allowed ?? [])}" : "not managed")}; browsers {(policy.Browser is { } b ? $"{(b.ChromeExtensions?.Count ?? 0) + (b.EdgeExtensions?.Count ?? 0)} extensions installed, {(b.OnlyListedExtensions ? "others blocked" : "others allowed")}, {b.BlockedSites?.Count ?? 0} sites blocked{(b.NoPasswordManager ? ", no password manager" : "")}" : "not set")}; printers {policy.Printers?.Count ?? 0}; Wi-Fi {string.Join(", ", (policy.Wifi ?? []).Select(w => w.Ssid))}; " +
                 $"certificates {string.Join(", ", (policy.Certificates ?? []).Select(c => $"{c.Subject} ({c.Store}, {c.Thumbprint[..8]})"))}; admin passwords {(policy.AdminPassword is { } a ? $"on ({a.Account}, {a.RotateDays}d)" : "off")}; remote at sign-in {(policy.RemoteAtSignIn ? "on" : "off")}");
             return Results.NoContent();
@@ -991,18 +992,13 @@ public static class AdminEndpoints
     private static string? Clip(string? s, int max) => s is null ? null : s.Length <= max ? s : s[..max];
 
     /// <summary>Only the safe kinds can be sent this way; installs go through approvals.</summary>
-    /// <summary>A patch ring must wait on another group that exists, and rings can't wait on each other in a circle.</summary>
-    internal static string? RolloutProblem(Store store, long id, UpdatePolicy policy)
+    /// <summary>A group's update settings from before update rings: kept as they were, never changed from the console.</summary>
+    internal static UpdatePolicy KeepUpdateSettings(UpdatePolicy incoming, UpdatePolicy existing) => incoming with
     {
-        if (policy.RolloutAfter is not { } after) return null;
-        if (after == id) return "A group can't wait for itself.";
-        var groups = store.ListGroups().ToDictionary(g => g.Id);
-        if (!groups.ContainsKey(after)) return "The group to wait for doesn't exist any more.";
-        var seen = new HashSet<long> { id };
-        for (long? at = after; at is { } x; at = groups.GetValueOrDefault(x)?.Policy.RolloutAfter)
-            if (!seen.Add(x)) return $"That would make the groups wait for each other in a circle ({groups[after].Name} already waits for this group).";
-        return null;
-    }
+        WindowsAuto = existing.WindowsAuto, WindowsDelayDays = existing.WindowsDelayDays, SkipDrivers = existing.SkipDrivers,
+        AppsAuto = existing.AppsAuto, AppAllowList = existing.AppAllowList, AppDelayDays = existing.AppDelayDays, Window = existing.Window,
+        RolloutAfter = existing.RolloutAfter, RolloutPercent = existing.RolloutPercent, DeadlineDays = existing.DeadlineDays,
+    };
 
     internal static (string? Payload, string? Error) BuildPayload(string kind, string? title, string? message, int? deadlineMinutes, int? forceInMinutes = null)
     {

@@ -35,7 +35,10 @@ public sealed record DeviceUpdateState(
     bool RebootPending,
     string? Error,
     IReadOnlyList<DeviceUpdateRow> Updates,
-    bool WindowsManaged = false);
+    bool WindowsManaged = false,
+    long? RingId = null,
+    string? Ring = null,
+    string? RingWhy = null);
 
 /// <summary>One update across every PC that needs it, for the Updates page.</summary>
 public sealed record UpdateGroup(
@@ -106,10 +109,11 @@ public sealed partial class Store
     /// <summary>Hands a device its waiting commands and marks them sent.</summary>
     public IReadOnlyList<AgentCommand> TakePendingCommands(Guid deviceId)
     {
-        // Update installs wait for the group's maintenance window; everything else goes straight away.
-        // With an install deadline, installs approved that long ago go ahead anyway.
-        var installsAllowed = InMaintenanceWindow(deviceId);
-        var deadline = installsAllowed ? null : GetDeviceGroup(deviceId).Policy.DeadlineDays;
+        // Update installs wait for the update ring's maintenance window; everything else goes straight away.
+        // With a deadline, installs approved that long ago go ahead anyway.
+        var ring = RingFor(deviceId).Ring?.Settings;
+        var installsAllowed = InMaintenanceWindow(ring);
+        var deadline = installsAllowed ? null : ring?.QualityDeadlineDays;
         var cutoff = deadline is { } days ? Time.GetUtcNow().AddDays(-days).ToString("O", CultureInfo.InvariantCulture) : null;
         using var c = Db.Open();
         using var tx = c.BeginTransaction();
@@ -385,7 +389,9 @@ public sealed partial class Store
                 rows.IsDBNull(7) ? null : rows.GetInt64(7), rows.GetInt64(8) != 0,
                 rows.IsDBNull(9) ? null : rows.GetString(9), rows.IsDBNull(10) ? null : rows.GetString(10)));
         }
-        return new DeviceUpdateState(scanned, reboot, error, list, GetDeviceGroup(deviceId).Policy.WindowsManaged);
+        var membership = RingFor(deviceId);
+        return new DeviceUpdateState(scanned, reboot, error, list, GetDeviceGroup(deviceId).Policy.WindowsManaged,
+            membership.Ring?.Id, membership.Ring?.Name, membership.From);
     }
 
     /// <summary>Every waiting update, grouped across the PCs that need it.</summary>

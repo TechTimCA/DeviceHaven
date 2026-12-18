@@ -305,6 +305,25 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         return (await created.Content.ReadFromJsonAsync<Dictionary<string, long>>())!["id"];
     }
 
+    /// <summary>A ring with these settings, assigned to a group.</summary>
+    private async Task<long> RingAsync(string name, object settings, long groupId)
+    {
+        var created = await _admin.PostAsJsonAsync("/api/admin/update-rings", new { name });
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var id = (await created.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("ring").GetProperty("id").GetInt64();
+        var saved = await _admin.PutAsJsonAsync($"/api/admin/update-rings/{id}",
+            new { name, settings, assigned = new[] { new { kind = "group", target = groupId.ToString(System.Globalization.CultureInfo.InvariantCulture), excluded = false } } });
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        return id;
+    }
+
+    /// <summary>Sets the settings of the Everyone ring (every PC no other ring covers).</summary>
+    private async Task SetEveryoneAsync(object settings)
+    {
+        var id = _factory.Services.GetRequiredService<Store>().ListRingsRaw().Single(r => r.IsDefault).Id;
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync($"/api/admin/update-rings/{id}", new { settings })).StatusCode);
+    }
+
     private async Task MoveAsync(Guid deviceId, long groupId) =>
         Assert.Equal(HttpStatusCode.NoContent,
             (await _admin.PutAsJsonAsync($"/api/admin/devices/{deviceId}/group", new { groupId })).StatusCode);
@@ -331,7 +350,8 @@ public sealed class UpdatesAndCommandsTests : IDisposable
     {
         var (worker, _, updates, _, deviceId) = await EnrolledAgentAsync();
         updates.Windows.Add(new(DriverUpdate, "Intel - Display - 31.0.101", null, null, ["Drivers"], 50_000_000, true));
-        var test = await CreateGroupAsync("Test PCs", new { windowsAuto = "security", skipDrivers = true });
+        var test = await CreateGroupAsync("Test PCs", new { });
+        await RingAsync("Test PCs", new { quality = "security", drivers = "off" }, test);
         await MoveAsync(deviceId, test);
 
         await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
@@ -392,7 +412,7 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         var (worker, _, updates, _, deviceId) = await EnrolledAgentAsync();
         Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsJsonAsync("/api/admin/updates/decline",
             new { items = new[] { new { kind = "windows", key = CumulativeUpdate } } })).StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PutAsJsonAsync("/api/admin/groups/1", new { policy = new { windowsAuto = "all" } })).StatusCode);
+        await SetEveryoneAsync(new { quality = "all" });
 
         await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
         await worker.RunOnceAsync(CancellationToken.None);
@@ -429,11 +449,7 @@ public sealed class UpdatesAndCommandsTests : IDisposable
     public async Task Ring_delays_hold_updates_until_they_have_been_out_long_enough()
     {
         var (worker, _, updates, _, deviceId) = await EnrolledAgentAsync();
-        var everyone = await _admin.PutAsJsonAsync("/api/admin/groups/1", new
-        {
-            policy = new { windowsAuto = "all", windowsDelayDays = 3, appsAuto = "listed", appAllowList = new[] { "7zip.7zip" }, appDelayDays = 2 },
-        });
-        Assert.Equal(HttpStatusCode.NoContent, everyone.StatusCode);
+        await SetEveryoneAsync(new { quality = "all", qualityDelayDays = 3, appsAuto = "listed", appAllowList = new[] { "7zip.7zip" }, appDelayDays = 2 });
 
         await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
         await worker.RunOnceAsync(CancellationToken.None);
@@ -457,7 +473,8 @@ public sealed class UpdatesAndCommandsTests : IDisposable
     {
         var (worker, store, updates, _, deviceId) = await EnrolledAgentAsync();
         // The test clock is Wednesday 6 pm UTC. Window: every day, 1 am to 5 am.
-        var nightly = await CreateGroupAsync("Nightly", new { window = new { days = new[] { 0, 1, 2, 3, 4, 5, 6 }, startHour = 1, endHour = 5 } });
+        var nightly = await CreateGroupAsync("Nightly", new { });
+        await RingAsync("Nightly", new { window = new { days = new[] { 0, 1, 2, 3, 4, 5, 6 }, startHour = 1, endHour = 5 } }, nightly);
         await MoveAsync(deviceId, nightly);
         await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
         await worker.RunOnceAsync(CancellationToken.None);
@@ -482,7 +499,8 @@ public sealed class UpdatesAndCommandsTests : IDisposable
     {
         var (worker, store, _, system, deviceId) = await EnrolledAgentAsync();
         var notToday = (int)DateTime.Now.AddDays(3).DayOfWeek;
-        var group = await CreateGroupAsync("Weekly", new { window = new { days = new[] { notToday }, startHour = 0, endHour = 0 } });
+        var group = await CreateGroupAsync("Weekly", new { });
+        await RingAsync("Weekly", new { window = new { days = new[] { notToday }, startHour = 0, endHour = 0 } }, group);
         await MoveAsync(deviceId, group);
         await _admin.PostAsJsonAsync($"/api/admin/devices/{deviceId}/commands",
             new { kind = CommandKinds.RequestRestart, deadlineMinutes = 60 });
