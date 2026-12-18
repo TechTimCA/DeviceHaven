@@ -97,6 +97,29 @@ main { flex: 1; min-width: 0; overflow-x: hidden; background: #FAFAFA; border-le
 .hand:hover { border-color: #C8C8C8; background: #FDFDFD; }
 .hand b { display: block; }
 
+/* Apps */
+.tabs { display: flex; gap: 26px; border-bottom: 1px solid var(--line); margin: 22px 0 16px; }
+.tabs button { border: 0; background: none; border-radius: 0; padding: 8px 0 10px; min-height: 0; color: var(--muted); font-size: 15px; position: relative; }
+.tabs button:hover { background: none; color: var(--text); }
+.tabs button.on { color: var(--text); font-weight: 600; }
+.tabs button.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; border-radius: 2px; background: var(--accent); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 16px; }
+.chips button { border-radius: 16px; padding: 4px 14px; min-height: 30px; }
+.chips button.on { background: var(--accent); border-color: var(--accent); color: #FFF; }
+.acard { display: flex; gap: 14px; align-items: flex-start; cursor: pointer; }
+.acard:hover { border-color: #C8C8C8; }
+.acard .t { flex: 1; min-width: 0; }
+.acard b { display: block; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acard .meta { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acard .act { margin-top: 10px; min-height: 32px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pill.acc { background: #EBF3FC; color: var(--accent); }
+.ibar { height: 4px; border-radius: 2px; background: #E6E6E6; overflow: hidden; width: 100%; margin-top: 6px; position: relative; }
+.ibar::before { content: ""; position: absolute; top: 0; bottom: 0; width: 35%; background: var(--accent); border-radius: 2px; animation: ibar 1.4s ease-in-out infinite; }
+@keyframes ibar { from { left: -35%; } to { left: 100%; } }
+.detail .head { margin-bottom: 18px; }
+.detail .mono { width: 64px; height: 64px; font-size: 26px; border-radius: 12px; }
+.back { margin-bottom: 14px; }
+
 /* My PC */
 .head { display: flex; align-items: flex-start; gap: 16px; }
 .head .grow { flex: 1; }
@@ -183,6 +206,7 @@ let page = window.DH_PAGE || 'home';
 let S = null;          // the last state from the tray program
 let dismissed = new Set();
 let search = '';
+let appTab = 'browse', appCat = 'all', appOpen = null;   // the Apps page: tab, category, and the app whose page is open
 
 // ---------- Talking to the tray program ----------
 const bridge = window.chrome && window.chrome.webview;
@@ -361,10 +385,13 @@ function renderWindow() {
   const nl = document.getElementById('nav-logo'); nl.replaceWith(Object.assign(logoBox(), { id: 'nav-logo' }));
   document.getElementById('nav-name').textContent = appName();
   setBadge('b-updates', s && s.restart && !s.restart.initiated ? '!' : s && s.updatesWaiting ? s.updatesWaiting : 0);
-  setBadge('b-apps', s && s.appsInProgress && s.appsInProgress.length ? s.appsInProgress.length : 0);
+  setBadge('b-apps', s ? portalApps().filter(a => appState(a) === 'installing').length : 0);
   setBadge('b-notes', s ? unseen().length : 0);
   const el = document.getElementById('page');
+  const focus = document.activeElement && document.activeElement.id, at = focus && document.activeElement.selectionStart;
   el.replaceChildren(...(PAGES[page] || PAGES.home)().filter(Boolean));
+  const again = focus && document.getElementById(focus);
+  if (again) { again.focus(); if (at != null && again.setSelectionRange) again.setSelectionRange(at, at); }
 }
 function setBadge(id, v) { const b = document.getElementById(id); b.textContent = v; b.classList.toggle('hidden', !v); }
 function unseen() { const s = st(); return (s && s.notifications || []).filter(n => Date.now() - new Date(n.createdAt) < 86400000); }
@@ -393,10 +420,12 @@ const PAGES = {
     const todo = todos();
     if (todo.length) out.push(h('h2', { text: 'Needs your attention' }), ...todo);
 
-    const apps = (s.selfService || []);
+    const apps = portalApps().filter(a => a.intent === 'available');
     if (apps.length) {
-      out.push(h('h2', {}, h('span', { class: 'grow', text: 'Apps for you' }), h('button', { class: 'link', text: 'See all apps', onclick: () => go('apps') })));
-      out.push(h('div', { class: 'grid g3' }, apps.slice(0, 3).map(appTile)));
+      // Ones not on the PC yet first, so the tiles are worth clicking.
+      const first = apps.filter(a => appState(a) !== 'installed').concat(apps.filter(a => appState(a) === 'installed'));
+      out.push(h('h2', {}, h('span', { class: 'grow', text: 'Apps for you' }), h('button', { class: 'link', text: 'See all apps', onclick: () => { appOpen = null; appTab = 'browse'; go('apps'); } })));
+      out.push(h('div', { class: 'grid g3' }, first.slice(0, 3).map(appCard)));
     }
     out.push(h('h2', { text: 'Need a hand?' }));
     out.push(h('div', { class: 'grid g3' },
@@ -408,20 +437,40 @@ const PAGES = {
 
   apps() {
     const s = st(); if (!s) return notRunning();
-    const apps = s.selfService || [];
+    const all = portalApps();
+    if (appOpen) {
+      const a = all.find(x => x.id === appOpen);
+      if (a) return appPage(a);
+      appOpen = null;
+    }
+    const installed = all.filter(a => appState(a) === 'installed');
+    const required = all.filter(a => a.intent === 'required');
+    const tabs = [['browse', 'Browse'], ['installed', `Installed (${installed.length})`], ['required', `Required by IT (${required.length})`]];
+    const list = appTab === 'installed' ? installed : appTab === 'required' ? required : all;
+    const cats = {};
+    for (const a of list) if (a.category) cats[a.category] = (cats[a.category] || 0) + 1;
+    const catNames = Object.keys(cats).sort((x, y) => cats[y] - cats[x] || x.localeCompare(y));
+    if (appCat !== 'all' && !cats[appCat]) appCat = 'all';
     const holder = h('div', {});
     function renderList() {
       const q = search.trim().toLowerCase();
-      const items = apps.filter(a => !q || a.name.toLowerCase().includes(q));
-      holder.replaceChildren(items.length ? h('div', { class: 'list' }, items.map(appRow))
-        : h('div', { class: 'card empty', text: apps.length ? 'No apps match your search.' : "Your IT team hasn't offered any apps for this PC yet." }));
+      const items = list.filter(a => (appCat === 'all' || a.category === appCat)
+        && (!q || `${a.name} ${a.publisher || ''} ${a.category || ''}`.toLowerCase().includes(q)));
+      holder.replaceChildren(items.length ? h('div', { class: 'grid g3' }, items.map(appCard))
+        : h('div', { class: 'card empty', text: q ? 'No apps match your search.'
+          : appTab === 'installed' ? "None of IT's apps are on this PC yet."
+          : appTab === 'required' ? 'IT doesn\'t require any apps on this PC.'
+          : "Your IT team hasn't offered any apps for this PC yet." }));
     }
     renderList();
-    const bar = h('div', {}, h('input', { class: 'search', type: 'search', placeholder: 'Search apps', value: search, oninput: e => { search = e.target.value; renderList(); } }));
-    bar.style.margin = '20px 0 14px';
-    const busy = s.appsInProgress || [];
-    return [h('h1', { text: 'Apps' }), h('div', { class: 'sub', text: 'Apps your IT team offers. They install in the background, so you can keep working.' }),
-      busy.length ? h('div', { class: 'note', text: 'Installing now: ' + busy.join(', ') }) : null, bar, holder];
+    const bar = h('input', { id: 'app-search', class: 'search', type: 'search', placeholder: 'Search apps', value: search, oninput: e => { search = e.target.value; renderList(); } });
+    bar.style.maxWidth = '100%';
+    const chips = catNames.length > 1 ? h('div', { class: 'chips' },
+      [['all', 'All']].concat(catNames.map(c => [c, c])).map(([k, label]) =>
+        h('button', { class: appCat === k ? 'on' : null, text: label, onclick: () => { appCat = k; render(); } }))) : null;
+    return [h('h1', { text: 'Apps' }), h('div', { class: 'sub', text: `Approved by ${orgName()}. Install what you need, no admin password. Apps install in the background, so you can keep working.` }),
+      h('div', { class: 'tabs' }, tabs.map(([k, label]) => h('button', { class: appTab === k ? 'on' : null, text: label, onclick: () => { appTab = k; appCat = 'all'; render(); } }))),
+      bar, chips || h('div', { class: 'chips' }), holder];
   },
 
   updates() {
@@ -525,14 +574,54 @@ function meter(title, pct, text, cls) {
 function helpCard(icon, title, text, onclick) {
   return h('div', { class: 'card helpc' + (onclick ? ' hand' : ''), onclick }, ic(icon, 'c-acc'), h('div', {}, h('b', { text: title }), h('span', { class: 'muted sel', text })));
 }
-function busyWith(a) { const s = st(); return (s && s.appsInProgress || []).some(n => n.toLowerCase() === a.name.toLowerCase()); }
-function appTile(a) {
-  return h('div', { class: 'card tile' }, monogram(a.name), h('div', { class: 't' }, h('b', { text: a.name }),
-    busyWith(a) ? h('span', { class: 'muted', text: 'Installing…' }) : h('button', { class: 'primary', text: 'Install', onclick: () => install(a) })));
+function portalApps() {
+  const s = st() || {};
+  if (s.apps && s.apps.length) return s.apps;
+  return (s.selfService || []).map(a => ({ id: a.id, name: a.name, intent: 'available' }));   // an older server: names only
 }
-function appRow(a) {
-  return h('div', { class: 'row' }, monogram(a.name), h('div', { class: 't' }, h('b', { text: a.name }), h('span', { class: 'muted small', text: a.id })),
-    busyWith(a) ? h('span', { class: 'muted', text: 'Installing…' }) : h('button', { class: 'primary', text: 'Install', onclick: () => install(a) }));
+function busyWith(a) { const s = st(); return (s && s.appsInProgress || []).some(n => n.toLowerCase() === a.name.toLowerCase()); }
+// installing, requested (on its way to IT), installed, failed, or null (not on this PC)
+function appState(a) {
+  const s = st() || {};
+  if (busyWith(a)) return 'installing';
+  if ((s.appsRequested || []).some(id => id.toLowerCase() === a.id.toLowerCase())) return 'requested';
+  return a.status || null;
+}
+function orgName() { return app().name || 'your IT team'; }
+function appMeta(a) { return [a.publisher, a.category].filter(Boolean).join(' · ') || (a.version ? 'Version ' + a.version : ''); }
+function appAction(a, big) {
+  const state = appState(a);
+  const installBtn = (label) => h('button', { class: 'primary', text: label, onclick: e => { e.stopPropagation(); install(a); } });
+  if (state === 'installing') { const w = h('div', {}, h('span', { class: 'muted', text: 'Installing…' }), h('div', { class: 'ibar' })); w.style.flex = '1'; return w; }
+  if (state === 'requested') return h('span', { class: 'muted', text: 'Starting soon…' });
+  if (state === 'installed') return [h('span', { class: 'state-ok' }, ic('ok'), 'Installed'), a.installedVersion && big ? h('span', { class: 'muted', text: 'Version ' + a.installedVersion }) : null];
+  if (state === 'failed') return [h('span', { class: 'pill bad', text: "Didn't install" }), installBtn('Try again')];
+  if (a.intent === 'required') return [h('span', { class: 'pill acc', text: 'Required by IT' }), big ? h('span', { class: 'muted', text: 'IT installs this for you. Nothing to do.' }) : null];
+  return installBtn('Install');
+}
+function appCard(a) {
+  return h('div', { class: 'card acard', onclick: () => { appOpen = a.id; go('apps'); } }, monogram(a.name),
+    h('div', { class: 't' }, h('b', { text: a.name, title: a.name }),
+      h('div', { class: 'meta', text: a.publisher || (a.id.startsWith('DeviceHaven.Package.') ? 'From your IT team' : '') }),
+      a.category ? h('div', { class: 'meta', text: a.category }) : null,
+      h('div', { class: 'act' }, appAction(a, false))));
+}
+function appPage(a) {
+  const rows = [
+    a.publisher ? ['Publisher', a.publisher] : null,
+    a.category ? ['Category', a.category] : null,
+    a.version ? ['Version', a.version + (a.id.startsWith('DeviceHaven.Package.') ? ' (approved by IT)' : ' (the newest)')] : null,
+    a.installedVersion ? ['On this PC', 'Version ' + a.installedVersion] : null,
+    ['Who installs it', a.intent === 'required' ? 'IT installs it on this PC, and puts it back if it goes missing.' : 'You do, when you want it. No admin password needed.'],
+  ].filter(Boolean);
+  const state = appState(a);
+  return [h('button', { class: 'link back', text: '‹ All apps', onclick: () => { appOpen = null; render(); } }),
+    h('div', { class: 'detail' },
+      h('div', { class: 'head' }, monogram(a.name), h('div', { class: 'grow' }, h('h1', { text: a.name }), h('div', { class: 'sub', text: appMeta(a) }))),
+      h('div', { class: 'card' }, h('div', { class: 'act acard' }, appAction(a, true)),
+        state === 'failed' && a.detail ? h('div', { class: 'note', text: 'What happened: ' + a.detail }) : null,
+        h('table', { class: 'info' }, rows.map(([k, v]) => h('tr', {}, h('td', { text: k }), h('td', { class: 'sel', text: v })))))),
+    h('div', { class: 'note', text: 'Need something that isn\'t here? Ask IT on the Get help page.' })];
 }
 const KIND_ICON = { message: 'chat', updates: 'sync', restart: 'sync', installing: 'apps', health: 'warn' };
 function noteRow(n) {
@@ -586,7 +675,7 @@ function renderPanel() {
 }
 
 // ---------- Start ----------
-for (const n of document.querySelectorAll('nav .item')) n.addEventListener('click', () => go(n.dataset.page));
+for (const n of document.querySelectorAll('nav .item')) n.addEventListener('click', () => { if (n.dataset.page === 'apps') appOpen = null; go(n.dataset.page); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && MODE === 'panel') send({ type: 'close' }); });
 document.addEventListener('contextmenu', e => { if (!e.target.closest('.sel')) e.preventDefault(); });
 send({ type: 'ready' });

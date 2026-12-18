@@ -66,7 +66,11 @@ public sealed partial class Store
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, name, publisher, self_service, added_at, added_by FROM app_catalog ORDER BY name COLLATE NOCASE";
+        cmd.CommandText = """
+            SELECT id, name, publisher, EXISTS (SELECT 1 FROM app_assignments a WHERE a.app_key = 'catalog/' || app_catalog.id AND a.intent = 'available'),
+                   added_at, added_by
+            FROM app_catalog ORDER BY name COLLATE NOCASE
+            """;
         using var r = cmd.ExecuteReader();
         var list = new List<CatalogEntry>();
         while (r.Read())
@@ -77,19 +81,32 @@ public sealed partial class Store
     public CatalogEntry? GetCatalogApp(string id) =>
         ListCatalog().FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
 
-    public bool AddCatalogApp(string id, string name, string? publisher, bool selfService, string actor) =>
-        Execute("""
-            INSERT INTO app_catalog (id, name, publisher, self_service, added_at, added_by) VALUES ($id, $n, $p, $s, $now, $by)
+    public bool AddCatalogApp(string id, string name, string? publisher, bool selfService, string actor)
+    {
+        var added = Execute("""
+            INSERT INTO app_catalog (id, name, publisher, self_service, added_at, added_by) VALUES ($id, $n, $p, 0, $now, $by)
             ON CONFLICT(id) DO NOTHING
-            """, ("$id", id), ("$n", name), ("$p", (object?)publisher ?? DBNull.Value), ("$s", selfService ? 1 : 0), ("$now", Now), ("$by", actor)) == 1;
+            """, ("$id", id), ("$n", name), ("$p", (object?)publisher ?? DBNull.Value), ("$now", Now), ("$by", actor)) == 1;
+        if (added) RemoveAppAssignments(CatalogKey(id));   // left over from an earlier time it was in the list
+        if (added && selfService) PutAppAssignment(CatalogKey(id), AppTargetKinds.Every, "", AppIntents.Available, actor);
+        return added;
+    }
 
-    public bool SetSelfService(string id, bool on) =>
-        Execute("UPDATE app_catalog SET self_service = $s WHERE id = $id", ("$id", id), ("$s", on ? 1 : 0)) == 1;
+    /// <summary>The older self-service switch: on makes it Available to every PC; off takes away every Available assignment.</summary>
+    public bool SetSelfService(string id, bool on, string actor = "admin")
+    {
+        if (GetCatalogApp(id) is not { } app) return false;
+        if (on) PutAppAssignment(CatalogKey(app.Id), AppTargetKinds.Every, "", AppIntents.Available, actor);
+        else Execute("DELETE FROM app_assignments WHERE app_key = $k AND intent = 'available'", ("$k", CatalogKey(app.Id)));
+        return true;
+    }
 
-    public bool RemoveCatalogApp(string id) => Execute("DELETE FROM app_catalog WHERE id = $id", ("$id", id)) == 1;
-
-    public IReadOnlyList<CatalogApp> SelfServiceApps() =>
-        ListCatalog().Where(a => a.SelfService).Select(a => new CatalogApp(a.Id, a.Name)).ToList();
+    public bool RemoveCatalogApp(string id)
+    {
+        if (GetCatalogApp(id) is not { } app) return false;
+        RemoveAppAssignments(CatalogKey(app.Id));
+        return Execute("DELETE FROM app_catalog WHERE id = $id", ("$id", id)) == 1;
+    }
 
     /// <summary>Queues an install or removal of catalog apps on each PC. Returns how many PCs got a job.</summary>
     public int QueueAppJob(string kind, IReadOnlyList<CatalogEntry> apps, IReadOnlyList<Guid> deviceIds, string actor, string? requestedBy = null)
@@ -111,22 +128,35 @@ public sealed partial class Store
     }
 
     /// <summary>
-    /// Tray requests from a PC: each app must still be in the catalog and
-    /// marked self-service, otherwise the request is refused (and logged).
+    /// Requests from the DeviceHaven app on a PC: each app must be Available (or Required) to that PC,
+    /// otherwise the request is refused (and logged). Catalog apps and your own installers both work.
     /// </summary>
     public void HandleSelfService(Guid deviceId, string hostname, IReadOnlyList<SelfServiceRequest> requests)
     {
+        var allowed = EffectiveAppsFor(deviceId).Where(e => e.Intent is AppIntents.Available or AppIntents.Required)
+            .Select(e => e.AppKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var request in requests.Take(10))
         {
             var user = Clip(request.User, 128) ?? "someone";
-            var app = PackageIds.IsValid(request.AppId) ? GetCatalogApp(request.AppId) : null;
-            if (app is not { SelfService: true })
+            var by = $"self-service ({user})";
+            if (PackageIds.IsValid(request.AppId) && PackageFromPortalId(request.AppId) is { } pid)
             {
-                Audit($"self-service ({user})", "selfservice.refused", hostname, Clip(request.AppId, 128));
+                if (allowed.Contains(PackageKey(pid)) && GetPackage(pid) is { } package)
+                {
+                    QueuePackageJob(package, install: true, [deviceId], by);
+                    Audit(by, "selfservice.install", hostname, $"{package.Name} {package.Version}");
+                }
+                else Audit(by, "selfservice.refused", hostname, Clip(request.AppId, 128));
                 continue;
             }
-            QueueAppJob(CommandKinds.InstallApps, [app], [deviceId], $"self-service ({user})", user);
-            Audit($"self-service ({user})", "selfservice.install", hostname, $"{app.Name} ({app.Id})");
+            var app = PackageIds.IsValid(request.AppId) ? GetCatalogApp(request.AppId) : null;
+            if (app is null || !allowed.Contains(CatalogKey(app.Id)))
+            {
+                Audit(by, "selfservice.refused", hostname, Clip(request.AppId, 128));
+                continue;
+            }
+            QueueAppJob(CommandKinds.InstallApps, [app], [deviceId], by, user);
+            Audit(by, "selfservice.install", hostname, $"{app.Name} ({app.Id})");
         }
     }
 

@@ -1,6 +1,6 @@
 # Software redesign: Apps, like Intune
 
-Status: **draft for review**. Nothing here is built yet. The screenshots are mockups with made-up data.
+Status: steps 1–3 are built (the All apps list, App library browsing, and Assignments), and the self-service portal is the Apps page of the DeviceHaven app on the PC. Still to come in Assignments: each Required row's *when* (as soon as possible, maintenance window, deadline) and *what users see*; today Required installs at the next check-in. The screenshots are mockups with made-up data.
 
 ## 1. The problem it solves
 

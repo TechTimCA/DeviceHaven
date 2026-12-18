@@ -982,7 +982,7 @@
               <div><dt>Restart</dt><dd>Never forced. If it needs one, the PC shows it as Restart needed.</dd></div>
             </dl>
             <p class="muted small" id="lib-note"></p>
-            <div id="lib-latest-opts"><label class="check"><input type="checkbox" id="cat-self"> Available: people can install it themselves from the DeviceHaven tray menu</label></div>
+            <div id="lib-latest-opts"><label class="check"><input type="checkbox" id="cat-self"> Available to every PC: people install it themselves from the DeviceHaven app. You can change who gets it on the app's page afterwards.</label></div>
             <fieldset class="toggles" id="lib-approved-opts" hidden><legend>Required for these groups (optional)</legend><div class="targets" id="lib-groups"></div>
               <small class="muted">It installs on every PC in them, now and later. You can change this on the app's page.</small></fieldset>
             <progress id="lib-progress" max="1" value="0" hidden></progress>
@@ -1046,6 +1046,11 @@
         </div>
         <div class="cmdbar" id="app-cmds"></div>
         <div class="stats" id="app-stats"></div>
+        <div class="card" id="app-assign-card">
+          <div class="card-head"><div><h2>Assignments</h2><p class="muted small">Who gets it and how. A group includes the groups inside it.</p></div><div class="row-actions" id="app-assign-actions"></div></div>
+          <div id="app-assign"></div>
+          <div class="card-foot muted small"><svg class="i"><use href="#i-info"/></svg><span>When two assignments meet on one PC: <strong>Excluded</strong> wins, then a PC beats its group, its group (and smart groups) beat the groups above it, and those beat Every PC. At the same level Required beats Uninstall and Available. Required and Uninstall at the same level is a conflict, and nothing is done until you fix it.</span></div>
+        </div>
         <div class="toolbar">
           <div class="tabs" id="app-filter" role="tablist">
             <button type="button" role="tab" data-filter="all" aria-selected="true">All PCs</button>

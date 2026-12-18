@@ -1,6 +1,6 @@
 # Windows app redesign: the DeviceHaven app on every PC
 
-Status: step 1 (the window, Home, My PC, tray panel, desktop icon, branding) is built; steps 2–5 to come.
+Status: step 1 (the window, Home, My PC, tray panel, desktop icon, branding) and step 2 (the Apps page: Browse, Installed and Required by IT tabs, categories, search, each app's page, install progress) are built; steps 3–5 to come.
 
 ## 1. The problem
 

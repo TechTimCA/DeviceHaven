@@ -83,6 +83,25 @@ public sealed partial class AppLibrary
         }
     }
 
+    private (IReadOnlyList<LibraryEntry> Apps, Dictionary<string, LibraryEntry> ById)? _byId;
+
+    /// <summary>A catalog app's category (its first, by name) and newest version, for the Apps page on PCs.</summary>
+    public (string? Category, string? Version) PortalFacts(string id)
+    {
+        var apps = Entries();
+        if (apps.Count == 0) return (null, null);
+        Dictionary<string, LibraryEntry> byId;
+        lock (_browseLock)
+        {
+            if (_byId is not { } cached || !ReferenceEquals(cached.Apps, apps))
+                _byId = cached = (apps, apps.GroupBy(a => a.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase));
+            byId = cached.ById;
+        }
+        if (!byId.TryGetValue(id, out var e)) return (null, null);
+        var category = e.Categories.Select(k => LibraryCategories.All.FirstOrDefault(c => c.Key == k).Name).FirstOrDefault(n => n is not null);
+        return (category, e.Version);
+    }
+
     private List<LibraryEntry> ReadEntries()
     {
         using var c = Open();

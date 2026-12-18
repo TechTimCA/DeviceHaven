@@ -267,6 +267,7 @@ public sealed class AgentWorker : BackgroundService
             s.PendingResults.RemoveAll(r => sentIds.Contains(r.Id));
             s.SelfServiceRequests.RemoveAll(r => sentRequests.Contains(r.RequestId));
             s.SelfService = response.SelfService?.Where(a => PackageIds.IsValid(a.Id)).Take(100).ToList() ?? [];
+            s.PortalApps = response.Portal?.Where(a => PackageIds.IsValid(a.Id)).Take(300).ToList() ?? [];
             s.LastInventoryHash = hash;
             s.LastInventoryAt = collectedAt;
             if (due) s.LastInventoryAgentVersion = AgentInfo.Version;

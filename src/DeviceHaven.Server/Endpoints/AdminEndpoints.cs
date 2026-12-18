@@ -390,7 +390,7 @@ public static class AdminEndpoints
 
         admin.MapPut("/catalog/{id}", (string id, CatalogUpdate request, Store store) =>
         {
-            if (!store.SetSelfService(id, request.SelfService)) return Results.NotFound();
+            if (!store.SetSelfService(id, request.SelfService, Actor!)) return Results.NotFound();
             store.Audit(Actor, request.SelfService ? "catalog.self_service_on" : "catalog.self_service_off", id);
             return Results.NoContent();
         });

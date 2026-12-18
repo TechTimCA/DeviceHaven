@@ -1406,6 +1406,24 @@ dialog.gpo-setting[open] { display: flex; flex-direction: column; max-height: 92
 .app-head { display: flex; align-items: center; gap: 14px; }
 .app-head h1 { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .app-head h1 .pill { font-size: 12px; }
+/* App assignments (Required, Available, Uninstall, Excluded) */
+.assign-sec { border-top: 1px solid var(--line); padding: 12px 20px 14px; }
+.assign-sec:first-child { border-top: 0; }
+.assign-sec > h3 { display: flex; align-items: center; gap: 8px; font-size: 14px; margin: 0 0 6px; }
+.assign-sec > h3 .muted { font-weight: 400; }
+.assign-sec table { width: 100%; table-layout: fixed; }
+.assign-sec td { padding: 6px 8px 6px 0; vertical-align: middle; overflow-wrap: anywhere; }
+.assign-sec td:first-child { width: 36%; }
+.assign-sec td:nth-child(2) { width: 22%; }
+.assign-sec td.x { width: 44px; text-align: right; }
+.assign-sec .who-in { display: flex; align-items: center; gap: 8px; font-weight: 550; }
+.assign-sec .who-in svg.i { flex: none; }
+.assign-sec .none { color: var(--muted); font-size: 13px; padding: 2px 0 6px; }
+.assign-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.assign-add select { min-width: 260px; max-width: 100%; }
+.assign-sec input.cat { width: 220px; max-width: 100%; }
+#app-assign-card .card-foot { display: flex; gap: 8px; align-items: flex-start; }
+#app-assign-card .card-foot svg.i { width: 16px; height: 16px; flex: none; margin-top: 2px; }
 .cmdbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .cmdbar .grow { flex: 1; }
 .app-devices td.small { max-width: 360px; }
@@ -1459,3 +1477,5 @@ dialog.gpo-setting[open] { display: flex; flex-direction: column; max-height: 92
 .wa-logo-field { display: flex; flex-direction: column; gap: 6px; font-weight: 560; font-size: 13.5px; }
 .wa-logo-row { display: flex; gap: 10px; align-items: center; }
 #wa-form .check span small { display: block; font-weight: 400; }
+.link-btn.add-link { display: inline-flex; align-items: center; gap: 6px; }
+.link-btn.add-link svg.i { width: 16px; height: 16px; }

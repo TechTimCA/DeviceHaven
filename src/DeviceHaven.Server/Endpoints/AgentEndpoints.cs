@@ -39,7 +39,7 @@ public static class AgentEndpoints
             return Results.Ok(result);
         }).RequireRateLimiting(EnrollRateLimit);
 
-        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses, AgentUpdateRules updates, Security.EscrowService escrow, Security.WifiSecrets wifiSecrets) =>
+        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses, AgentUpdateRules updates, Security.EscrowService escrow, Security.WifiSecrets wifiSecrets, Software.AppLibrary library) =>
         {
             var device = store.Authenticate(BearerToken(http));
             if (device is null)
@@ -108,12 +108,13 @@ public static class AgentEndpoints
             // A PC installed from an image: pre-staged group at its first inventory, then its after-install steps.
             if (request.Inventory is { } inventory) store.ApplyPrestaged(device.Id, inventory, inventory.Networks?.Select(n => n.MacAddress).OfType<string>() ?? []);
             store.AdvanceSetupRun(device.Id);
-            store.QueueAssignedPackages(device.Id);
-            var selfService = store.SelfServiceApps();
+            store.EnforceAppAssignments(device.Id);
+            var selfService = store.SelfServiceAppsFor(device.Id);
+            var portal = store.PortalAppsFor(device.Id, library.PortalFacts);
             var agentUpdate = updates.OfferFor(device.Id, request.AgentVersion);
             if (agentUpdate is null && store.AgentUpdateRequested(device.Id)) store.RequestAgentUpdate(device.Id, false);   // done (or nothing newer)
             return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id) with { ServerUrls = addresses.ForAgents() }, inventoryRequested,
-                store.TakePendingCommands(device.Id), updatesRequested, selfService, agentUpdate, escrowRequested, policy, defenderRequested, devicePolicy));
+                store.TakePendingCommands(device.Id), updatesRequested, selfService, agentUpdate, escrowRequested, policy, defenderRequested, devicePolicy, portal));
         }).WithMetadata(new RequestSizeLimitAttribute(MaxCheckInBytes));
 
         // The agent installer this server carries. Enrolled PCs only; same pinned connection as check-ins.

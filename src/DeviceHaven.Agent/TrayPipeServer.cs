@@ -113,7 +113,8 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             case TrayActions.InstallApp:
             {
                 var state = store.ReadState();
-                var app = state.SelfService.FirstOrDefault(a => string.Equals(a.Id, request.AppId, StringComparison.OrdinalIgnoreCase));
+                var app = state.SelfService.FirstOrDefault(a => string.Equals(a.Id, request.AppId, StringComparison.OrdinalIgnoreCase))
+                    ?? state.PortalApps.Where(a => string.Equals(a.Id, request.AppId, StringComparison.OrdinalIgnoreCase)).Select(a => new CatalogApp(a.Id, a.Name)).FirstOrDefault();
                 if (app is null) return new TrayReply(false, "That app isn't offered on this PC.", BuildStatus());
                 if (state.SelfServiceRequests.Count >= 5 || state.SelfServiceRequests.Any(r => string.Equals(r.AppId, app.Id, StringComparison.OrdinalIgnoreCase)))
                     return new TrayReply(false, "That request is already on its way.", BuildStatus());
@@ -158,7 +159,9 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             state.RemoteRequest,
             connected ? null : state.ConnectionProblem,
             portal ? BuildPortal(settings.App ?? WindowsAppSettings.Default, config.ServerUrl) : null,
-            (settings.App ?? WindowsAppSettings.Default).DisplayName);
+            (settings.App ?? WindowsAppSettings.Default).DisplayName,
+            portal ? state.PortalApps : null,
+            state.SelfServiceRequests.Select(r => r.AppId).ToList());
     }
 
     private PortalInfo BuildPortal(WindowsAppSettings app, string? serverUrl)

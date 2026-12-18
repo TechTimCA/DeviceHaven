@@ -63,7 +63,8 @@ public sealed record CheckInResponse(
     bool EscrowRequested = false,
     PolicyPayload? Policy = null,
     bool DefenderRequested = false,
-    DevicePolicyPayload? DevicePolicy = null);
+    DevicePolicyPayload? DevicePolicy = null,
+    IReadOnlyList<PortalApp>? Portal = null);
 
 /// <summary>
 /// A newer agent the PC should install. The agent downloads it from
@@ -79,6 +80,14 @@ public sealed record AgentUpdateOffer(string Version, string Sha256, long SizeBy
 
 /// <summary>An app people can install themselves from the tray menu.</summary>
 public sealed record CatalogApp(string Id, string Name);
+
+/// <summary>
+/// An app on the Apps page of the DeviceHaven app on the PC. Intent is "available" (people install it when they
+/// want) or "required" (IT installs it). Status is "installed", "installing", "failed" or null (not on the PC).
+/// Id is what the tray asks for: a winget id, or DeviceHaven.Package.{guid} for your own installers.
+/// </summary>
+public sealed record PortalApp(string Id, string Name, string? Publisher, string? Category, string? Version, string Intent,
+    string? Status = null, string? Detail = null, string? InstalledVersion = null);
 
 /// <summary>Someone at the PC asked for an app from the tray. The server decides whether it's allowed.</summary>
 public sealed record SelfServiceRequest(Guid RequestId, string AppId, string? User, DateTimeOffset RequestedAt);

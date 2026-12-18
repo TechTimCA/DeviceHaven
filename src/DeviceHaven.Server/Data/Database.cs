@@ -890,6 +890,44 @@ public sealed class Database
             );
             """;
         packages.ExecuteNonQuery();
+
+        MigrateAppAssignments(connection);
+    }
+
+    /// <summary>
+    /// Version 0.13.140: app assignments (Required, Available, Uninstall, Excluded) to every PC, groups, smart groups or
+    /// single PCs. The first time, self-service catalog apps become Available to every PC and package group
+    /// assignments become Required for those groups, so every PC gets what it got before.
+    /// </summary>
+    private static void MigrateAppAssignments(Microsoft.Data.Sqlite.SqliteConnection connection)
+    {
+        using var check = connection.CreateCommand();
+        check.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_assignments'";
+        var existed = Convert.ToInt64(check.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0;
+        using var create = connection.CreateCommand();
+        create.CommandText = """
+            CREATE TABLE IF NOT EXISTS app_assignments (
+                app_key  TEXT NOT NULL COLLATE NOCASE,
+                kind     TEXT NOT NULL,
+                target   TEXT NOT NULL COLLATE NOCASE,
+                intent   TEXT NOT NULL,
+                category TEXT,
+                added_at TEXT NOT NULL,
+                added_by TEXT NOT NULL,
+                PRIMARY KEY (app_key, kind, target)
+            );
+            """;
+        create.ExecuteNonQuery();
+        if (existed) return;
+        using var copy = connection.CreateCommand();
+        copy.CommandText = """
+            INSERT OR IGNORE INTO app_assignments (app_key, kind, target, intent, added_at, added_by)
+                SELECT 'catalog/' || id, 'every', '', 'available', added_at, added_by FROM app_catalog WHERE self_service = 1;
+            INSERT OR IGNORE INTO app_assignments (app_key, kind, target, intent, added_at, added_by)
+                SELECT 'package/' || a.package_id, 'group', CAST(a.group_id AS TEXT), 'required', p.updated_at, p.added_by
+                FROM package_assignments a JOIN software_packages p ON p.id = a.package_id;
+            """;
+        copy.ExecuteNonQuery();
     }
 
     /// <summary>Adds a column to an older database. True when it was added just now.</summary>

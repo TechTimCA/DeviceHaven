@@ -2036,6 +2036,8 @@
     const parts = [];
     if (a.required.length) parts.push(el('div', {}, el('span', { class: 'muted' }, 'Required: '), targetNames(a.required)));
     if (a.available.length) parts.push(el('div', {}, el('span', { class: 'muted' }, 'Available: '), targetNames(a.available)));
+    if (a.uninstall?.length) parts.push(el('div', {}, el('span', { class: 'muted' }, 'Uninstall: '), targetNames(a.uninstall)));
+    if (a.excluded?.length) parts.push(el('div', {}, el('span', { class: 'muted' }, 'Excluded: '), targetNames(a.excluded)));
     return parts.length ? el('div', { class: 'small' }, ...parts) : el('span', { class: 'muted small' }, 'Not assigned');
   }
   function appStatusCell(c) {
@@ -2167,14 +2169,6 @@
       if (admin) cmds.push(btn('Install on PCs', 'download', () => openAppJob(null, [a.wingetId])));
       if (admin && failed) cmds.push(btn(`Retry ${plural(failed, 'failed PC')}`, 'rotate-ccw', retryAll));
       if (admin) {
-        const self = el('input', { type: 'checkbox', class: 'switch', 'aria-label': 'Offer it in the tray' });
-        self.checked = a.available.length > 0;
-        self.addEventListener('change', async () => {
-          await api(`catalog/${encodeURIComponent(a.wingetId)}`, { method: 'PUT', body: JSON.stringify({ selfService: self.checked }) });
-          toast(self.checked ? `${a.name} now appears in the tray menu on every PC (after their next check-in).` : `${a.name} is no longer offered in the tray.`, 'ok');
-          loadAppPage(false);
-        });
-        cmds.push(el('label', { class: 'switch-label', title: 'Available: people can install it themselves from the DeviceHaven tray menu.' }, self, 'Self-service in the tray'));
         cmds.push(el('span', { class: 'grow' }));
         cmds.push(btn('Remove from list', 'trash-2', async () => {
           if (!await ask(`Take ${a.name} out of your apps?`, 'It stays installed on PCs that have it.', { ok: 'Remove from list', danger: true })) return;
@@ -2206,7 +2200,8 @@
     const c = a.counts;
     const stat = (label, value, cls, note) => el('div', { class: 'stat card' },
       el('span', { class: 'label' }, label), el('span', { class: `value ${value && cls ? cls : ''}`.trim() }, String(value)), el('span', { class: 'note' }, note));
-    const assigned = [a.required.length ? `Required for ${targetNames(a.required)}` : null, a.available.length ? `Available to ${targetNames(a.available)}` : null].filter(Boolean).join(' · ');
+    const assigned = [a.required.length ? `Required for ${targetNames(a.required)}` : null, a.available.length ? `Available to ${targetNames(a.available)}` : null,
+      a.uninstall?.length ? `Uninstall for ${targetNames(a.uninstall)}` : null].filter(Boolean).join(' · ');
     $('app-stats').replaceChildren(
       stat('Installed', c.installed, 'ok', assigned || 'Not assigned to anyone'),
       stat('Failed', c.failed, 'bad', c.failed ? 'Open a PC below to see why' : ''),
@@ -2231,7 +2226,136 @@
         loadAppPage(false);
       } }, icon('rotate-ccw'), 'Retry now') : null))));
     $('app-none').hidden = devices.length > 0;
-    $('app-none-text').textContent = isCatalog ? 'Click Install on PCs, or turn on Self-service so people can install it from the tray.' : 'Click Edit settings and pick the groups that need it.';
+    $('app-none-text').textContent = 'Add an assignment above: Required installs it by itself, Available lets people install it from the DeviceHaven app.';
+    // The page refreshes itself while PCs are installing; don't redraw under someone picking or typing.
+    if (assignFor !== appData.app.key || !$('app-assign-card').contains(document.activeElement)) renderAssignments();
+  }
+
+  // ---------- Assignments: Required, Available, Uninstall, Excluded ----------
+  const ASSIGN_INTENTS = [
+    { key: 'required', title: 'Required', text: 'installs by itself, and again if someone removes it', icon: 'download' },
+    { key: 'available', title: 'Available', text: 'shows in the DeviceHaven app on the PC; people install it when they want', icon: 'app-window' },
+    { key: 'uninstall', title: 'Uninstall', text: 'removed, and kept off', icon: 'trash-2' },
+    { key: 'excluded', title: 'Excluded', text: 'never gets any of the above', icon: 'ban' },
+  ];
+  const ASSIGN_KIND_ICON = { every: 'layers', group: 'folder', smart: 'filter', device: 'monitor' };
+  let assignDraft = null;     // the app's assignments while you change them (null: as saved)
+  let assignFor = null;       // the app the draft belongs to
+  let assignAdding = null;    // the section with its "add" picker open
+  let assignTargets = null;   // groups, smart groups and PCs for the picker
+
+  function savedAssignments(a) {
+    return ASSIGN_INTENTS.flatMap((i) => (a[i.key] ?? []).map((t) => ({ intent: i.key, kind: t.kind, target: t.id ?? '', name: t.name, pcs: t.pcs, category: t.category ?? '' })));
+  }
+
+  async function loadAssignTargets() {
+    if (!assignTargets) {
+      const [groups, smart, devices] = await Promise.all([api('groups'), api('smart-groups').catch(() => []), state.devices?.length ? state.devices : api('devices')]);
+      assignTargets = { groups, smart, devices };
+    }
+    return assignTargets;
+  }
+
+  // Groups in tree order, each with how deep it is.
+  function groupsInOrder(groups) {
+    const ids = new Set(groups.map((g) => g.id));
+    const out = [];
+    const walk = (parent, depth) => groups.filter((g) => (parent === null ? g.parentId == null || !ids.has(g.parentId) : g.parentId === parent))
+      .sort((x, y) => (x.sort ?? 0) - (y.sort ?? 0) || x.name.localeCompare(y.name))
+      .forEach((g) => { out.push({ g, depth }); walk(g.id, depth + 1); });
+    walk(null, 0);
+    return out;
+  }
+
+  function assignmentsChanged(list) {
+    assignDraft = list;
+    renderAssignments();
+  }
+
+  function renderAssignments() {
+    const a = appData.app;
+    if (assignFor !== a.key) { assignFor = a.key; assignDraft = null; assignAdding = null; }
+    const admin = canAct();
+    const list = assignDraft ?? savedAssignments(a);
+    const sections = ASSIGN_INTENTS.map((i) => {
+      const rows = list.filter((x) => x.intent === i.key);
+      const body = rows.length ? el('table', {}, el('tbody', {}, ...rows.map((x) => el('tr', {},
+        el('td', {}, el('span', { class: 'who-in' }, icon(ASSIGN_KIND_ICON[x.kind] ?? 'monitor'), x.name)),
+        el('td', { class: 'muted small' }, x.pcs == null ? 'New: saved when you click Save' : x.kind === 'device' ? '1 PC' : plural(x.pcs, 'PC')),
+        i.key === 'available' ? el('td', {}, admin ? (() => {
+          const input = el('input', { type: 'text', class: 'cat', maxlength: '40', value: x.category ?? '', placeholder: 'Category on the PC (optional)', 'aria-label': `Category for ${x.name}` });
+          input.addEventListener('input', () => {
+            if (!assignDraft) { assignDraft = list; }
+            x.category = input.value;
+            renderAssignActions();
+          });
+          return input;
+        })() : el('span', { class: 'small muted' }, x.category || '')) : el('td', {}),
+        el('td', { class: 'x' }, admin ? el('button', { type: 'button', class: 'btn icon', title: `Remove ${x.name}`, 'aria-label': `Remove ${x.name}`,
+          onclick: () => assignmentsChanged(list.filter((y) => y !== x)) }, icon('x')) : null)))))
+        : el('div', { class: 'none' }, 'None');
+      return el('div', { class: 'assign-sec', 'data-intent': i.key }, el('h3', {}, icon(i.icon), i.title, el('span', { class: 'muted' }, ` ${i.text}`)), body,
+        admin ? assignAddRow(i.key, list) : null);
+    });
+    $('app-assign').replaceChildren(...sections);
+    renderAssignActions();
+  }
+
+  function renderAssignActions() {
+    const dirty = assignDraft !== null;
+    $('app-assign-actions').replaceChildren(...(dirty ? [
+      el('button', { type: 'button', class: 'btn', onclick: () => { assignDraft = null; assignAdding = null; renderAssignments(); } }, 'Discard changes'),
+      el('button', { type: 'button', class: 'btn primary', id: 'app-assign-save', onclick: saveAssignments }, icon('check'), 'Save assignments'),
+    ] : []));
+  }
+
+  function assignAddRow(intent, list) {
+    if (assignAdding !== intent) {
+      return el('div', { class: 'assign-add' }, el('button', { type: 'button', class: 'link-btn add-link', onclick: async () => {
+        await loadAssignTargets();
+        assignAdding = intent;
+        renderAssignments();
+        document.querySelector(`.assign-sec[data-intent="${intent}"] select`)?.focus();
+      } }, icon('plus'), 'Add group, smart group or PC'));
+    }
+    const t = assignTargets;
+    const scoped = !!state.me?.groups;
+    const used = new Set(list.map((x) => `${x.kind}:${x.target}`));
+    const opt = (value, label) => el('option', { value, disabled: used.has(value) ? '' : null }, label + (used.has(value) ? ' (already assigned)' : ''));
+    const pick = el('select', { 'aria-label': 'Who to assign it to' },
+      el('option', { value: '' }, 'Pick a group, smart group or PC…'),
+      scoped ? null : el('optgroup', { label: 'Everyone' }, opt('every:', 'Every PC')),
+      t.groups.length ? el('optgroup', { label: 'Groups (with the groups inside them)' }, ...groupsInOrder(t.groups).map(({ g, depth }) => opt(`group:${g.id}`, `${'\u00a0\u00a0\u00a0'.repeat(depth)}${g.name}`))) : null,
+      !scoped && t.smart.length ? el('optgroup', { label: 'Smart groups' }, ...t.smart.map((g) => opt(`smart:${g.id}`, g.name))) : null,
+      t.devices.length ? el('optgroup', { label: 'PCs' }, ...[...t.devices].sort((x, y) => x.hostname.localeCompare(y.hostname)).map((d) => opt(`device:${d.id}`, d.hostname))) : null);
+    const add = () => {
+      if (!pick.value) { pick.focus(); return; }
+      const [kind, target] = [pick.value.slice(0, pick.value.indexOf(':')), pick.value.slice(pick.value.indexOf(':') + 1)];
+      const name = pick.selectedOptions[0].textContent.trim();
+      assignAdding = null;
+      assignmentsChanged([...list, { intent, kind, target, name, pcs: null, category: '' }]);
+    };
+    pick.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    return el('div', { class: 'assign-add' }, pick,
+      el('button', { type: 'button', class: 'btn primary', onclick: add }, 'Add'),
+      el('button', { type: 'button', class: 'btn', onclick: () => { assignAdding = null; renderAssignments(); } }, 'Cancel'));
+  }
+
+  async function saveAssignments() {
+    const list = assignDraft ?? [];
+    const save = $('app-assign-save');
+    if (save) save.disabled = true;
+    try {
+      const r = await api(`${appUrl()}/assignments`, { method: 'PUT', body: JSON.stringify({
+        assignments: list.map((x) => ({ intent: x.intent, kind: x.kind, target: x.target, category: x.category?.trim() || null })) }) });
+      assignDraft = null;
+      assignAdding = null;
+      toast('Assignments saved. PCs pick up the change at their next check-in.', 'ok');
+      if (r?.app) appData.app = r.app;
+      loadAppPage(false);
+    } catch {
+      if (save) save.disabled = false;
+    }
   }
 
   $('app-search').addEventListener('input', () => { if (appData) renderAppPage(); });
@@ -8250,7 +8374,7 @@
     'backup.restore_started': ['Started restoring a backup', 'rotate-ccw'], 'backup.restored': ['Restored a backup', 'rotate-ccw'],
     'backup.schedule_changed': ['Changed scheduled backups', 'calendar-clock'], 'bitlocker.key_viewed': ['Viewed a BitLocker recovery key', 'eye'],
     'catalog.added': ['Added an app to the catalog', 'plus'], 'catalog.removed': ['Took an app out of the catalog', 'trash-2'],
-    'catalog.self_service_off': ['Stopped offering an app in the tray', 'app-window'], 'catalog.self_service_on': ['Offered an app in the tray', 'app-window'],
+    'catalog.self_service_off': ['Stopped offering an app to every PC', 'app-window'], 'catalog.self_service_on': ['Made an app Available to every PC', 'app-window'], 'apps.assignments': ['Changed an app\'s assignments', 'app-window'],
     'device.enrolled': ['A PC enrolled', 'monitor'], 'device.group_changed': ['Moved a PC to another group', 'layers'], 'device.revoked': ['Removed a PC', 'trash-2'],
     'device.wake': ['Sent a wake-up', 'power'], 'enroll.rejected': ['Refused a PC\'s enrolment', 'circle-alert'], 'enrollment_code.created': ['Created an enrolment code', 'key-round'],
     'group.created': ['Created a group', 'layers'], 'group.deleted': ['Deleted a group', 'trash-2'], 'group.policy_changed': ['Changed a group\'s rules', 'layers'],
@@ -8271,7 +8395,7 @@
     'schedule.created': ['Made a scheduled job', 'calendar-clock'], 'schedule.deleted': ['Deleted a scheduled job', 'trash-2'], 'schedule.ran': ['A scheduled job ran', 'calendar-clock'],
     'schedule.run_now': ['Ran a scheduled job now', 'play'], 'schedule.updated': ['Changed a scheduled job', 'calendar-clock'],
     'script.changed': ['Changed a script', 'square-terminal'], 'script.created': ['Saved a new script', 'square-terminal'], 'script.deleted': ['Deleted a script', 'trash-2'],
-    'script.run': ['Ran a script', 'square-terminal'], 'selfservice.install': ['Installed an app from the tray', 'app-window'], 'selfservice.refused': ['A tray install was refused', 'circle-alert'],
+    'script.run': ['Ran a script', 'square-terminal'], 'selfservice.install': ['Installed an app someone picked on their PC', 'app-window'], 'selfservice.refused': ['An app someone picked on their PC was refused', 'circle-alert'],
     'server.internet_address': ['Changed the internet address', 'settings'], 'settings.agent.changed': ['Changed agent settings', 'settings'],
     'setup.bad_code': ['Someone entered a wrong setup code', 'circle-alert'], 'signin.code_failed': ['Wrong two-step code', 'circle-alert'], 'signin.failed': ['Wrong password', 'circle-alert'],
     'signin.locked': ['Account locked after wrong passwords', 'lock'], 'signin.ok': ['Signed in', 'user'],

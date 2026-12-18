@@ -67,7 +67,7 @@ public sealed partial class Store
     private const string PackageColumns = """
         p.id, p.name, p.version, p.file_name, p.kind, p.sha256, p.size, p.install_args, p.uninstall_args, p.detect_name,
         p.timeout_minutes, p.added_at, p.added_by, p.updated_at,
-        (SELECT group_concat(group_id) FROM package_assignments a WHERE a.package_id = p.id),
+        (SELECT group_concat(target) FROM app_assignments a WHERE a.app_key = 'package/' || p.id AND a.kind = 'group' AND a.intent = 'required'),
         (SELECT COUNT(*) FROM package_deployments x JOIN commands c ON c.id = x.command_id WHERE x.package_id = p.id AND x.action = 'install' AND x.version = p.version AND c.status = 'done'),
         (SELECT COUNT(*) FROM package_deployments x JOIN commands c ON c.id = x.command_id WHERE x.package_id = p.id AND c.status = 'failed'),
         (SELECT COUNT(*) FROM package_deployments x JOIN commands c ON c.id = x.command_id WHERE x.package_id = p.id AND c.status IN ('pending', 'sent'))
@@ -168,6 +168,7 @@ public sealed partial class Store
     public bool DeletePackage(Guid id) =>
         Execute("""
             DELETE FROM package_assignments WHERE package_id = $id;
+            DELETE FROM app_assignments WHERE app_key = 'package/' || $id;
             DELETE FROM package_deployments WHERE package_id = $id;
             DELETE FROM software_packages WHERE id = $id
             """, ("$id", id.ToString())) > 0;
@@ -184,22 +185,28 @@ public sealed partial class Store
         cmd.Parameters.AddWithValue("$now", Now);
     }
 
-    private static void SetAssignments(SqliteConnection c, SqliteTransaction tx, Guid id, IReadOnlyList<long> groupIds)
+    /// <summary>The package's groups as Required assignments (the package settings' "Installs on its own in"). Its other assignments stay.</summary>
+    private void SetAssignments(SqliteConnection c, SqliteTransaction tx, Guid id, IReadOnlyList<long> groupIds)
     {
         using (var clear = c.CreateCommand())
         {
             clear.Transaction = tx;
-            clear.CommandText = "DELETE FROM package_assignments WHERE package_id = $id";
-            clear.Parameters.AddWithValue("$id", id.ToString());
+            clear.CommandText = "DELETE FROM app_assignments WHERE app_key = $k AND kind = 'group' AND intent = 'required'";
+            clear.Parameters.AddWithValue("$k", PackageKey(id));
             clear.ExecuteNonQuery();
         }
         foreach (var group in groupIds.Distinct().Take(100))
         {
             using var add = c.CreateCommand();
             add.Transaction = tx;
-            add.CommandText = "INSERT INTO package_assignments (package_id, group_id) SELECT $id, id FROM device_groups WHERE id = $g";
-            add.Parameters.AddWithValue("$id", id.ToString());
+            add.CommandText = """
+                INSERT INTO app_assignments (app_key, kind, target, intent, added_at, added_by)
+                SELECT $k, 'group', CAST(id AS TEXT), 'required', $now, 'package settings' FROM device_groups WHERE id = $g
+                ON CONFLICT (app_key, kind, target) DO UPDATE SET intent = 'required'
+                """;
+            add.Parameters.AddWithValue("$k", PackageKey(id));
             add.Parameters.AddWithValue("$g", group);
+            add.Parameters.AddWithValue("$now", Now);
             add.ExecuteNonQuery();
         }
     }
@@ -225,34 +232,6 @@ public sealed partial class Store
         var commandId = CreateCommand(deviceId, CommandKinds.InstallPackage, JsonSerializer.Serialize(ToPayload(package), ProtocolJson.Default.PackagePayload), actor);
         RecordDeployment(package, deviceId, "install", commandId);
         return commandId;
-    }
-
-    /// <summary>
-    /// Packages assigned to this PC's group that it doesn't have yet (or has an older
-    /// version of) are queued for it. Called at every check-in, so new PCs in the group
-    /// and new versions are picked up without anyone clicking anything.
-    /// </summary>
-    public void QueueAssignedPackages(Guid deviceId)
-    {
-        List<Guid> due;
-        using (var c = Db.Open())
-        using (var cmd = c.CreateCommand())
-        {
-            cmd.CommandText = """
-                SELECT p.id FROM software_packages p
-                JOIN package_assignments a ON a.package_id = p.id
-                JOIN devices d ON COALESCE(d.group_id, 1) = a.group_id AND d.id = $d AND d.revoked = 0
-                LEFT JOIN package_deployments x ON x.package_id = p.id AND x.device_id = d.id
-                WHERE x.device_id IS NULL OR (x.action = 'install' AND x.version <> p.version)
-                """;
-            cmd.Parameters.AddWithValue("$d", deviceId.ToString());
-            using var r = cmd.ExecuteReader();
-            due = [];
-            while (r.Read()) due.Add(Guid.Parse(r.GetString(0)));
-        }
-        foreach (var id in due)
-            if (GetPackage(id) is { } package)
-                QueuePackageJob(package, install: true, [deviceId], "group assignment");
     }
 
     private void RecordDeployment(SoftwarePackage package, Guid deviceId, string action, Guid commandId) =>

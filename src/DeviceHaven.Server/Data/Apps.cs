@@ -3,8 +3,11 @@ using DeviceHaven.Shared;
 
 namespace DeviceHaven.Server.Data;
 
-/// <summary>Who an app is assigned to: a group, or every PC.</summary>
-public sealed record AppTarget(string Kind, long? Id, string Name);
+/// <summary>
+/// One of an app's assignments: who (Kind every, group, smart or device, with its Id), their name, how many PCs it
+/// covers before the who-wins rules, and for Available, the category on the PC's Apps page.
+/// </summary>
+public sealed record AppTarget(string Kind, string? Id, string Name, int Pcs = 0, string? Category = null);
 
 /// <summary>How many PCs have an app, failed it, are still getting it, or had it removed.</summary>
 public sealed record AppCounts(int Installed, int Failed, int Pending, int Removed);
@@ -27,7 +30,9 @@ public sealed record ManagedApp(
     IReadOnlyList<AppTarget> Available,
     AppCounts Counts,
     DateTimeOffset AddedAt,
-    string AddedBy);
+    string AddedBy,
+    IReadOnlyList<AppTarget>? Uninstall = null,
+    IReadOnlyList<AppTarget>? Excluded = null);
 
 /// <summary>Where an app stands on one PC, in words.</summary>
 public sealed record AppDeviceStatus(
@@ -61,7 +66,7 @@ public sealed partial class Store
 {
     private sealed record PcFacts(Guid Id, string Hostname, long GroupId, DateTimeOffset? LastSeen, string? User, IReadOnlyList<InstalledApp> Programs);
 
-    private sealed record Sent(Guid DeviceId, string Action, string Version, string CommandStatus, string? ItemStatus, string? Message,
+    internal sealed record Sent(Guid DeviceId, string Action, string Version, string CommandStatus, string? ItemStatus, string? Message,
         DateTimeOffset At, DateTimeOffset? CompletedAt, string By);
 
     /// <summary>Every app you manage: catalog apps and packages, in one list.</summary>
@@ -69,11 +74,12 @@ public sealed partial class Store
     {
         var pcs = AppPcs();
         var tree = GroupTree();
+        var resolver = AppResolver();
         var list = new List<ManagedApp>();
         foreach (var a in ListCatalog())
-            list.Add(CatalogApp(a, pcs, newestVersion));
+            list.Add(CatalogApp(a, pcs, newestVersion, tree, resolver));
         foreach (var p in ListPackages())
-            list.Add(PackageApp(p, pcs, tree));
+            list.Add(PackageApp(p, pcs, tree, resolver));
         return list.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
@@ -81,7 +87,9 @@ public sealed partial class Store
     {
         if (GetCatalogApp(id) is not { } entry) return null;
         var pcs = AppPcs();
-        return (CatalogApp(entry, pcs, newestVersion), CatalogDevices(entry, pcs));
+        var tree = GroupTree();
+        var resolver = AppResolver();
+        return (CatalogApp(entry, pcs, newestVersion, tree, resolver), CatalogDevices(entry, pcs, resolver));
     }
 
     public (ManagedApp App, IReadOnlyList<AppDeviceStatus> Devices)? GetPackageAppStatus(Guid id)
@@ -89,22 +97,39 @@ public sealed partial class Store
         if (GetPackage(id) is not { } package) return null;
         var pcs = AppPcs();
         var tree = GroupTree();
-        return (PackageApp(package, pcs, tree), PackageDevices(package, pcs, tree));
+        var resolver = AppResolver();
+        return (PackageApp(package, pcs, tree, resolver), PackageDevices(package, pcs, resolver));
     }
 
-    private ManagedApp CatalogApp(CatalogEntry a, IReadOnlyList<PcFacts> pcs, Func<string, string?>? newestVersion)
+    private ManagedApp CatalogApp(CatalogEntry a, IReadOnlyList<PcFacts> pcs, Func<string, string?>? newestVersion, GroupTree tree, AppResolver resolver)
     {
-        var devices = CatalogDevices(a, pcs);
-        return new ManagedApp($"{AppKinds.Catalog}/{a.Id}", AppKinds.Catalog, a.Name, a.Publisher, "latest", newestVersion?.Invoke(a.Id), a.Id, null,
-            [], a.SelfService ? [new AppTarget("every", null, "Every PC")] : [], Count(devices), a.AddedAt, a.AddedBy);
+        var devices = CatalogDevices(a, pcs, resolver);
+        var t = Targets(CatalogKey(a.Id), pcs, tree, resolver);
+        return new ManagedApp(CatalogKey(a.Id), AppKinds.Catalog, a.Name, a.Publisher, "latest", newestVersion?.Invoke(a.Id), a.Id, null,
+            t[AppIntents.Required], t[AppIntents.Available], Count(devices), a.AddedAt, a.AddedBy, t[AppIntents.Uninstall], t[AppIntents.Excluded]);
     }
 
-    private ManagedApp PackageApp(SoftwarePackage p, IReadOnlyList<PcFacts> pcs, GroupTree tree)
+    private ManagedApp PackageApp(SoftwarePackage p, IReadOnlyList<PcFacts> pcs, GroupTree tree, AppResolver resolver)
     {
-        var devices = PackageDevices(p, pcs, tree);
-        var required = p.GroupIds.Select(g => new AppTarget("group", g, tree.Get(g)?.Name ?? "(deleted group)")).ToList();
-        return new ManagedApp($"{AppKinds.Package}/{p.Id}", AppKinds.Package, p.Name, null, "approved", p.Version, null, p.Id,
-            required, [], Count(devices), p.AddedAt, p.AddedBy);
+        var devices = PackageDevices(p, pcs, resolver);
+        var t = Targets(PackageKey(p.Id), pcs, tree, resolver);
+        return new ManagedApp(PackageKey(p.Id), AppKinds.Package, p.Name, null, "approved", p.Version, null, p.Id,
+            t[AppIntents.Required], t[AppIntents.Available], Count(devices), p.AddedAt, p.AddedBy, t[AppIntents.Uninstall], t[AppIntents.Excluded]);
+    }
+
+    /// <summary>An app's assignments by intent, with names and how many PCs each covers (counting only PCs the viewer can see).</summary>
+    private Dictionary<string, List<AppTarget>> Targets(string appKey, IReadOnlyList<PcFacts> pcs, GroupTree tree, AppResolver resolver)
+    {
+        var visible = pcs.Where(p => InScope(p.Id)).Select(p => (p.Id, p.GroupId)).ToList();
+        var byIntent = AppIntents.All.ToDictionary(i => i, _ => new List<AppTarget>());
+        foreach (var row in resolver.RowsFor(appKey))
+            if (byIntent.TryGetValue(row.Intent, out var list))
+                list.Add(new AppTarget(row.Kind, row.Kind == AppTargetKinds.Every ? null : row.Target, AssignmentTargetName(row.Kind, row.Target, tree),
+                    resolver.Covers(row, visible), row.Category));
+        foreach (var list in byIntent.Values)
+            list.Sort((x, y) => (x.Kind == AppTargetKinds.Every ? 0 : 1).CompareTo(y.Kind == AppTargetKinds.Every ? 0 : 1) is var k and not 0 ? k
+                : StringComparer.OrdinalIgnoreCase.Compare(x.Name, y.Name));
+        return byIntent;
     }
 
     private static AppCounts Count(IReadOnlyList<AppDeviceStatus> devices) => new(
@@ -113,7 +138,7 @@ public sealed partial class Store
         devices.Count(d => d.Status is AppStatuses.Pending or AppStatuses.Working),
         devices.Count(d => d.Status == AppStatuses.Removed));
 
-    private IReadOnlyList<AppDeviceStatus> CatalogDevices(CatalogEntry app, IReadOnlyList<PcFacts> pcs)
+    private IReadOnlyList<AppDeviceStatus> CatalogDevices(CatalogEntry app, IReadOnlyList<PcFacts> pcs, AppResolver resolver)
     {
         var sent = new Dictionary<Guid, Sent>();
         using (var c = Db.Open())
@@ -130,10 +155,10 @@ public sealed partial class Store
                 sent[Guid.Parse(r.GetString(0))] = new Sent(Guid.Parse(r.GetString(0)), r.GetString(1), "", r.GetString(2),
                     r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4), ParseDate(r, 5)!.Value, ParseDate(r, 6), r.GetString(7));
         }
-        return Statuses(pcs, sent, app.Name, null);
+        return Statuses(pcs, sent, app.Name, pc => resolver.For(CatalogKey(app.Id), pc.Id, pc.GroupId));
     }
 
-    private IReadOnlyList<AppDeviceStatus> PackageDevices(SoftwarePackage package, IReadOnlyList<PcFacts> pcs, GroupTree tree)
+    private IReadOnlyList<AppDeviceStatus> PackageDevices(SoftwarePackage package, IReadOnlyList<PcFacts> pcs, AppResolver resolver)
     {
         var sent = new Dictionary<Guid, Sent>();
         using (var c = Db.Open())
@@ -150,14 +175,11 @@ public sealed partial class Store
                 sent[Guid.Parse(r.GetString(0))] = new Sent(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetString(3), null,
                     r.IsDBNull(4) ? null : r.GetString(4), ParseDate(r, 5)!.Value, ParseDate(r, 6), r.GetString(7));
         }
-        // PCs in an assigned group get it at their next check-in, even before anything was sent.
-        var assigned = package.GroupIds.ToHashSet();
-        bool Assigned(PcFacts pc) => assigned.Contains(pc.GroupId);
-        return Statuses(pcs, sent, package.DetectName ?? package.Name, Assigned);
+        return Statuses(pcs, sent, package.DetectName ?? package.Name, pc => resolver.For(PackageKey(package.Id), pc.Id, pc.GroupId));
     }
 
     private static IReadOnlyList<AppDeviceStatus> Statuses(IReadOnlyList<PcFacts> pcs, IReadOnlyDictionary<Guid, Sent> sent, string programName,
-        Func<PcFacts, bool>? assigned)
+        Func<PcFacts, EffectiveApp?>? assigned)
     {
         var now = DateTimeOffset.UtcNow;
         var list = new List<AppDeviceStatus>();
@@ -184,13 +206,18 @@ public sealed partial class Store
             }
             else if (found is not null)
             {
-                list.Add(new AppDeviceStatus(pc.Id, pc.Hostname, pc.User, AppStatuses.Installed, found.Version,
-                    "Found in the PC's installed programs.", null, null, online));
+                // Set to Uninstall: it's removed at the PC's next check-in.
+                if (assigned?.Invoke(pc) is { Intent: AppIntents.Uninstall } u)
+                    list.Add(new AppDeviceStatus(pc.Id, pc.Hostname, pc.User, AppStatuses.Pending, found.Version,
+                        $"Set to Uninstall for {u.From}; it's removed at the PC's next check-in.", null, null, online));
+                else
+                    list.Add(new AppDeviceStatus(pc.Id, pc.Hostname, pc.User, AppStatuses.Installed, found.Version,
+                        "Found in the PC's installed programs.", null, null, online));
             }
-            else if (assigned?.Invoke(pc) == true)
+            else if (assigned?.Invoke(pc) is { Intent: AppIntents.Required } r)
             {
                 list.Add(new AppDeviceStatus(pc.Id, pc.Hostname, pc.User, AppStatuses.Pending, null,
-                    online ? "Assigned to its group; it's sent at the PC's next check-in." : "Assigned to its group. The PC is offline; it gets this when it next connects.",
+                    online ? $"Required for {r.From}; it's sent at the PC's next check-in." : $"Required for {r.From}. The PC is offline; it gets this when it next connects.",
                     null, null, online));
             }
         }
@@ -239,14 +266,14 @@ public sealed partial class Store
     /// <summary>Sends a failed install again to the PCs given (or every PC where it failed). Returns how many PCs got it.</summary>
     public int RetryCatalogApp(CatalogEntry app, IReadOnlyCollection<Guid>? deviceIds, string actor)
     {
-        var failed = CatalogDevices(app, AppPcs()).Where(d => d.Status == AppStatuses.Failed && (deviceIds is null || deviceIds.Contains(d.DeviceId)))
+        var failed = CatalogDevices(app, AppPcs(), AppResolver()).Where(d => d.Status == AppStatuses.Failed && (deviceIds is null || deviceIds.Contains(d.DeviceId)))
             .Select(d => d.DeviceId).ToList();
         return failed.Count == 0 ? 0 : QueueAppJob(CommandKinds.InstallApps, [app], failed, actor);
     }
 
     public int RetryPackage(SoftwarePackage package, IReadOnlyCollection<Guid>? deviceIds, string actor)
     {
-        var failed = PackageDevices(package, AppPcs(), GroupTree()).Where(d => d.Status == AppStatuses.Failed && (deviceIds is null || deviceIds.Contains(d.DeviceId)))
+        var failed = PackageDevices(package, AppPcs(), AppResolver()).Where(d => d.Status == AppStatuses.Failed && (deviceIds is null || deviceIds.Contains(d.DeviceId)))
             .Select(d => d.DeviceId).ToList();
         return failed.Count == 0 ? 0 : QueuePackageJob(package, install: true, failed, actor);
     }

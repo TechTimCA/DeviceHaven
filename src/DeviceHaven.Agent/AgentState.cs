@@ -134,6 +134,9 @@ public sealed class AgentStateData
     /// <summary>Apps people can install from the tray, as last sent by the server.</summary>
     public List<CatalogApp> SelfService { get; set; } = [];
 
+    /// <summary>The Apps page of the DeviceHaven app: what's Available and Required here, and where each stands, as last sent by the server.</summary>
+    public List<PortalApp> PortalApps { get; set; } = [];
+
     /// <summary>Tray requests waiting to go to the server.</summary>
     public List<SelfServiceRequest> SelfServiceRequests { get; set; } = [];
 

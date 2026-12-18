@@ -104,6 +104,17 @@ internal static class PortalSelfTest
             [new CatalogApp("Zoom.Zoom", "Zoom Workplace"), new CatalogApp("Adobe.Acrobat.Reader.64-bit", "Adobe Acrobat Reader"),
              new CatalogApp("AgileBits.1Password", "1Password"), new CatalogApp("Mozilla.Firefox", "Mozilla Firefox")],
             ["1Password"], false, null, null,
-            new PortalInfo(app, null, device, "dh.example.com"), app.DisplayName);
+            new PortalInfo(app, null, device, "dh.example.com"), app.DisplayName,
+            [
+                new PortalApp("Zoom.Zoom", "Zoom Workplace", "Zoom", "Chat, email and meetings", "6.3.5", "available", "installed", null, "6.3.5"),
+                new PortalApp("Microsoft.Teams", "Microsoft Teams", "Microsoft", "Chat, email and meetings", "25001.1", "available"),
+                new PortalApp("AgileBits.1Password", "1Password", "AgileBits", "Security and passwords", "8.10.60", "available"),
+                new PortalApp("Adobe.Acrobat.Reader.64-bit", "Adobe Acrobat Reader", "Adobe", "Office and productivity", "25.001", "available", "failed", "The installer exited with code 1603."),
+                new PortalApp("VideoLAN.VLC", "VLC media player", "VideoLAN", "Audio and video", "3.0.21", "available"),
+                new PortalApp("Greenshot.Greenshot", "Greenshot", "Greenshot", "Utilities", "1.3", "available"),
+                new PortalApp("DeviceHaven.Package.0f1e2d3c4b5a69788796a5b4c3d2e1f0", "UniFi Endpoint", null, null, "1.2.0", "required"),
+                new PortalApp("Mozilla.Firefox", "Mozilla Firefox", "Mozilla", "Browsers", "134.0", "required", "installed", null, "133.0.3"),
+            ],
+            ["VideoLAN.VLC"]);
     }
 }

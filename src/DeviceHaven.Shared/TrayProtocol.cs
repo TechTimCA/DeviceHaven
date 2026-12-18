@@ -82,7 +82,9 @@ public sealed record TrayStatus(
     TrayRemoteRequest? RemoteRequest = null,
     string? ConnectionProblem = null,
     PortalInfo? Portal = null,
-    string? AppName = null);
+    string? AppName = null,
+    IReadOnlyList<PortalApp>? Apps = null,
+    IReadOnlyList<string>? AppsRequested = null);
 
 public sealed record TrayReply(bool Ok, string? Message, TrayStatus? Status);
 
