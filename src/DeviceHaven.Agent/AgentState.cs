@@ -52,6 +52,10 @@ public sealed class AgentStateData
     /// <summary>Why the last check-in failed, in plain words for the tray; cleared when one works.</summary>
     public string? ConnectionProblem { get; set; }
 
+    /// <summary>The logo now in the Branding folder (its SHA-256), and the desktop icon the agent made, so a rename removes the old one.</summary>
+    public string? BrandingLogoHash { get; set; }
+    public string? DesktopShortcut { get; set; }
+
     /// <summary>Results of finished commands, kept until the server has them.</summary>
     public List<CommandResult> PendingResults { get; set; } = [];
 

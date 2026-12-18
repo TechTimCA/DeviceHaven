@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>DeviceHaven</title>
+<!--
+  The DeviceHaven app window and tray panel. Built into DeviceHaven.Tray.exe and shown
+  with WebView2. Everything it shows comes from the agent on this PC through the tray
+  program (chrome.webview messages); it never talks to the network itself.
+-->
+<style>
+:root { --accent: #0F6CBD; --accent-dark: #0C5AA0; --bg: #F3F3F3; --card: #FFFFFF; --line: #E5E5E5; --text: #1B1B1B;
+  --muted: #5F5F5F; --ok: #0F7B0F; --ok-bg: #DFF6DD; --warn: #BC4B09; --warn-bg: #FDF0E7; --bad: #C42B1C; --bad-bg: #FDE7E9; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); background: var(--bg);
+  -webkit-user-select: none; user-select: none; overflow: hidden; }
+.sel { -webkit-user-select: text; user-select: text; }
+button { font: inherit; cursor: pointer; border-radius: 4px; border: 1px solid #D1D1D1; background: #FFF; color: var(--text); padding: 5px 14px; min-height: 32px; }
+button:hover { background: #F6F6F6; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #FFF; }
+button.primary:hover { background: var(--accent-dark); }
+button:disabled { opacity: .55; cursor: default; }
+button.link { border: 0; background: none; color: var(--accent); padding: 0; min-height: 0; }
+button.link:hover { text-decoration: underline; background: none; }
+svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+h1 { font-size: 28px; font-weight: 600; margin: 0; }
+h2 { font-size: 16px; font-weight: 600; margin: 26px 0 10px; display: flex; align-items: center; }
+h2 .grow { flex: 1; }
+.sub { color: var(--muted); margin-top: 4px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+
+/* Window: menu on the left, page on the right */
+#app { display: flex; height: 100%; }
+nav { width: 248px; flex: none; display: flex; flex-direction: column; padding: 8px 8px 0; }
+nav .item { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 6px; margin: 2px 0; cursor: pointer; position: relative; font-size: 15px; }
+nav .item:hover { background: #EAEAEA; }
+nav .item.on { background: #E6E6E6; font-weight: 600; }
+nav .item.on::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
+nav .badge { margin-left: auto; min-width: 20px; height: 20px; border-radius: 10px; background: var(--accent); color: #FFF; font-size: 12px; text-align: center; line-height: 20px; padding: 0 6px; font-weight: 600; }
+nav .badge.warn { background: var(--warn); }
+nav .grow { flex: 1; }
+nav .brand { display: flex; gap: 10px; align-items: center; border-top: 1px solid var(--line); padding: 14px 10px; }
+.logo { width: 36px; height: 36px; border-radius: 8px; background: var(--accent); color: #FFF; display: flex; align-items: center; justify-content: center; flex: none; overflow: hidden; }
+.logo img { width: 100%; height: 100%; object-fit: contain; background: #FFF; }
+.logo svg { width: 22px; height: 22px; stroke-width: 1.8; }
+.brand b { display: block; }
+main { flex: 1; background: #FAFAFA; border-left: 1px solid var(--line); border-top: 1px solid var(--line); border-top-left-radius: 8px; overflow-y: auto; padding: 30px 40px 40px; }
+.page { max-width: 1100px; }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; }
+.grid { display: grid; gap: 14px; }
+.g2 { grid-template-columns: repeat(2, 1fr); }
+.g3 { grid-template-columns: repeat(3, 1fr); }
+.g4 { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 900px) { .g4 { grid-template-columns: repeat(2, 1fr); } .g3 { grid-template-columns: repeat(2, 1fr); } .g2 { grid-template-columns: 1fr; } nav { width: 200px; } main { padding: 24px; } }
+
+/* Home: health */
+.health { display: flex; gap: 18px; align-items: center; margin-bottom: 18px; }
+.health .big { width: 64px; height: 64px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none; }
+.health .big svg { width: 32px; height: 32px; stroke-width: 1.8; }
+.big.ok { background: var(--ok-bg); color: var(--ok); } .big.warn { background: var(--warn-bg); color: var(--warn); } .big.bad { background: var(--bad-bg); color: var(--bad); }
+.health b { font-size: 19px; display: block; }
+.check { display: flex; gap: 10px; background: #F7F7F7; border-radius: 6px; padding: 10px 12px; align-items: flex-start; }
+.check b { display: block; font-weight: 600; }
+.check .muted { font-size: 13px; }
+.c-ok { color: var(--ok); } .c-warn { color: var(--warn); } .c-bad { color: var(--bad); } .c-acc { color: var(--accent); }
+
+/* Things to do */
+.todo { display: flex; gap: 16px; align-items: center; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; padding: 14px 18px; margin-bottom: 10px; }
+.todo.warn { border-left-color: var(--warn); } .todo.bad { border-left-color: var(--bad); }
+.todo .t { flex: 1; } .todo .t b { display: block; font-size: 15px; }
+.todo svg.i { width: 26px; height: 26px; }
+.todo .acts { display: flex; gap: 8px; }
+
+/* App tiles and rows */
+.tile { display: flex; gap: 14px; align-items: flex-start; }
+.tile .t { flex: 1; min-width: 0; }
+.tile b { display: block; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mono { width: 44px; height: 44px; border-radius: 8px; color: #FFF; font-weight: 600; font-size: 18px; display: flex; align-items: center; justify-content: center; flex: none; }
+.state-ok { color: var(--ok); display: inline-flex; gap: 4px; align-items: center; }
+.list { background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+.row { display: flex; gap: 14px; align-items: center; padding: 12px 18px; border-top: 1px solid var(--line); }
+.row:first-child { border-top: 0; }
+.row .t { flex: 1; min-width: 0; } .row .t b { display: block; }
+.pill { font-size: 13px; padding: 2px 10px; border-radius: 12px; white-space: nowrap; }
+.pill.ok { background: var(--ok-bg); color: var(--ok); } .pill.warn { background: var(--warn-bg); color: var(--warn); } .pill.bad { background: var(--bad-bg); color: var(--bad); } .pill.off { background: #EFEFEF; color: var(--muted); }
+.search { width: 100%; max-width: 420px; font: inherit; padding: 7px 12px; border: 1px solid #D1D1D1; border-bottom: 2px solid #8A8A8A; border-radius: 4px; background: #FFF; outline: none; -webkit-user-select: text; user-select: text; }
+.search:focus { border-bottom-color: var(--accent); }
+.helpc { display: flex; gap: 12px; align-items: center; }
+.helpc b { display: block; }
+.hand { cursor: pointer; }
+.hand:hover { border-color: #C8C8C8; background: #FDFDFD; }
+.hand b { display: block; }
+
+/* My PC */
+.head { display: flex; align-items: flex-start; gap: 16px; }
+.head .grow { flex: 1; }
+table.info { border-collapse: collapse; width: 100%; }
+table.info td { padding: 5px 0; vertical-align: top; }
+table.info td:first-child { color: var(--muted); width: 38%; padding-right: 12px; }
+.meter { margin: 4px 0 14px; }
+.meter b { display: block; font-weight: 600; margin-bottom: 2px; }
+.bar { height: 6px; border-radius: 3px; background: #E6E6E6; overflow: hidden; margin: 6px 0 4px; }
+.bar > div { height: 100%; background: var(--accent); width: 0; }
+.bar.ok > div { background: var(--ok); } .bar.warn > div { background: var(--warn); } .bar.bad > div { background: var(--bad); }
+
+.empty { padding: 26px; text-align: center; color: var(--muted); }
+.note { background: #F0F6FC; border: 1px solid #CFE2F5; border-radius: 6px; padding: 10px 14px; color: #1C3D5E; margin-top: 18px; }
+.toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #2B2B2B; color: #FFF; padding: 10px 18px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 5; }
+.toast.on { opacity: 1; }
+.hidden { display: none !important; }
+
+/* Tray panel */
+body.panel { background: #F9F9F9; }
+#panel { display: flex; flex-direction: column; height: 100%; }
+#panel .ph { display: flex; gap: 12px; align-items: center; padding: 16px 18px 14px; border-bottom: 1px solid var(--line); background: #FFF; }
+#panel .ph .t { flex: 1; min-width: 0; }
+#panel .ph b { font-size: 16px; display: block; }
+#panel .x { border: 0; background: none; min-height: 0; padding: 6px; }
+#panel .body { flex: 1; overflow-y: auto; padding: 14px 18px; }
+#panel .quick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 12px 0 16px; }
+#panel .quick button { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 4px; font-size: 13px; line-height: 1.2; }
+#panel .quick svg { color: var(--accent); width: 22px; height: 22px; }
+#panel .todo { padding: 10px 12px; gap: 10px; }
+#panel .todo .t b { font-size: 14px; }
+#panel .recent { display: flex; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+#panel .recent b { display: block; font-weight: 600; }
+#panel .pf { display: flex; align-items: center; padding: 10px 18px 12px; border-top: 1px solid var(--line); }
+#panel .pf .grow { flex: 1; }
+</style>
+</head>
+<body>
+<div id="app" class="hidden">
+  <nav>
+    <div class="item" data-page="home"><svg class="i"><use href="#i-home"/></svg>Home</div>
+    <div class="item" data-page="apps"><svg class="i"><use href="#i-apps"/></svg>Apps<span class="badge hidden" id="b-apps"></span></div>
+    <div class="item" data-page="updates"><svg class="i"><use href="#i-sync"/></svg>Updates<span class="badge warn hidden" id="b-updates"></span></div>
+    <div class="item" data-page="mypc"><svg class="i"><use href="#i-pc"/></svg>My PC</div>
+    <div class="item" data-page="help"><svg class="i"><use href="#i-chat"/></svg>Get help</div>
+    <div class="item" data-page="notifications"><svg class="i"><use href="#i-bell"/></svg>Notifications<span class="badge hidden" id="b-notes"></span></div>
+    <div class="grow"></div>
+    <div class="brand"><div class="logo" id="nav-logo"></div><div><b id="nav-name">DeviceHaven</b><span class="muted small">Managed by DeviceHaven</span></div></div>
+  </nav>
+  <main><div class="page" id="page"></div></main>
+</div>
+<div id="panel" class="hidden"></div>
+<div class="toast" id="toast"></div>
+
+<svg width="0" height="0" class="hidden" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-apps" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-14.3 4.9M4 12a8 8 0 0 1 14.3-4.9"/><path d="M18.5 3v4.2h-4.2M5.5 21v-4.2h4.2"/></symbol>
+  <symbol id="i-pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></symbol>
+  <symbol id="i-shield0" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 10"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.5 6.5a4 4 0 0 0 5 5L12 19a2.1 2.1 0 0 1-3-3l7.5-7.5a4 4 0 0 0-2-2z"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1z"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></symbol>
+  <symbol id="i-web" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></symbol>
+  <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 21a6 6 0 0 0 6-6c0-4-3-6-4-10-2 2-3 4-3 6-1-1-2-2-2-3-2 2-3 4-3 7a6 6 0 0 0 6 6z"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+</svg>
+
+<script>
+'use strict';
+const MODE = window.DH_MODE || 'window';
+let page = window.DH_PAGE || 'home';
+let S = null;          // the last state from the tray program
+let dismissed = new Set();
+let search = '';
+
+// ---------- Talking to the tray program ----------
+const bridge = window.chrome && window.chrome.webview;
+function send(msg) { if (bridge) bridge.postMessage(msg); }
+if (bridge) bridge.addEventListener('message', e => receive(e.data));
+window.dhReceive = receive;   // for tests outside WebView2
+
+function receive(m) {
+  if (!m || typeof m !== 'object') return;
+  if (m.type === 'state') { S = m; render(); }
+  else if (m.type === 'open') { page = m.page || 'home'; render(); }
+  else if (m.type === 'toast') toast(m.text);
+}
+
+// ---------- Helpers ----------
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'onclick') e.addEventListener('click', v);
+    else if (k === 'oninput') e.addEventListener('input', v);
+    else if (k === 'text') e.textContent = v;
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+function ic(name, cls) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('class', 'i' + (cls ? ' ' + cls : ''));
+  const u = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  u.setAttribute('href', '#i-' + name);
+  s.append(u);
+  return s;
+}
+function bytes(n) {
+  if (n == null) return '';
+  const gb = n / 1073741824;
+  return gb >= 1000 ? (gb / 1024).toFixed(1) + ' TB' : gb >= 10 ? Math.round(gb) + ' GB' : gb >= 1 ? gb.toFixed(1) + ' GB' : Math.round(n / 1048576) + ' MB';
+}
+function when(t) {
+  if (!t) return '';
+  return new Date(t).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+function ago(t) {
+  if (!t) return 'never';
+  const s = (Date.now() - new Date(t).getTime()) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  if (s < 86400) return Math.floor(s / 3600) + ' h ago';
+  const d = Math.floor(s / 86400);
+  return d === 1 ? 'yesterday' : d + ' days ago';
+}
+function duration(sec) {
+  if (sec == null) return '';
+  const d = Math.floor(sec / 86400), hr = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  return d > 0 ? `${d} day${d === 1 ? '' : 's'}` : hr > 0 ? `${hr} h ${m} min` : `${m} min`;
+}
+function plural(n, one, many) { return `${n} ${n === 1 ? one : (many || one + 's')}`; }
+let toastTimer;
+function toast(text) {
+  const t = document.getElementById('toast');
+  t.textContent = text; t.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3000);
+}
+const COLORS = ['#0F6CBD', '#C239B3', '#038387', '#CA5010', '#8764B8', '#498205', '#D13438', '#5C2E91', '#986F0B', '#00727C'];
+function monogram(name) {
+  let hash = 0; for (const c of name) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
+  const m = h('div', { class: 'mono', text: (name.match(/[A-Za-z0-9]/) || ['?'])[0].toUpperCase() });
+  m.style.background = COLORS[hash % COLORS.length];
+  return m;
+}
+function logoBox(cls) {
+  const box = h('div', { class: 'logo' + (cls ? ' ' + cls : '') });
+  if (S && S.logo) box.append(h('img', { src: S.logo, alt: '' }));
+  else box.append(ic('shield0'));
+  return box;
+}
+
+// ---------- What the state says ----------
+const st = () => (S && S.status) || null;
+const portal = () => (st() && st().portal) || {};
+const app = () => portal().app || {};
+const dev = () => portal().device || null;
+const live = () => (S && S.live) || {};
+const maker = d => (d.manufacturer || '').replace(/,?\s*(Inc\.?|Corporation|Corp\.?|Ltd\.?|Co\.,? Ltd\.?)$/i, '').trim();
+const appName = () => (st() && st().appName) || app().name || 'DeviceHaven';
+const firstName = () => { const n = (live().displayName || live().user || '').split('\\').pop(); return n.split(/[ ,.@]/)[0] || ''; };
+
+function systemDisk() {
+  const disks = (live().disks && live().disks.length ? live().disks : (dev() && dev().disks) || []);
+  return disks.find(d => /^C/i.test(d.name)) || disks[0] || null;
+}
+function bitlockerOn() {
+  const d = dev(); if (!d) return null;
+  const c = (d.disks || []).find(x => /^C/i.test(x.name)) || (d.disks || [])[0];
+  return c ? c.bitLockerOn : null;
+}
+
+/** The four checks on Home and their overall result. */
+function checks() {
+  const s = st(), d = dev();
+  const out = [];
+  if (!s) return [{ lvl: 'bad', icon: 'warn', title: 'Not running', text: "DeviceHaven isn't running on this PC" }];
+  out.push(s.connected
+    ? { lvl: 'ok', icon: 'ok', title: 'Connected', text: 'Checked in ' + ago(s.lastCheckIn) }
+    : { lvl: 'warn', icon: 'warn', title: "Can't reach IT", text: s.lastCheckIn ? 'Last checked in ' + ago(s.lastCheckIn) : 'Not checked in yet' });
+  if (d) {
+    const av = d.defenderOn, fw = d.firewallOn;
+    out.push(av === false ? { lvl: 'bad', icon: 'shield0', title: 'Not protected', text: 'Virus protection is off' }
+      : fw === false ? { lvl: 'warn', icon: 'shield0', title: 'Firewall off', text: 'Virus protection is on' }
+      : av == null ? { lvl: 'off', icon: 'shield0', title: 'Protection', text: 'Not reported' }
+      : { lvl: 'ok', icon: 'shield', title: 'Protected', text: fw ? 'Virus protection and firewall on' : 'Virus protection on' });
+    const bl = bitlockerOn();
+    out.push(bl === true ? { lvl: 'ok', icon: 'lock', title: 'Encrypted', text: 'BitLocker on drive C:' }
+      : bl === false ? { lvl: 'warn', icon: 'unlock', title: 'Not encrypted', text: 'Drive C: has no BitLocker' }
+      : { lvl: 'off', icon: 'lock', title: 'Encryption', text: 'Not reported' });
+  } else {
+    out.push({ lvl: 'off', icon: 'shield0', title: 'Protection', text: 'Reading this PC…' });
+    out.push({ lvl: 'off', icon: 'lock', title: 'Encryption', text: 'Reading this PC…' });
+  }
+  out.push(s.restart && !s.restart.initiated ? { lvl: 'warn', icon: 'sync', title: 'Restart needed', text: 'By ' + when(s.restart.deadline) }
+    : s.updatesWaiting > 0 ? { lvl: 'acc', icon: 'sync', title: 'Updates waiting', text: plural(s.updatesWaiting, 'update') + ' to install' }
+    : { lvl: 'ok', icon: 'sync', title: 'Up to date', text: 'Nothing waiting' });
+  return out;
+}
+function headline(list) {
+  const bad = list.filter(c => c.lvl === 'bad'), warn = list.filter(c => c.lvl === 'warn');
+  if (bad.length) return { lvl: 'bad', title: 'Your PC needs attention', text: bad.map(c => c.text).join('. ') + '.' };
+  if (warn.length) return { lvl: 'warn', title: 'Your PC is mostly OK', text: (warn.length === 1 ? 'One thing to look at: ' : 'Things to look at: ') + warn.map(c => c.title.toLowerCase()).join(', ') + '.' };
+  return { lvl: 'ok', title: 'Your PC is in good shape', text: 'Nothing for you to do right now.' };
+}
+
+// ---------- Actions ----------
+function restartNow() { send({ type: 'restartNow' }); }   // the tray program asks first
+function install(a) { send({ type: 'installApp', id: a.id }); toast(`Asking for ${a.name}…`); }
+function syncNow() { send({ type: 'syncNow' }); toast('Checking in with IT…'); }
+function go(p) { if (MODE === 'panel') send({ type: 'openWindow', page: p }); else { page = p; render(); document.querySelector('main').scrollTop = 0; } }
+function openUrl(url) { send({ type: 'openUrl', url }); }
+
+function detailsText() {
+  const s = st() || {}, d = dev() || {}, l = live();
+  const ip = primaryIp();
+  const lines = [
+    `PC name: ${s.deviceName || ''}`,
+    d.manufacturer || d.model ? `Model: ${[maker(d), d.model].filter(Boolean).join(' ')}` : null,
+    d.serialNumber ? `Serial number: ${d.serialNumber}` : null,
+    d.osName ? `Windows: ${d.osName}${d.osBuild ? ' (' + d.osBuild + ')' : ''}` : null,
+    l.user ? `Signed in as: ${l.user}` : null,
+    l.uptimeSeconds != null ? `Last restart: ${duration(l.uptimeSeconds)} ago` : null,
+    ip ? `IP address: ${ip}` : null,
+    `Checked in with IT: ${s.lastCheckIn ? ago(s.lastCheckIn) : 'never'}`,
+  ];
+  return lines.filter(Boolean).join('\r\n');
+}
+function copyDetails() { send({ type: 'copy', text: detailsText() }); toast("Copied. Paste it in your message to IT."); }
+function primaryIp() {
+  const nets = (dev() && dev().networks) || [];
+  const n = nets.find(x => x.gateway && x.ipv4 && x.ipv4.length) || nets.find(x => x.ipv4 && x.ipv4.length);
+  return n ? `${n.ipv4[0]}${n.type ? ' (' + n.type + ')' : ''}` : null;
+}
+
+// ---------- Rendering ----------
+function render() {
+  document.documentElement.style.setProperty('--accent', app().accent || '#0F6CBD');
+  if (MODE === 'panel') renderPanel(); else renderWindow();
+  if (S) requestAnimationFrame(() => requestAnimationFrame(() => send({ type: 'rendered', page, mode: MODE })));
+}
+
+function renderWindow() {
+  document.getElementById('app').classList.remove('hidden');
+  document.title = appName();
+  for (const n of document.querySelectorAll('nav .item')) n.classList.toggle('on', n.dataset.page === page);
+  const s = st();
+  const nl = document.getElementById('nav-logo'); nl.replaceWith(Object.assign(logoBox(), { id: 'nav-logo' }));
+  document.getElementById('nav-name').textContent = appName();
+  setBadge('b-updates', s && s.restart && !s.restart.initiated ? '!' : s && s.updatesWaiting ? s.updatesWaiting : 0);
+  setBadge('b-apps', s && s.appsInProgress && s.appsInProgress.length ? s.appsInProgress.length : 0);
+  setBadge('b-notes', s ? unseen().length : 0);
+  const el = document.getElementById('page');
+  el.replaceChildren(...(PAGES[page] || PAGES.home)().filter(Boolean));
+}
+function setBadge(id, v) { const b = document.getElementById(id); b.textContent = v; b.classList.toggle('hidden', !v); }
+function unseen() { const s = st(); return (s && s.notifications || []).filter(n => Date.now() - new Date(n.createdAt) < 86400000); }
+
+function notRunning() {
+  return [h('h1', { text: appName() }), h('div', { class: 'card', }, h('b', { text: "DeviceHaven isn't running on this PC right now." }),
+    h('p', { class: 'muted', text: 'It usually starts again by itself within a minute. If it doesn\'t, restart your PC or contact IT.' }))];
+}
+
+const PAGES = {
+  home() {
+    const s = st(); if (!s) return notRunning();
+    const d = dev(), name = firstName();
+    const hour = new Date().getHours();
+    const greet = (hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening') + (name ? ', ' + name : '');
+    const sub = [s.deviceName, d && [maker(d), d.model].filter(Boolean).join(' '), d && d.osName].filter(Boolean).join(' · ');
+    const list = checks(), top = headline(list);
+    const out = [h('h1', { text: greet }), h('div', { class: 'sub', text: sub }),
+      app().welcome ? h('div', { class: 'note', text: app().welcome }) : null];
+    out.push(h('div', { class: 'card' },
+      h('div', { class: 'health' }, h('div', { class: 'big ' + top.lvl }, ic(top.lvl === 'ok' ? 'shield' : 'warn')),
+        h('div', {}, h('b', { text: top.title }), h('span', { class: 'muted', text: top.text }))),
+      h('div', { class: 'grid g4' }, list.map(c => h('div', { class: 'check' }, ic(c.icon, 'c-' + c.lvl), h('div', {}, h('b', { text: c.title }), h('span', { class: 'muted', text: c.text })))))));
+    out[out.length - 1].style.marginTop = '22px';
+
+    const todo = todos();
+    if (todo.length) out.push(h('h2', { text: 'Needs your attention' }), ...todo);
+
+    const apps = (s.selfService || []);
+    if (apps.length) {
+      out.push(h('h2', {}, h('span', { class: 'grow', text: 'Apps for you' }), h('button', { class: 'link', text: 'See all apps', onclick: () => go('apps') })));
+      out.push(h('div', { class: 'grid g3' }, apps.slice(0, 3).map(appTile)));
+    }
+    out.push(h('h2', { text: 'Need a hand?' }));
+    out.push(h('div', { class: 'grid g3' },
+      helpCard('chat', 'Contact IT', contactLine() || 'How to reach your IT team', () => go('help')),
+      helpCard('pc', 'About this PC', 'Model, serial number, storage', () => go('mypc')),
+      helpCard('copy', "Copy my PC's details", 'For a call or email to IT', copyDetails)));
+    return out;
+  },
+
+  apps() {
+    const s = st(); if (!s) return notRunning();
+    const apps = s.selfService || [];
+    const holder = h('div', {});
+    function renderList() {
+      const q = search.trim().toLowerCase();
+      const items = apps.filter(a => !q || a.name.toLowerCase().includes(q));
+      holder.replaceChildren(items.length ? h('div', { class: 'list' }, items.map(appRow))
+        : h('div', { class: 'card empty', text: apps.length ? 'No apps match your search.' : "Your IT team hasn't offered any apps for this PC yet." }));
+    }
+    renderList();
+    const bar = h('div', {}, h('input', { class: 'search', type: 'search', placeholder: 'Search apps', value: search, oninput: e => { search = e.target.value; renderList(); } }));
+    bar.style.margin = '20px 0 14px';
+    const busy = s.appsInProgress || [];
+    return [h('h1', { text: 'Apps' }), h('div', { class: 'sub', text: 'Apps your IT team offers. They install in the background, so you can keep working.' }),
+      busy.length ? h('div', { class: 'note', text: 'Installing now: ' + busy.join(', ') }) : null, bar, holder];
+  },
+
+  updates() {
+    const s = st(); if (!s) return notRunning();
+    const out = [h('h1', { text: 'Updates' }), h('div', { class: 'sub', text: 'Windows and app updates are installed for you by IT.' })];
+    out.push(h('h2', { text: 'Right now' }));
+    if (s.restart && !s.restart.initiated) out.push(restartTodo());
+    else if (s.restart && s.restart.initiated) out.push(h('div', { class: 'todo' }, ic('sync', 'c-acc'), h('div', { class: 't' }, h('b', { text: 'Restarting' }), h('span', { class: 'muted', text: 'Your PC is restarting to finish updates.' }))));
+    else out.push(h('div', { class: 'todo' }, ic(s.updatesWaiting ? 'sync' : 'ok', s.updatesWaiting ? 'c-acc' : 'c-ok'),
+      h('div', { class: 't' }, h('b', { text: s.updatesWaiting ? plural(s.updatesWaiting, 'update') + ' waiting' : "You're up to date" }),
+        h('span', { class: 'muted', text: s.updatesWaiting ? 'They install by themselves at the time IT has set.' : 'Last checked ' + ago(s.lastCheckIn) + '.' })),
+      h('div', { class: 'acts' }, h('button', { text: 'Check now', onclick: syncNow }))));
+    const done = (s.notifications || []).filter(n => n.kind === 'updates' || n.kind === 'installing' || n.kind === 'restart').slice().reverse();
+    out.push(h('h2', { text: 'Recently' }));
+    out.push(done.length ? h('div', { class: 'list' }, done.map(noteRow)) : h('div', { class: 'card empty', text: 'Nothing installed recently.' }));
+    out.push(h('div', { class: 'note', text: s.restartReminders === false
+      ? 'Restarts: you choose when, before the deadline IT sets. Nothing restarts without warning you first.'
+      : "Restarts: you'll be reminded, and you choose when, before the deadline IT sets. Nothing restarts without warning you first." }));
+    return out;
+  },
+
+  mypc() {
+    const s = st(); if (!s) return notRunning();
+    const d = dev() || {}, l = live();
+    const info = [
+      ['PC name', h('b', { text: s.deviceName })],
+      ['Model', [maker(d), d.model].filter(Boolean).join(' ') || '—'],
+      ['Serial number', d.serialNumber || '—'],
+      ['Windows', d.osName ? d.osName + (d.osBuild ? ` (${d.osBuild})` : '') : '—'],
+      ['Signed in as', l.user || d.loggedOnUser || '—'],
+      ['Last restart', l.uptimeSeconds != null ? h('span', { class: l.uptimeSeconds > 7 * 86400 ? 'c-warn' : '', text: duration(l.uptimeSeconds) + ' ago' }) : '—'],
+      ['IP address', primaryIp() || '—'],
+      ['Processor', d.cpuName ? d.cpuName + (d.cpuCores ? ` · ${d.cpuCores} cores` : '') : '—'],
+      ['Managed by', `${appName()} · checked in ${ago(s.lastCheckIn)}`],
+    ];
+    const left = h('div', { class: 'card' }, h('table', { class: 'info sel' }, info.map(([k, v]) => h('tr', {}, h('td', { text: k }), h('td', {}, v)))));
+    const right = h('div', { class: 'card' });
+    const disks = (l.disks && l.disks.length ? l.disks : d.disks || []);
+    right.append(h('div', { class: 'meter' }, h('b', { text: 'Storage' })));
+    for (const k of disks) {
+      const used = k.sizeBytes - k.freeBytes, pct = k.sizeBytes ? Math.round(100 * used / k.sizeBytes) : 0;
+      right.append(meter(`Local disk (${k.name.replace(/\\$/, '')})`, pct, `${bytes(used)} used of ${bytes(k.sizeBytes)} · ${bytes(k.freeBytes)} free`, pct > 90 ? 'bad' : pct > 80 ? 'warn' : ''));
+    }
+    const mem = l.memoryTotal || d.totalMemoryBytes;
+    right.append(meter('Memory · ' + bytes(mem), l.memoryUsedPercent, l.memoryUsedPercent != null ? l.memoryUsedPercent + '% in use right now' : '', l.memoryUsedPercent > 90 ? 'warn' : ''));
+    const bat = (d.batteries || [])[0];
+    if (l.battery || bat) {
+      const health = bat && bat.healthPercent;
+      const bits = [health != null ? `Health ${health}%` : null, l.battery ? `${l.battery.percent}%` : null, l.battery && l.battery.charging ? 'charging' : l.battery && l.battery.pluggedIn ? 'plugged in' : null].filter(Boolean).join(' · ');
+      right.append(meter('Battery', l.battery ? l.battery.percent : health, bits, (l.battery ? l.battery.percent : health) < 20 ? 'bad' : 'ok'));
+    }
+    const sec = [];
+    sec.push(secRow('shield0', 'Virus protection', d.defenderSignatureAgeDays != null ? `Microsoft Defender · definitions ${d.defenderSignatureAgeDays === 0 ? 'from today' : d.defenderSignatureAgeDays === 1 ? 'from yesterday' : d.defenderSignatureAgeDays + ' days old'}` : 'Microsoft Defender', onOff(d.defenderOn)));
+    const bl = bitlockerOn();
+    sec.push(secRow('lock', 'Drive encryption', 'BitLocker on drive C:', onOff(bl)));
+    sec.push(secRow('flame', 'Firewall', 'Domain, private and public networks', onOff(d.firewallOn)));
+    sec.push(secRow('shield', 'Secure Boot', 'Only trusted software can start Windows', onOff(d.secureBoot)));
+    sec.push(secRow('chip', 'Security chip (TPM)', 'Keeps BitLocker and sign-in keys safe', d.tpm == null ? pill('off', 'Not reported') : d.tpm ? pill('ok', 'Present') : pill('warn', 'Missing')));
+    return [h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', { text: 'My PC' }), h('div', { class: 'sub', text: 'Everything IT might ask you on the phone, in one place.' })),
+      h('button', { onclick: copyDetails }, ic('copy'), ' Copy details for IT')),
+      h('div', { class: 'grid g2' }, left, right), h('h2', { text: 'Security' }), h('div', { class: 'list' }, sec),
+      d.collectedAt ? h('p', { class: 'muted small', text: 'Details read ' + ago(d.collectedAt) + '. Memory, storage and battery are live.' }) : h('p', { class: 'muted small', text: 'Reading this PC… details appear after the next check-in.' })]
+      .map((x, i) => { if (i === 1) x.style.marginTop = '22px'; return x; });
+  },
+
+  help() {
+    const a = app();
+    const out = [h('h1', { text: 'Get help' }), h('div', { class: 'sub', text: `How to reach ${appName() === 'DeviceHaven' ? 'your IT team' : appName()}.` })];
+    const cards = [];
+    if (a.supportPhone) cards.push(helpCard('phone', 'Call', a.supportPhone, () => openUrl('tel:' + a.supportPhone.replace(/[^0-9+]/g, ''))));
+    if (a.supportEmail) cards.push(helpCard('mail', 'Email', a.supportEmail, () => openUrl('mailto:' + a.supportEmail + '?subject=' + encodeURIComponent('Help with ' + ((st() && st().deviceName) || 'my PC')) + '&body=' + encodeURIComponent('\r\n\r\n---\r\n' + detailsText()))));
+    if (a.supportWeb) cards.push(helpCard('web', 'Website', a.supportWeb.replace(/^https?:\/\//, '').replace(/\/$/, ''), () => openUrl(a.supportWeb)));
+    if (a.supportHours) cards.push(helpCard('clock', 'Hours', a.supportHours, null));
+    out.push(h('h2', { text: 'Contact' }));
+    out.push(cards.length ? h('div', { class: 'grid g2' }, cards) : h('div', { class: 'card empty', text: "Your IT team hasn't added contact details yet." }));
+    out.push(h('h2', { text: 'When you contact IT' }));
+    out.push(h('div', { class: 'grid g2' },
+      helpCard('copy', "Copy my PC's details", 'PC name, serial number, Windows version and IP address', copyDetails),
+      helpCard('sync', 'Check in with IT now', 'Get the latest settings and apps', syncNow)));
+    return out;
+  },
+
+  notifications() {
+    const s = st(); if (!s) return notRunning();
+    const list = (s.notifications || []).slice().reverse();
+    return [h('h1', { text: 'Notifications' }), h('div', { class: 'sub', text: 'Everything IT and DeviceHaven told you on this PC in the last week.' }),
+      list.length ? h('div', { class: 'list' }, list.map(noteRow)) : h('div', { class: 'card empty', text: 'No notifications.' })]
+      .map((x, i) => { if (i === 2) x.style.marginTop = '22px'; return x; });
+  },
+};
+
+function contactLine() { const a = app(); return a.supportPhone || a.supportEmail || null; }
+function onOff(v) { return v == null ? pill('off', 'Not reported') : v ? pill('ok', 'On') : pill('bad', 'Off'); }
+function pill(cls, text) { return h('span', { class: 'pill ' + cls, text }); }
+function secRow(icon, title, text, right) { return h('div', { class: 'row' }, ic(icon), h('div', { class: 't' }, h('b', { text: title }), h('span', { class: 'muted', text })), right); }
+function meter(title, pct, text, cls) {
+  const bar = h('div', { class: 'bar' + (cls ? ' ' + cls : '') }, h('div', {}));
+  bar.firstChild.style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
+  return h('div', { class: 'meter' }, h('div', { text: title }), bar, h('span', { class: 'muted', text }));
+}
+function helpCard(icon, title, text, onclick) {
+  return h('div', { class: 'card helpc' + (onclick ? ' hand' : ''), onclick }, ic(icon, 'c-acc'), h('div', {}, h('b', { text: title }), h('span', { class: 'muted sel', text })));
+}
+function busyWith(a) { const s = st(); return (s && s.appsInProgress || []).some(n => n.toLowerCase() === a.name.toLowerCase()); }
+function appTile(a) {
+  return h('div', { class: 'card tile' }, monogram(a.name), h('div', { class: 't' }, h('b', { text: a.name }),
+    busyWith(a) ? h('span', { class: 'muted', text: 'Installing…' }) : h('button', { class: 'primary', text: 'Install', onclick: () => install(a) })));
+}
+function appRow(a) {
+  return h('div', { class: 'row' }, monogram(a.name), h('div', { class: 't' }, h('b', { text: a.name }), h('span', { class: 'muted small', text: a.id })),
+    busyWith(a) ? h('span', { class: 'muted', text: 'Installing…' }) : h('button', { class: 'primary', text: 'Install', onclick: () => install(a) }));
+}
+const KIND_ICON = { message: 'chat', updates: 'sync', restart: 'sync', installing: 'apps', health: 'warn' };
+function noteRow(n) {
+  return h('div', { class: 'row' }, ic(KIND_ICON[n.kind] || 'bell', n.kind === 'health' ? 'c-warn' : 'c-acc'),
+    h('div', { class: 't' }, h('b', { text: n.title }), h('span', { class: 'muted sel', text: n.message })), h('span', { class: 'muted small', text: ago(n.createdAt) }));
+}
+function restartTodo(compact) {
+  const r = st().restart;
+  return h('div', { class: 'todo warn' }, ic('sync', 'c-warn'),
+    h('div', { class: 't' }, h('b', { text: 'Restart needed' }), h('span', { class: 'muted', text: compact ? 'By ' + when(r.deadline) : `${r.reason || 'To finish installing updates.'} IT needs this done by ${when(r.deadline)}.` })),
+    h('div', { class: 'acts' }, h('button', { class: 'primary', text: compact ? 'Restart' : 'Restart now', onclick: restartNow })));
+}
+function todos() {
+  const s = st(), out = [];
+  if (!s.connected) out.push(h('div', { class: 'todo warn' }, ic('warn', 'c-warn'), h('div', { class: 't' }, h('b', { text: "This PC can't reach IT" }),
+    h('span', { class: 'muted', text: s.connectionProblem || 'Check that you are connected to the internet.' })), h('div', { class: 'acts' }, h('button', { text: 'Try again', onclick: syncNow }))));
+  if (s.restart && !s.restart.initiated) out.push(restartTodo());
+  const msg = (s.notifications || []).filter(n => n.kind === 'message' && !dismissed.has(n.id) && Date.now() - new Date(n.createdAt) < 7 * 86400000).pop();
+  if (msg) out.push(h('div', { class: 'todo' }, ic('chat', 'c-acc'), h('div', { class: 't' }, h('b', { text: msg.title }), h('span', { class: 'muted sel', text: msg.message })),
+    h('div', { class: 'acts' }, h('button', { text: 'Dismiss', onclick: () => { dismissed.add(msg.id); render(); } }))));
+  const health = (s.notifications || []).filter(n => n.kind === 'health' && !dismissed.has(n.id) && Date.now() - new Date(n.createdAt) < 86400000).pop();
+  if (health) out.push(h('div', { class: 'todo bad' }, ic('warn', 'c-bad'), h('div', { class: 't' }, h('b', { text: health.title }), h('span', { class: 'muted', text: health.message })),
+    h('div', { class: 'acts' }, h('button', { text: 'Dismiss', onclick: () => { dismissed.add(health.id); render(); } }))));
+  return out;
+}
+
+// ---------- Tray panel ----------
+function renderPanel() {
+  document.body.classList.add('panel');
+  const p = document.getElementById('panel');
+  p.classList.remove('hidden');
+  const s = st();
+  const status = !s ? h('span', { class: 'c-bad', text: 'Not running' })
+    : s.connected ? h('span', { class: 'c-ok', text: 'Connected · checked in ' + ago(s.lastCheckIn) })
+    : h('span', { class: 'c-warn', text: "Can't reach IT · " + (s.lastCheckIn ? 'last ' + ago(s.lastCheckIn) : 'not checked in yet') });
+  const body = h('div', { class: 'body' });
+  if (s && s.restart && !s.restart.initiated) body.append(restartTodo(true));
+  body.append(h('div', { class: 'quick' },
+    h('button', { onclick: () => go('apps') }, ic('apps'), 'Install apps'),
+    h('button', { onclick: () => go('help') }, ic('chat'), 'Get help'),
+    h('button', { onclick: () => go('mypc') }, ic('pc'), 'My PC'),
+    h('button', { onclick: syncNow }, ic('sync'), 'Check in now')));
+  const recent = (s && s.notifications || []).slice(-3).reverse();
+  body.append(h('div', { class: 'muted small', text: 'Recent' }));
+  if (!recent.length) body.append(h('div', { class: 'muted', text: 'Nothing yet.' }));
+  for (const n of recent) body.append(h('div', { class: 'recent' }, ic(KIND_ICON[n.kind] || 'bell', 'c-acc'), h('div', {}, h('b', { text: n.title }), h('span', { class: 'muted small', text: n.message + ' · ' + ago(n.createdAt) }))));
+  p.replaceChildren(
+    h('div', { class: 'ph' }, logoBox(), h('div', { class: 't' }, h('b', { text: appName() }), status), h('button', { class: 'x', title: 'Close', onclick: () => send({ type: 'close' }) }, ic('x'))),
+    body,
+    h('div', { class: 'pf' }, h('span', { class: 'muted grow', text: s ? s.deviceName : '' }), h('button', { class: 'link', onclick: () => go('home') }, 'Open ' + appName() + ' ', ic('open'))));
+}
+
+// ---------- Start ----------
+for (const n of document.querySelectorAll('nav .item')) n.addEventListener('click', () => go(n.dataset.page));
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && MODE === 'panel') send({ type: 'close' }); });
+document.addEventListener('contextmenu', e => { if (!e.target.closest('.sel')) e.preventDefault(); });
+send({ type: 'ready' });
+</script>
+</body>
+</html>

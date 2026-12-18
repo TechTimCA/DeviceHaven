@@ -21,7 +21,36 @@ public static class TrayActions
     public const string RestartNow = "restartNow";
     public const string InstallApp = "installApp";
     public const string RemoteAnswer = "remoteAnswer";
+    /// <summary>Everything the DeviceHaven app window shows: the status plus this PC's details and the branding.</summary>
+    public const string Portal = "portal";
+    /// <summary>Check in with the server now.</summary>
+    public const string SyncNow = "syncNow";
 }
+
+/// <summary>This PC, as the app window's My PC page shows it. From the agent's last inventory.</summary>
+public sealed record PortalDevice(
+    string? Manufacturer,
+    string? Model,
+    string? SerialNumber,
+    string OsName,
+    string OsVersion,
+    string? OsBuild,
+    string? LoggedOnUser,
+    int CpuCores,
+    string? CpuName,
+    long TotalMemoryBytes,
+    IReadOnlyList<DiskInfo> Disks,
+    IReadOnlyList<BatteryInfo> Batteries,
+    IReadOnlyList<NetworkAdapter> Networks,
+    bool? DefenderOn,
+    int? DefenderSignatureAgeDays,
+    bool? FirewallOn,
+    bool? SecureBoot,
+    bool? Tpm,
+    DateTimeOffset? CollectedAt);
+
+/// <summary>What the app window needs besides the status: branding, the logo file, and this PC.</summary>
+public sealed record PortalInfo(WindowsAppSettings App, string? LogoPath, PortalDevice? Device, string? ServerName);
 
 public sealed record TrayNotification(Guid Id, string Kind, string Title, string Message, DateTimeOffset CreatedAt);
 
@@ -51,7 +80,9 @@ public sealed record TrayStatus(
     IReadOnlyList<string>? AppsInProgress = null,
     bool Updating = false,
     TrayRemoteRequest? RemoteRequest = null,
-    string? ConnectionProblem = null);
+    string? ConnectionProblem = null,
+    PortalInfo? Portal = null,
+    string? AppName = null);
 
 public sealed record TrayReply(bool Ok, string? Message, TrayStatus? Status);
 

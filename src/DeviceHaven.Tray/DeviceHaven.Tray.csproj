@@ -21,6 +21,20 @@
 
   <ItemGroup>
     <ProjectReference Include="..\DeviceHaven.Shared\DeviceHaven.Shared.csproj" />
+    <EmbeddedResource Include="Portal\portal.html" LogicalName="portal.html" />
+  </ItemGroup>
+
+  <!--
+    The app window uses Microsoft Edge WebView2. Only its small loader is linked into the
+    program (WebView2LoaderStatic.lib, from Microsoft's NuGet package, fetched at build time);
+    the browser is the WebView2 Runtime that Windows keeps up to date.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" ExcludeAssets="all" GeneratePathProperty="true" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <DirectPInvoke Include="WebView2Loader" />
+    <NativeLibrary Include="$(PkgMicrosoft_Web_WebView2)\build\native\x64\WebView2LoaderStatic.lib" />
   </ItemGroup>
 
 </Project>

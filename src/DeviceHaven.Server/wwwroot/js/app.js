@@ -295,7 +295,7 @@
   const titles = {
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
-    imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'Technicians',
+    imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
   };
   const oldViews = { console: 'overview', messages: 'devices' };
@@ -307,7 +307,7 @@
     schedules: 'devices', automations: 'devices', add: 'devices', imaging: 'devices',
     apps: 'apps', app: 'apps', library: 'apps', packages: 'apps',
     security: 'security', defender: 'security', vulnerabilities: 'security', baselines: 'security',
-    approvals: 'admin', settings: 'admin', people: 'admin', audit: 'admin', backup: 'admin',
+    approvals: 'admin', settings: 'admin', windowsapp: 'admin', people: 'admin', audit: 'admin', backup: 'admin',
   };
   const areaNames = { home: 'Home', devices: 'Devices', apps: 'Apps', security: 'Endpoint security', reports: 'Reports', groups: 'Groups', admin: 'Administration' };
 
@@ -381,6 +381,7 @@
     if (view === 'baselines') loadBaselines();
     if (view === 'approvals') loadApprovals();
     if (view === 'backup') loadBackup();
+    if (view === 'windowsapp') loadWindowsApp();
   }
 
   window.addEventListener('hashchange', async (e) => {
@@ -8149,6 +8150,90 @@
     });
     fillSettings();
     toast('Agent settings saved. PCs pick them up at their next check-in.', 'ok');
+  });
+
+  // ---------- Windows app: name, logo, desktop icon, contact details ----------
+
+  let waLogoUrl = null;
+  function waPreview() {
+    const name = $('wa-name').value.trim() || 'DeviceHaven';
+    $('wa-prev-name').textContent = name;
+    const accent = /^#[0-9a-f]{6}$/i.test($('wa-accent').value.trim()) ? $('wa-accent').value.trim() : '#0F6CBD';
+    for (const box of [$('wa-logo'), $('wa-prev-logo')]) {
+      box.style.backgroundColor = accent;
+      box.replaceChildren(waLogoUrl ? el('img', { src: waLogoUrl, alt: '' }) : icon('shield-check'));
+      box.classList.toggle('has-img', !!waLogoUrl);
+    }
+  }
+  async function loadWindowsApp() {
+    state.settings = await api('settings/agent');
+    const a = state.settings.app ?? {};
+    $('wa-name').value = a.name ?? '';
+    $('wa-accent').value = a.accent ?? '';
+    $('wa-accent-pick').value = (a.accent ?? '#0F6CBD').toLowerCase();
+    $('wa-welcome').value = a.welcome ?? '';
+    $('wa-desktop').checked = !!a.desktopIcon;
+    $('wa-tray').checked = state.settings.showTrayIcon !== false;
+    $('wa-phone').value = a.supportPhone ?? '';
+    $('wa-email').value = a.supportEmail ?? '';
+    $('wa-web').value = a.supportWeb ?? '';
+    $('wa-hours').value = a.supportHours ?? '';
+    $('wa-saved').hidden = true;
+    await waLoadLogo();
+  }
+  // The logo as a data: address (the page's security rules don't allow blob: pictures).
+  async function waLoadLogo() {
+    const hash = state.settings.app?.logoSha256;
+    waLogoUrl = null;
+    if (hash) {
+      try {
+        const r = await fetch('/api/admin/settings/app-logo', { headers: { 'X-DeviceHaven': '1' } });
+        if (r.ok) {
+          const blob = await r.blob();
+          waLogoUrl = await new Promise((resolve) => { const fr = new FileReader(); fr.onload = () => resolve(fr.result); fr.onerror = () => resolve(null); fr.readAsDataURL(blob); });
+        }
+      } catch { /* shown without it */ }
+    }
+    $('wa-logo-remove').hidden = !hash;
+    waPreview();
+  }
+  for (const id of ['wa-name', 'wa-accent']) $(id).addEventListener('input', waPreview);
+  $('wa-accent-pick').addEventListener('input', () => { $('wa-accent').value = $('wa-accent-pick').value.toUpperCase(); waPreview(); });
+  $('wa-logo-upload').addEventListener('click', () => $('wa-logo-file').click());
+  $('wa-logo-file').addEventListener('change', async () => {
+    const f = $('wa-logo-file').files[0];
+    $('wa-logo-file').value = '';
+    if (!f) return;
+    const saved = await api('settings/app-logo', { method: 'PUT', body: f, headers: { 'Content-Type': 'image/png' } });
+    // Only the logo changes: anything typed in the form and not saved yet stays.
+    state.settings.app = { ...(state.settings.app ?? {}), logoSha256: saved.app?.logoSha256 ?? null };
+    toast('Logo saved. PCs pick it up at their next check-in.', 'ok');
+    waLoadLogo();
+  });
+  $('wa-logo-remove').addEventListener('click', async () => {
+    if (!await ask('Remove the logo?', 'PCs go back to the DeviceHaven shield.', { ok: 'Remove logo', danger: true })) return;
+    await api('settings/app-logo', { method: 'DELETE' });
+    state.settings.app = { ...(state.settings.app ?? {}), logoSha256: null };
+    waLoadLogo();
+  });
+  $('wa-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const v = (id) => $(id).value.trim() || null;
+    state.settings = await api('settings/agent', {
+      method: 'PUT',
+      body: JSON.stringify({
+        ...state.settings,
+        showTrayIcon: $('wa-tray').checked,
+        app: {
+          ...(state.settings.app ?? {}),
+          name: v('wa-name'), accent: v('wa-accent'), welcome: v('wa-welcome'), desktopIcon: $('wa-desktop').checked,
+          supportPhone: v('wa-phone'), supportEmail: v('wa-email'), supportWeb: v('wa-web'), supportHours: v('wa-hours'),
+        },
+      }),
+    });
+    await loadWindowsApp();
+    $('wa-saved').hidden = false;
+    toast('Windows app settings saved. PCs pick them up at their next check-in.', 'ok');
   });
 
   // ---------- Audit ----------

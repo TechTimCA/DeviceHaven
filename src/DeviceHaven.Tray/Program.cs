@@ -22,6 +22,13 @@ if (args is ["--selftest-screen", var resultPath])
     return;
 }
 
+// Build check: can this PC show the app window? Saves a picture of each page.
+if (args is ["--selftest-portal", var portalResult])
+{
+    Environment.ExitCode = PortalSelfTest.Run(portalResult);
+    return;
+}
+
 // The screen part of a remote session, started by the agent as SYSTEM in this session
 // so it can also see the sign-in screen and admin prompts. No icon, no windows.
 if (args is ["--screen", var id] && Guid.TryParse(id, out var sessionId))
@@ -32,14 +39,18 @@ if (args is ["--screen", var id] && Guid.TryParse(id, out var sessionId))
     return;
 }
 
-// One tray icon per signed-in user. Opening DeviceHaven again (from the Start
-// menu) asks the running copy to show its status window instead.
+// "--open home" (the desktop icon and Start menu) opens the app window at that page.
+string? openPage = args is ["--open", var p, ..] ? p : null;
+
+// One tray icon per signed-in user. Opening DeviceHaven again (from the desktop icon or
+// the Start menu) asks the running copy to open its window instead.
 using var showRequested = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\DeviceHaven.Tray.Show", out _);
 using var single = new Mutex(true, @"Local\DeviceHaven.Tray", out var first);
 if (!first)
 {
+    TrayApp.RequestPage(openPage ?? "home");
     showRequested.Set();
     return;
 }
 
-new TrayApp().Run(showRequested);
+new TrayApp().Run(showRequested, openPage);

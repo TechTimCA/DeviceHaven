@@ -85,6 +85,14 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             case TrayActions.Status:
                 return new TrayReply(true, null, BuildStatus());
 
+            case TrayActions.Portal:
+                return new TrayReply(true, null, BuildStatus(portal: true));
+
+            case TrayActions.SyncNow:
+                if (runner is null) return new TrayReply(false, "DeviceHaven is starting. Try again in a minute.", BuildStatus());
+                runner.RequestCheckIn();
+                return new TrayReply(true, "Checking in with your IT team now", BuildStatus());
+
             case TrayActions.RestartNow:
                 store.Update(s =>
                 {
@@ -124,7 +132,9 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
         }
     }
 
-    private TrayStatus BuildStatus()
+    private WindowsBranding? _branding;
+
+    private TrayStatus BuildStatus(bool portal = false)
     {
         var state = store.ReadState();
         var config = store.LoadConfig();
@@ -146,6 +156,15 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             state.AppsInProgress.ToList(),
             state.AgentUpdating,
             state.RemoteRequest,
-            connected ? null : state.ConnectionProblem);
+            connected ? null : state.ConnectionProblem,
+            portal ? BuildPortal(settings.App ?? WindowsAppSettings.Default, config.ServerUrl) : null,
+            (settings.App ?? WindowsAppSettings.Default).DisplayName);
+    }
+
+    private PortalInfo BuildPortal(WindowsAppSettings app, string? serverUrl)
+    {
+        _branding ??= new WindowsBranding(store, log);
+        var server = Uri.TryCreate(serverUrl, UriKind.Absolute, out var u) ? u.Host : null;
+        return new PortalInfo(app, _branding.CurrentLogo(app), InventoryCache.ForPortal(), server);
     }
 }

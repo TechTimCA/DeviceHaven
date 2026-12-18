@@ -55,6 +55,7 @@ public sealed class AgentWorker : BackgroundService
     private readonly SelfUpdater? _selfUpdater;
     private readonly IPcSecurity? _security;
     private readonly IMonitor? _monitor;
+    private WindowsBranding? _branding;
 
     /// <summary>The self-update started by the last check-in, if any (tests wait on it).</summary>
     public Task<bool>? LastSelfUpdate { get; private set; }
@@ -206,6 +207,7 @@ public sealed class AgentWorker : BackgroundService
         if (due)
         {
             var collected = _collector.Collect();
+            InventoryCache.Set(collected);
             _store.Update(s => HealthChecks.NotifyProblems(collected, s, DateTimeOffset.UtcNow));
             var newHash = InventoryHash.Compute(collected);
             collectedAt = DateTimeOffset.UtcNow;
@@ -285,6 +287,21 @@ public sealed class AgentWorker : BackgroundService
             if (response.DefenderRequested) s.AcceptedDefenderHash = null;
         });
         if (perf is { Count: > 0 }) _monitor!.Sent(perf[^1].At);
+
+        // The DeviceHaven app's logo and desktop icon, as the admin set them.
+        if (OperatingSystem.IsWindows() && state.Settings?.App is { } app)
+        {
+            try
+            {
+                _branding ??= new WindowsBranding(_store, _log);
+                var server = new AgentConfig { ServerUrl = state.ActiveServerUrl ?? config.ServerUrl, Fingerprint = config.Fingerprint };
+                await _branding.ApplyAsync(app, () => _clientFactory(server), token, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogWarning(ex, "Couldn't put the app's branding on this PC");
+            }
+        }
 
         // The group's settings: put them on now if they changed, and check them again every few minutes.
         if (_security is not null && state.Policy is { } wanted
@@ -414,6 +431,7 @@ public sealed class AgentWorker : BackgroundService
             if (response.InventoryRequested && request.Inventory is null)
             {
                 var full = _collector.Collect();
+                InventoryCache.Set(full);
                 response = await client.CheckInAsync(token,
                     request with { InventoryHash = InventoryHash.Compute(full), Inventory = full, Results = null, Updates = null }, ct).ConfigureAwait(false);
             }

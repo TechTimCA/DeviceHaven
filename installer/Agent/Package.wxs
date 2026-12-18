@@ -137,7 +137,8 @@
       <Component Id="TrayExe" Directory="INSTALLFOLDER" Bitness="always64">
         <File Id="TrayExeFile" Source="$(var.AgentDir)\DeviceHaven.Tray.exe" KeyPath="yes">
           <Shortcut Id="TrayShortcut" Directory="ProgramMenuFolder" Name="DeviceHaven" Advertise="no"
-                    Description="See this PC's DeviceHaven status and notifications"
+                    Arguments="--open home"
+                    Description="Apps, help and this PC's details from your IT team"
                     WorkingDirectory="INSTALLFOLDER" Icon="AgentIcon" />
         </File>
         <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="DeviceHaven"

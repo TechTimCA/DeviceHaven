@@ -126,6 +126,13 @@ public static class AgentEndpoints
 
         ImagingEndpoints.MapImagingAgent(agent);
 
+        // The logo for the DeviceHaven app on the PC; the check-in settings say when it changed.
+        agent.MapGet("/app-logo", (HttpContext http, Store store) =>
+        {
+            if (store.Authenticate(BearerToken(http)) is null) return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Device token not recognised.");
+            return store.GetAppLogo() is { } png ? Results.File(png, "image/png") : Results.NotFound();
+        });
+
         // Your own packages: only PCs that were sent the package may download it.
         agent.MapGet("/packages/{id:guid}/file", (Guid id, HttpContext http, Store store, PackageFiles files) =>
         {

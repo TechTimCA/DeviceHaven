@@ -283,6 +283,7 @@
           <div class="area-title">Administration</div>
           <a href="#approvals" data-view="approvals" class="admin-only"><svg class="i"><use href="#i-check"/></svg><span>Approvals</span> <span id="nav-approvals" class="badge" hidden></span></a>
           <a href="#settings" data-view="settings" class="full-admin-only"><svg class="i"><use href="#i-settings"/></svg><span>Agent settings</span></a>
+          <a href="#windowsapp" data-view="windowsapp" class="full-admin-only"><svg class="i"><use href="#i-monitor"/></svg><span>Windows app</span></a>
           <a href="#people" data-view="people" id="nav-people" hidden><svg class="i"><use href="#i-users"/></svg><span>Technicians</span></a>
           <a href="#audit" data-view="audit" class="full-admin-only"><svg class="i"><use href="#i-scroll-text"/></svg><span>Audit log</span></a>
           <a href="#backup" data-view="backup" class="full-admin-only"><svg class="i"><use href="#i-database-backup"/></svg><span>Backup and restore</span></a>
@@ -2186,6 +2187,52 @@
             <button class="btn ghost" type="button" id="sf-new">Start a new script</button>
             <span id="sf-saved" class="ok" hidden>Saved</span>
           </div>
+        </form>
+      </section>
+
+      <!-- Windows app: branding and shortcuts for the DeviceHaven app on PCs -->
+      <section id="view-windowsapp" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Windows app</h1><p>The DeviceHaven app on every Windows PC: where people see that their PC is OK, find apps and get help. Give it your name and logo, and choose where its icon appears. PCs pick up changes at their next check-in.</p></div>
+        </div>
+        <form class="settings" id="wa-form">
+          <div class="settings-row">
+            <div><h2>Name and look</h2><p>Shown on the desktop icon, the window, the tray icon's panel and notifications.</p>
+              <div class="wa-preview" aria-hidden="true"><span class="wa-logo" id="wa-prev-logo"></span><span id="wa-prev-name">DeviceHaven</span></div></div>
+            <div class="card pad">
+              <label>Name <input id="wa-name" maxlength="40" placeholder="DeviceHaven" autocomplete="off"><small>For example "Contoso IT". Leave empty to keep "DeviceHaven".</small></label>
+              <div class="grid2">
+                <label>Accent colour <span class="wa-color"><input type="color" id="wa-accent-pick" value="#0f6cbd" aria-label="Pick a colour"><input id="wa-accent" maxlength="7" placeholder="#0F6CBD" spellcheck="false"></span><small>Buttons and highlights.</small></label>
+                <div class="wa-logo-field"><span class="label">Logo</span>
+                  <div class="wa-logo-row"><span class="wa-logo lg" id="wa-logo"></span>
+                    <button type="button" class="btn" id="wa-logo-upload"><svg class="i"><use href="#i-upload"/></svg>Upload PNG…</button>
+                    <button type="button" class="btn" id="wa-logo-remove" hidden>Remove</button>
+                    <input type="file" id="wa-logo-file" accept="image/png" hidden></div>
+                  <small class="muted">Square PNG, 256×256 pixels is ideal, up to 256 KB.</small></div>
+              </div>
+              <label>Welcome line <input id="wa-welcome" maxlength="160" placeholder="Questions? We're here weekdays 8–6." autocomplete="off"><small>Under the greeting on the Home page.</small></label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div><h2>Where people find it</h2><p>One double-click on the desktop is the easiest way in.</p></div>
+            <div class="card pad">
+              <label class="check"><input type="checkbox" id="wa-desktop"> <span><strong>Desktop icon</strong> on every user's desktop<small class="muted">The agent puts it on the shared (Public) desktop and takes it away again if you turn this off.</small></span></label>
+              <label class="check"><input type="checkbox" id="wa-tray"> <span><strong>Tray icon</strong> by the clock<small class="muted">Turn off for kiosks. Notifications still show.</small></span></label>
+              <p class="small muted">Start menu: always there as <strong>DeviceHaven</strong>, put there by the agent installer.</p>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div><h2>Your contact details</h2><p>On the Get help page, so people know how to reach you. Leave out what you don't want to show.</p></div>
+            <div class="card pad">
+              <div class="grid2">
+                <label>Phone <input id="wa-phone" maxlength="40" placeholder="(555) 010-4357" autocomplete="off"></label>
+                <label>Email <input id="wa-email" type="email" maxlength="120" placeholder="help@example.com" autocomplete="off"></label>
+                <label>Website <input id="wa-web" type="url" maxlength="200" placeholder="https://help.example.com" autocomplete="off"></label>
+                <label>Hours <input id="wa-hours" maxlength="80" placeholder="Mon–Fri, 8:00 AM – 6:00 PM" autocomplete="off"></label>
+              </div>
+            </div>
+          </div>
+          <div class="row-actions left"><button type="submit" class="btn primary">Save</button><span id="wa-saved" class="ok" hidden>Saved. PCs pick it up at their next check-in.</span></div>
         </form>
       </section>
 

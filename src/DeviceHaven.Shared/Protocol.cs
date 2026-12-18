@@ -261,7 +261,8 @@ public sealed record AgentSettings(
     bool NotifyHealth = true,
     bool NotifyMessages = true,
     MaintenanceWindow? Maintenance = null,
-    IReadOnlyList<string>? ServerUrls = null)
+    IReadOnlyList<string>? ServerUrls = null,
+    WindowsAppSettings? App = null)
 {
     public const int MinCheckInSeconds = 30;
     public const int MaxCheckInSeconds = 86_400;      // once a day
@@ -285,6 +286,7 @@ public sealed record AgentSettings(
         JitterPercent = Math.Clamp(JitterPercent, 0, MaxJitterPercent),
         UpdateScanHours = Math.Clamp(UpdateScanHours <= 0 ? DefaultUpdateScanHours : UpdateScanHours, 1, 72),
         RestartDeadlineHours = Math.Clamp(RestartDeadlineHours <= 0 ? DefaultRestartDeadlineHours : RestartDeadlineHours, 1, 168),
+        App = (App ?? WindowsAppSettings.Default).Normalize(),
     };
 
     /// <summary>
@@ -297,6 +299,50 @@ public sealed record AgentSettings(
         var spread = s.CheckInSeconds * s.JitterPercent / 100.0;
         var seconds = s.CheckInSeconds + ((random.NextDouble() * 2) - 1) * spread;
         return TimeSpan.FromSeconds(Math.Max(MinCheckInSeconds, seconds));
+    }
+}
+
+/// <summary>
+/// The DeviceHaven app on each Windows PC: its name and look, where its icon appears, and IT's contact details.
+/// The logo itself is fetched separately by its SHA-256, so it isn't sent at every check-in.
+/// </summary>
+public sealed record WindowsAppSettings(
+    string? Name = null,
+    string? Accent = null,
+    string? Welcome = null,
+    bool DesktopIcon = false,
+    string? LogoSha256 = null,
+    string? SupportPhone = null,
+    string? SupportEmail = null,
+    string? SupportWeb = null,
+    string? SupportHours = null)
+{
+    public const string DefaultName = "DeviceHaven";
+    public const string DefaultAccent = "#0F6CBD";
+
+    public static WindowsAppSettings Default { get; } = new();
+
+    /// <summary>The name to show: yours, or DeviceHaven.</summary>
+    public string DisplayName => string.IsNullOrWhiteSpace(Name) ? DefaultName : Name.Trim();
+
+    public WindowsAppSettings Normalize() => this with
+    {
+        Name = Clean(Name, 40),
+        Accent = Accent is { } a && System.Text.RegularExpressions.Regex.IsMatch(a.Trim(), "^#[0-9A-Fa-f]{6}$") ? a.Trim().ToUpperInvariant() : null,
+        Welcome = Clean(Welcome, 160),
+        LogoSha256 = LogoSha256 is { Length: 64 } h && h.All(Uri.IsHexDigit) ? h.ToLowerInvariant() : null,
+        SupportPhone = Clean(SupportPhone, 40),
+        SupportEmail = Clean(SupportEmail, 120) is { } e && e.Contains('@') ? e : null,
+        SupportWeb = Clean(SupportWeb, 200) is { } w && Uri.TryCreate(w, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp) ? w : null,
+        SupportHours = Clean(SupportHours, 80),
+    };
+
+    // One line of plain text: no control characters, and nothing a file name can't hold for the desktop icon's name.
+    private static string? Clean(string? value, int max)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var t = new string(value.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        return t.Length == 0 ? null : t.Length > max ? t[..max] : t;
     }
 }
 

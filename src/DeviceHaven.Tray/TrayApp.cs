@@ -15,7 +15,7 @@ internal sealed unsafe class TrayApp
     private const string Caption = "DeviceHaven";
     private const uint CallbackMessage = WM_APP + 1;
     private const nuint PollTimer = 1;
-    private const int MenuRestart = 10, MenuRecent = 11, MenuAbout = 12, MenuAppBase = 1000;
+    private const int MenuRestart = 10, MenuRecent = 11, MenuAbout = 12, MenuOpen = 13, MenuAppBase = 1000;
 
     private static TrayApp? _instance;
 
@@ -27,6 +27,7 @@ internal sealed unsafe class TrayApp
     private bool _iconShown;
     private TrayStatus? _status;
     private DateTimeOffset _lastRestartReminder = DateTimeOffset.MinValue;
+    private long _lastLeftClick;
     private bool _finalWarningShown;
 
     // Remote screen
@@ -52,7 +53,34 @@ internal sealed unsafe class TrayApp
             : [];
     }
 
-    public void Run(EventWaitHandle showRequested)
+    /// <summary>Where a second copy leaves the page it was asked to open, for the running copy.</summary>
+    private static string PagePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeviceHaven", "open-page.txt");
+
+    public static void RequestPage(string page)
+    {
+        try { File.WriteAllText(PagePath, PortalHost.CleanPage(page)); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static string TakeRequestedPage()
+    {
+        try
+        {
+            if (!File.Exists(PagePath)) return "home";
+            var page = File.ReadAllText(PagePath).Trim();
+            File.Delete(PagePath);
+            return PortalHost.CleanPage(page);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return "home"; }
+    }
+
+    /// <summary>The app window at a page, or (without WebView2) the old status box.</summary>
+    private void OpenWindow(string page)
+    {
+        if (PortalHost.Available) PortalHost.Instance.Open(page);
+        else ShowStatusWindow();
+    }
+
+    public void Run(EventWaitHandle showRequested, string? openPage = null)
     {
         _instance = this;
         CreateWindow();
@@ -65,6 +93,7 @@ internal sealed unsafe class TrayApp
 
         Poll();
         SetTimer(_hwnd, PollTimer, 15_000, 0);
+        if (openPage is not null) OpenWindow(PortalHost.CleanPage(openPage));
 
         var handles = stackalloc nint[2];
         handles[0] = showRequested.SafeWaitHandle.DangerousGetHandle();
@@ -80,7 +109,7 @@ internal sealed unsafe class TrayApp
             var wait = MsgWaitForMultipleObjects(watchWake ? 2u : 1u, handles, false, watchWake ? INFINITE : 1000, QS_ALLINPUT);
             if (wait == WAIT_OBJECT_0)
             {
-                ShowStatusWindow();   // someone opened DeviceHaven from the Start menu
+                OpenWindow(TakeRequestedPage());   // someone opened DeviceHaven from the desktop or Start menu
                 continue;
             }
             if (watchWake && wait == WAIT_OBJECT_0 + 1)
@@ -194,11 +223,19 @@ internal sealed unsafe class TrayApp
         if (msg == CallbackMessage)
         {
             var evt = (uint)(lParam & 0xFFFF);
-            if (evt is WM_CONTEXTMENU or NIN_SELECT or NIN_KEYSELECT or WM_LBUTTONUP) ShowMenu();
+            if (evt == WM_CONTEXTMENU) ShowMenu();
+            else if (evt is NIN_SELECT or NIN_KEYSELECT or WM_LBUTTONUP)
+            {
+                // A left click shows the panel above the icon (one click can arrive as two messages).
+                if (Environment.TickCount64 - _lastLeftClick < 300) return true;
+                _lastLeftClick = Environment.TickCount64;
+                if (PortalHost.Available) PortalHost.Instance.TogglePanel();
+                else ShowMenu();
+            }
             else if (evt == NIN_BALLOONUSERCLICK)
             {
                 if (_status?.Restart is { Initiated: false }) AskToRestart();
-                else ShowStatusWindow();
+                else OpenWindow("notifications");
             }
             return true;
         }
@@ -229,6 +266,7 @@ internal sealed unsafe class TrayApp
         if (_status is null) return;
 
         ShowNewNotifications(_status);
+        if (PortalHost.Available) PortalHost.Instance.Refresh();
         RemindAboutRestart(_status);
         if (_status.RemoteRequest is { } request && _answered.Add(request.SessionId)) AnswerRemote(request);
     }
@@ -458,6 +496,11 @@ internal sealed unsafe class TrayApp
     private void ShowMenu()
     {
         var menu = CreatePopupMenu();
+        if (PortalHost.Available)
+        {
+            AppendMenu(menu, MF_STRING, MenuOpen, $"Open {(_status?.AppName ?? "DeviceHaven").Replace("&", "&&", StringComparison.Ordinal)}");
+            AppendMenu(menu, MF_SEPARATOR, 0, null);
+        }
         AppendMenu(menu, MF_STRING | MF_GRAYED, 0, Tooltip().Replace("DeviceHaven: ", "Status: ", StringComparison.Ordinal));
         if (_status?.LastCheckIn is { } last)
             AppendMenu(menu, MF_STRING | MF_GRAYED, 0, $"Last check-in: {Ago(last)}");
@@ -496,7 +539,8 @@ internal sealed unsafe class TrayApp
         switch (choice)
         {
             case MenuRestart: AskToRestart(); break;
-            case MenuRecent: ShowStatusWindow(); break;
+            case MenuRecent: OpenWindow("notifications"); break;
+            case MenuOpen: OpenWindow("home"); break;
             case MenuAbout:
                 MessageBox(_hwnd, $"DeviceHaven Endpoint Management\nEvery Device. One Platform.\n\nTray version {Version()}\nThis PC: {Environment.MachineName}",
                     Caption, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);

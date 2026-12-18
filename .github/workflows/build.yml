@@ -75,6 +75,14 @@ jobs:
           New-Item -ItemType Directory -Force out/selftest | Out-Null
           Copy-Item (Join-Path $env:RUNNER_TEMP 'screen-selftest.*') out/selftest/
           Copy-Item out/tray/DeviceHaven.Tray.exe out/selftest/
+          # The app window: WebView2's loader is linked in, the pages load and draw, and a picture of each is kept.
+          $portal = Join-Path $env:RUNNER_TEMP 'portal/portal-selftest.json'
+          $p = Start-Process out/tray/DeviceHaven.Tray.exe -ArgumentList '--selftest-portal', $portal -Wait -PassThru
+          if (-not (Test-Path $portal)) { throw "App window self-test wrote nothing (exit $($p.ExitCode))" }
+          $t = Get-Content $portal -Raw | ConvertFrom-Json
+          "App window self-test: WebView2 $($t.runtime), pictures: $($t.files -join ', ')"
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'portal/*') out/selftest/
+          if ($p.ExitCode -ne 0 -or -not $t.ok) { throw "App window self-test failed: $($t.error)" }
 
       - name: Publish network install program (win-x64, native)
         shell: pwsh

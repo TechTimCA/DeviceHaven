@@ -837,11 +837,38 @@ public static class AdminEndpoints
 
         admin.MapPut("/settings/agent", (AgentSettings settings, Store store, LiveHub live) =>
         {
-            var saved = store.SaveAgentSettings(settings);
+            // The logo's fingerprint is set only by uploading a logo.
+            var logo = store.GetAgentSettings().App?.LogoSha256;
+            var saved = store.SaveAgentSettings(settings with { App = (settings.App ?? WindowsAppSettings.Default) with { LogoSha256 = logo } });
             if (!saved.LiveConnection) live.DisconnectAll();
             store.Audit(Actor, "settings.agent.changed", null,
                 $"Check-in {saved.CheckInSeconds}s, inventory {saved.InventoryMinutes}m, jitter {saved.JitterPercent}%");
             return saved;
+        });
+
+        // The logo in the DeviceHaven app on PCs: a PNG sent as the request body.
+        admin.MapGet("/settings/app-logo", (Store store) => store.GetAppLogo() is { } png ? Results.File(png, "image/png") : Results.NotFound());
+        admin.MapPut("/settings/app-logo", async (HttpContext http, Store store) =>
+        {
+            using var body = new MemoryStream();
+            var buffer = new byte[16384];
+            int n;
+            while ((n = await http.Request.Body.ReadAsync(buffer, http.RequestAborted)) > 0)
+            {
+                body.Write(buffer, 0, n);
+                if (body.Length > Store.MaxLogoBytes) return AgentEndpoints.Error(400, "too_big", "The logo can be up to 256 KB.");
+            }
+            var png = body.ToArray();
+            if (Store.CheckLogo(png) is { } problem) return AgentEndpoints.Error(400, "logo", problem);
+            var saved = store.SetAppLogo(png);
+            store.Audit(Actor, "settings.app_logo", null, $"{png.Length / 1024} KB");
+            return Results.Ok(saved);
+        });
+        admin.MapDelete("/settings/app-logo", (Store store) =>
+        {
+            var saved = store.SetAppLogo(null);
+            store.Audit(Actor, "settings.app_logo", null, "removed");
+            return Results.Ok(saved);
         });
 
         admin.MapGet("/audit", (int? take, Store store) => store.ReadAudit(take ?? 100));

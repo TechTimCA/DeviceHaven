@@ -892,7 +892,7 @@ internal sealed unsafe class RemoteSession
 
     // ---------- Clipboard ----------
 
-    private static void SetClipboardText(string text)
+    internal static void SetClipboardText(string text)
     {
         if (text.Length > MaxClipboardChars) text = text[..MaxClipboardChars];
         if (!OpenWithRetry()) return;

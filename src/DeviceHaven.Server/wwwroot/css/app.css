@@ -1444,3 +1444,18 @@ dialog.gpo-setting[open] { display: flex; flex-direction: column; max-height: 92
 #lb-list td.ver { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #lb-list .app-cell .name { font-weight: 600; }
 #lb-list td.small { max-width: 140px; }
+
+/* Windows app settings */
+.wa-logo { width: 32px; height: 32px; border-radius: 7px; display: inline-grid; place-items: center; color: #fff; background: #0F6CBD; flex: none; overflow: hidden; }
+.wa-logo.lg { width: 48px; height: 48px; border-radius: 10px; }
+.wa-logo svg.i { width: 60%; height: 60%; }
+.wa-logo.has-img { background: transparent !important; }
+.wa-logo img { width: 100%; height: 100%; object-fit: contain; }
+.wa-preview { margin-top: 14px; display: inline-flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 16px; border-radius: 10px;
+  background: linear-gradient(135deg, #1d4f86, #3d7cc2); color: #fff; font-size: 12.5px; text-align: center; max-width: 140px; }
+.wa-preview .wa-logo { width: 44px; height: 44px; border-radius: 10px; }
+.wa-color { display: flex; gap: 8px; align-items: center; }
+.wa-color input[type=color] { width: 40px; height: 36px; padding: 2px; flex: none; }
+.wa-logo-field { display: flex; flex-direction: column; gap: 6px; font-weight: 560; font-size: 13.5px; }
+.wa-logo-row { display: flex; gap: 10px; align-items: center; }
+#wa-form .check span small { display: block; font-weight: 400; }
