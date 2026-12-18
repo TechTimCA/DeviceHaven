@@ -1410,3 +1410,37 @@ dialog.gpo-setting[open] { display: flex; flex-direction: column; max-height: 92
 .cmdbar .grow { flex: 1; }
 .app-devices td.small { max-width: 360px; }
 .card-title { font-size: 15px; font-weight: 600; padding: 14px 16px 6px; }
+
+/* App library: categories on the left, apps on the right */
+.lib-browse { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 20px; align-items: start; }
+.lib-cats { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 8px; }
+.lib-cats button { display: flex; justify-content: space-between; gap: 8px; text-align: left; padding: 7px 10px; border: 0; border-radius: 6px;
+  background: none; color: var(--ink); font: inherit; font-size: 13.5px; cursor: pointer; }
+.lib-cats button:hover { background: var(--surface-2); }
+.lib-cats button.active { background: var(--accent-soft); font-weight: 600; }
+.lib-cats .count { color: var(--muted); font-weight: 500; }
+.lib-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.lib-main .toolbar .search { flex: 1; }
+.lb-pub select { min-width: 220px; }
+.linklike { border: 0; background: none; padding: 0; font: inherit; color: var(--accent-ink, var(--accent)); cursor: pointer; text-align: left; }
+.linklike:hover { text-decoration: underline; }
+@media (max-width: 900px) {
+  .lib-browse { grid-template-columns: 1fr; }
+  .lib-cats { position: static; flex-direction: row; flex-wrap: wrap; }
+}
+/* Add an app: how it keeps current */
+.lib-head .app-icon { margin-top: 2px; }
+.lib-head p { margin: 0; }
+.keep-choice { border: 0; padding: 0; margin: 12px 0 4px; display: grid; gap: 8px; }
+.keep-choice legend { font-weight: 600; margin-bottom: 6px; }
+.keep-card { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); cursor: pointer; }
+.keep-card:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.keep-card.disabled { opacity: .65; cursor: default; }
+.keep-card > span { display: flex; flex-direction: column; gap: 3px; }
+.keep-card input { margin-top: 3px; }
+.lib-sub { font-size: 13.5px; font-weight: 600; margin: 14px 0 0; }
+.keep-choice label.keep-card { flex-direction: row; align-items: flex-start; }
+.keep-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#lb-list td.ver { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#lb-list .app-cell .name { font-weight: 600; }
+#lb-list td.small { max-width: 140px; }

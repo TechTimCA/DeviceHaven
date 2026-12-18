@@ -269,6 +269,7 @@
         <div class="area-group" data-area="apps">
           <div class="area-title">Apps</div>
           <a href="#apps" data-view="apps"><svg class="i"><use href="#i-app-window"/></svg><span>All apps</span></a>
+          <a href="#library" data-view="library"><svg class="i"><use href="#i-layers"/></svg><span>App library</span></a>
           <a href="#packages" data-view="packages"><svg class="i"><use href="#i-package"/></svg><span>Packages</span></a>
         </div>
         <div class="area-group" data-area="security">
@@ -959,28 +960,33 @@
           <p class="muted small" id="lib-status">From winget's public list of about 16,000 Windows apps, updated daily.</p>
 
           <div class="lib-card" id="lib-card" hidden>
-            <div class="lib-head"><svg class="i"><use href="#i-settings"/></svg>
-              <p><strong id="lib-title"></strong> <span id="lib-auto">can be set up automatically, with its silent install switches.</span></p></div>
-            <p class="muted small" id="lib-about"></p>
+            <div class="lib-head"><span class="app-icon" id="lib-icon" aria-hidden="true"></span>
+              <div><p><strong id="lib-title"></strong></p><p class="muted small" id="lib-about"></p></div></div>
+            <p class="small ok" id="lib-managed" hidden></p>
+            <fieldset class="keep-choice">
+              <legend>How should PCs keep it current?</legend>
+              <label class="keep-card"><input type="radio" name="lib-keep" value="latest" checked>
+                <span><span class="keep-title"><strong>Always the latest</strong> <span class="pill ok">Recommended</span></span>
+                  <span class="small muted">PCs install the newest version straight from the publisher, with winget, and stay up to date. Nothing is stored on your server.</span></span></label>
+              <label class="keep-card" id="lib-keep-approved"><input type="radio" name="lib-keep" value="approved">
+                <span><strong>A version you approve</strong>
+                  <span class="small muted" id="lib-approved-text">Your server downloads this installer, checks its fingerprint and keeps it. PCs get exactly this version until you approve a newer one.</span></span></label>
+            </fieldset>
+            <h3 class="lib-sub">What DeviceHaven found</h3>
             <dl class="lib-facts">
               <div><dt>Download</dt><dd id="lib-download"></dd></div>
               <div><dt>Installer</dt><dd id="lib-type"></dd></div>
               <div><dt>Install switches</dt><dd id="lib-switches"></dd></div>
+              <div><dt>How it's found on a PC</dt><dd id="lib-detect"></dd></div>
+              <div><dt>Restart</dt><dd>Never forced. If it needs one, the PC shows it as Restart needed.</dd></div>
             </dl>
             <p class="muted small" id="lib-note"></p>
-            <label>Install it on PCs in these groups (optional) <select id="lib-groups" multiple size="3"></select>
-              <small>Packages assigned to a group install on every PC in it, now and later.</small></label>
+            <div id="lib-latest-opts"><label class="check"><input type="checkbox" id="cat-self"> Available: people can install it themselves from the DeviceHaven tray menu</label></div>
+            <fieldset class="toggles" id="lib-approved-opts" hidden><legend>Required for these groups (optional)</legend><div class="targets" id="lib-groups"></div>
+              <small class="muted">It installs on every PC in them, now and later. You can change this on the app's page.</small></fieldset>
             <progress id="lib-progress" max="1" value="0" hidden></progress>
             <p class="small" id="lib-progress-text" hidden></p>
-            <div class="row-actions left">
-              <button type="button" class="btn primary" id="lib-package">Create package automatically</button>
-              <button type="button" class="btn" id="lib-catalog">Add to the app catalog</button>
-            </div>
-            <ul class="muted small lib-choices">
-              <li><strong>Package:</strong> the server downloads this installer, checks it against its fingerprint and keeps it. PCs install exactly this version from your server. Find it under Packages.</li>
-              <li><strong>App catalog:</strong> PCs download and install the newest version themselves, with winget, and it can be offered in the tray menu.</li>
-            </ul>
-            <label class="check"><input type="checkbox" id="cat-self"> Offer it in the tray menu (self-service, catalog only)</label>
+            <div class="row-actions left"><button type="button" class="btn primary" id="lib-add">Add app</button></div>
           </div>
 
           <details class="d-section">
@@ -1006,6 +1012,30 @@
             <span id="appjob-sent" class="ok" hidden></span>
           </div>
         </form>
+      </section>
+
+      <section id="view-library" class="view" hidden>
+        <div class="page-head">
+          <div><h1>App library</h1><p>About 16,000 Windows apps from winget's public list, updated daily. Find one by category, publisher or name and click <strong>Add</strong>: DeviceHaven works out how it installs silently. You don't need to look anything up on the internet.</p></div>
+        </div>
+        <div class="lib-browse">
+          <nav class="lib-cats" id="lb-cats" aria-label="Categories"></nav>
+          <div class="lib-main">
+            <div class="toolbar">
+              <label class="search grow"><span class="sr">Search the library</span><input type="search" id="lb-q" placeholder="Search 16,000 apps by name or publisher"></label>
+              <label class="lb-pub"><span class="sr">Publisher</span><select id="lb-pub"><option value="">All publishers</option></select></label>
+            </div>
+            <p class="small muted" id="lb-status"></p>
+            <div class="card">
+              <div class="table-wrap"><table class="apps-table">
+                <thead><tr><th>App</th><th>Version</th><th>Category</th><th></th></tr></thead>
+                <tbody id="lb-list"></tbody>
+              </table></div>
+              <div id="lb-none" class="empty-state" hidden><svg class="i"><use href="#i-search"/></svg><strong>No apps match</strong><span>Try fewer letters, another category, or All publishers.</span></div>
+            </div>
+            <div class="row-actions" id="lb-more-row" hidden><button type="button" class="btn" id="lb-more">Show more</button></div>
+          </div>
+        </div>
       </section>
 
       <section id="view-app" class="view" hidden>

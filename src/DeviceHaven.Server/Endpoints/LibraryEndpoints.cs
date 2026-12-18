@@ -29,6 +29,33 @@ public static class LibraryEndpoints
             return Results.Ok(new { results, updatedAt = library.UpdatedAt, problem });
         });
 
+        // Browse: a page of apps by category, publisher and words, with how many each category has.
+        // Each app says whether you already manage it, and where (its page in All apps).
+        admin.MapGet("/library/browse", async (HttpContext http, AppLibrary library, Store store) =>
+        {
+            var query = http.Request.Query;
+            string? problem = null;
+            if (library.UpdatedAt is null) problem = await library.RefreshAsync(false, http.RequestAborted);
+            else _ = library.RefreshAsync(false, CancellationToken.None);
+            var category = query["category"].ToString().Trim();
+            if (category.Length > 0 && !LibraryCategories.IsKnown(category)) return AgentEndpoints.Error(400, "category", "There's no such category.");
+            var skip = int.TryParse(query["skip"], out var s) ? s : 0;
+            var take = int.TryParse(query["take"], out var t) ? t : 50;
+            var popular = CatalogSuggestions.Apps.Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var (page, categories) = library.Browse(category, query["publisher"].ToString(), query["q"].ToString(), skip, take, popular);
+            var catalog = store.ListCatalog().ToDictionary(a => a.Id, a => a.Id, StringComparer.OrdinalIgnoreCase);
+            var packages = store.ListPackages().GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
+            var apps = page.Apps.Select(a => new
+            {
+                a.Id, a.Name, a.Version, a.Publisher, a.Categories,
+                managed = catalog.ContainsKey(a.Id) ? $"catalog/{a.Id}" : packages.TryGetValue(a.Name, out var pid) ? $"package/{pid}" : null,
+            });
+            return Results.Ok(new { apps, total = page.Total, categories, updatedAt = library.UpdatedAt, problem });
+        });
+
+        admin.MapGet("/library/publishers", (AppLibrary library) =>
+            Results.Ok(new { publishers = library.Publishers().Select(p => new { name = p.Name, count = p.Count }) }));
+
         admin.MapGet("/library/app", async (HttpContext http, AppLibrary library, Store store) =>
         {
             var id = http.Request.Query["id"].ToString().Trim();

@@ -24,7 +24,8 @@
       toast(message, 'error');
       throw new Error(message);
     }
-    const body = res.status === 204 ? null : await res.json();
+    const text = res.status === 204 ? '' : await res.text();
+    const body = text ? JSON.parse(text) : null;   // some calls answer 200 with nothing
     // A PC's custom name, where one is set, is shown everywhere in place of its computer name.
     if (path === 'devices' && Array.isArray(body)) body.forEach(named);
     else if (/^devices\/[0-9a-f-]{36}$/i.test(path) && body?.device) named(body.device);
@@ -292,7 +293,7 @@
   // ---------- Views ----------
 
   const titles = {
-    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps', app: 'App',
+    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
@@ -304,7 +305,7 @@
     overview: 'home', reports: 'reports', groups: 'groups',
     devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'devices',
     schedules: 'devices', automations: 'devices', add: 'devices', imaging: 'devices',
-    apps: 'apps', app: 'apps', packages: 'apps',
+    apps: 'apps', app: 'apps', library: 'apps', packages: 'apps',
     security: 'security', defender: 'security', vulnerabilities: 'security', baselines: 'security',
     approvals: 'admin', settings: 'admin', people: 'admin', audit: 'admin', backup: 'admin',
   };
@@ -364,6 +365,7 @@
     if (view !== 'app') { clearTimeout(appTimer); appPage = null; }
     if (view === 'apps') loadCatalog();
     if (view === 'app') renderAppRoute();
+    if (view === 'library') loadLibraryBrowse();
     if (view === 'packages') loadPackages();
     if (view === 'schedules') loadSchedules();
     if (view === 'automations') loadAutomations();
@@ -2293,6 +2295,23 @@
   }
 
   let libraryApp = null;
+  const fileLabel = (name) => { try { return decodeURIComponent(name); } catch { return name; } };
+  const libKeep = () => document.querySelector('input[name="lib-keep"]:checked')?.value ?? 'latest';
+  function libKeepChanged() {
+    const approved = libKeep() === 'approved';
+    $('lib-latest-opts').hidden = approved;
+    $('lib-approved-opts').hidden = !approved;
+    const a = libraryApp;
+    const plan = a?.package;
+    $('lib-download').replaceChildren(approved && plan ? el('a', { href: plan.url, target: '_blank', rel: 'noopener' }, fileLabel(plan.fileName)) : document.createTextNode('Each PC downloads it from the publisher, with winget'));
+    $('lib-type').textContent = plan ? `${plan.installerType.toUpperCase()} (${plan.architecture})` : '–';
+    $('lib-switches').textContent = approved && plan ? (plan.kind === 'msi' ? `/qn /norestart${plan.installArgs ? ` ${plan.installArgs}` : ''}` : plan.installArgs ?? '–') : 'Silent, set by winget';
+    $('lib-detect').textContent = approved && plan ? (plan.detectName ? `Installed programs list: "${plan.detectName}"` : 'Installed programs list, by name') : 'winget checks it is installed';
+    $('lib-note').textContent = approved && plan ? plan.switchesNote : '';
+    $('lib-add').disabled = !approved && a?.inCatalog;
+  }
+  document.querySelectorAll('input[name="lib-keep"]').forEach((r) => r.addEventListener('change', libKeepChanged));
+
   async function showLibraryApp(id) {
     $('lib-card').hidden = true;
     $('lib-status').textContent = 'Reading how it installs…';
@@ -2300,51 +2319,56 @@
     try { app = await api(`library/app?id=${encodeURIComponent(id)}`); } catch (err) { $('lib-status').textContent = err.message; return; }
     libraryApp = app;
     $('lib-status').textContent = '';
-    $('lib-title').textContent = `"${app.name} (${app.version})"`;
+    $('lib-icon').replaceWith(Object.assign(appIcon(app), { id: 'lib-icon' }));
+    $('lib-title').textContent = `${app.name} ${app.version}`;
+    $('lib-about').textContent = [app.publisher ?? app.id, app.description].filter(Boolean).join(' · ');
+    $('lib-managed').hidden = !app.inCatalog;
+    $('lib-managed').replaceChildren('You already manage it as Always the latest. ', el('a', { href: `#app/catalog/${app.id}` }, 'Open it'));
     const plan = app.package;
-    $('lib-auto').textContent = plan ? 'can be set up automatically, with its silent install switches.' : "can be added to the app catalog: winget installs it silently.";
-    $('lib-about').textContent = [app.publisher, app.description].filter(Boolean).join(': ');
-    $('lib-download').replaceChildren(plan ? el('a', { href: plan.url, target: '_blank', rel: 'noopener' }, plan.fileName) : document.createTextNode('Handled by winget'));
-    $('lib-type').textContent = plan ? `${plan.installerType.toUpperCase()} (${plan.architecture})` : '–';
-    $('lib-switches').textContent = plan ? (plan.kind === 'msi' ? `/qn /norestart${plan.installArgs ? ` ${plan.installArgs}` : ''}` : plan.installArgs ?? '–') : 'Handled by winget';
-    $('lib-note').textContent = plan ? plan.switchesNote : app.whyNoPackage ?? '';
-    $('lib-package').hidden = !plan;
-    $('lib-catalog').disabled = app.inCatalog;
-    $('lib-catalog').textContent = app.inCatalog ? 'Already in the app catalog' : 'Add to the app catalog';
-    $('lib-groups').replaceChildren(...state.groups.map((g) => el('option', { value: g.id }, g.name)));
+    const approvedBox = document.querySelector('input[name="lib-keep"][value="approved"]');
+    approvedBox.disabled = !plan;
+    $('lib-keep-approved').classList.toggle('disabled', !plan);
+    $('lib-approved-text').textContent = plan
+      ? `Your server downloads ${fileLabel(plan.fileName)}, checks its fingerprint and keeps it. PCs get exactly version ${app.version} until you approve a newer one.`
+      : `Not possible for this app: ${app.whyNoPackage ?? 'there is no installer the server can keep.'}`;
+    document.querySelector(`input[name="lib-keep"][value="${app.inCatalog && plan ? 'approved' : 'latest'}"]`).checked = true;
+    $('cat-self').checked = false;
+    if (!state.groups.length) { try { state.groups = await api('groups'); } catch { /* signed out */ } }
+    $('lib-groups').replaceChildren(...state.groups.map((g) => el('label', {}, el('input', { type: 'checkbox', value: g.id }), g.name)));
     $('lib-progress').hidden = true;
     $('lib-progress-text').hidden = true;
+    libKeepChanged();
     $('lib-card').hidden = false;
   }
 
-  function openLibrary(title = 'Add an app') {
+  function openLibrary(title = 'Add an app', id = null) {
     $('lib-q').value = '';
     $('lib-card').hidden = true;
     $('lib-status').textContent = "From winget's public list of about 16,000 Windows apps, updated daily.";
     openDrawer($('catalog-drawer'), title);
-    setTimeout(() => $('lib-q').focus(), 50);
+    if (id) showLibraryApp(id); else setTimeout(() => $('lib-q').focus(), 50);
   }
   librarySearch($('lib-q'), $('lib-results'), (a) => { $('lib-q').value = a.name; showLibraryApp(a.id); }, $('lib-status'));
   $('cat-add').addEventListener('click', () => openLibrary());
   $('pkg-library').addEventListener('click', () => openLibrary('Create a package from the app library'));
 
-  $('lib-catalog').addEventListener('click', async () => {
+  $('lib-add').addEventListener('click', async () => {
     const a = libraryApp;
-    await api('catalog', { method: 'POST', body: JSON.stringify({ id: a.id, name: a.name, publisher: a.publisher, selfService: $('cat-self').checked }) });
-    toast(`Added ${a.name} to the app catalog. Install it from Install or remove, or as an after-install step.`, 'ok');
-    $('lib-catalog').disabled = true;
-    $('lib-catalog').textContent = 'Already in the app catalog';
-    loadCatalog();
-  });
-
-  $('lib-package').addEventListener('click', async () => {
-    const a = libraryApp;
-    const groupIds = [...$('lib-groups').selectedOptions].map((o) => Number(o.value));
-    $('lib-package').disabled = true;
+    $('lib-add').disabled = true;
     try {
+      if (libKeep() === 'latest') {
+        await api('catalog', { method: 'POST', body: JSON.stringify({ id: a.id, name: a.name, publisher: a.publisher, selfService: $('cat-self').checked }) });
+        toast(`Added ${a.name}. PCs will always get the newest version.`, 'ok');
+        closeDrawer();
+        location.hash = `app/catalog/${a.id}`;
+        loadCatalog();
+        return;
+      }
+      const groupIds = [...$('lib-groups').querySelectorAll('input:checked')].map((b) => Number(b.value));
       let job = await api('library/package', { method: 'POST', body: JSON.stringify({ id: a.id, groupIds }) });
       $('lib-progress').hidden = false;
       $('lib-progress-text').hidden = false;
+      $('lib-progress-text').className = 'small';
       while (job.status === 'downloading') {
         $('lib-progress').max = job.total || 1;
         $('lib-progress').value = job.total ? job.received : 0;
@@ -2353,17 +2377,72 @@
         job = await api(`library/jobs/${job.id}`);
       }
       if (job.status === 'done') {
-        $('lib-progress').value = $('lib-progress').max;
-        $('lib-progress-text').textContent = `${a.name} is ready under Packages, with its silent switches set.`;
-        $('lib-progress-text').className = 'small ok';
-        toast(`Created the ${a.name} package.`, 'ok');
+        toast(`Added ${a.name} ${a.version}. PCs get exactly this version.`, 'ok');
+        closeDrawer();
+        if (job.packageId) location.hash = `app/package/${job.packageId}`;
         if (typeof loadPackages === 'function') loadPackages();
       } else {
         $('lib-progress-text').textContent = job.message ?? 'It failed.';
         $('lib-progress-text').className = 'small bad';
       }
-    } finally { $('lib-package').disabled = false; }
+    } finally { $('lib-add').disabled = false; }
   });
+
+  // ---------- App library: browse by category and publisher ----------
+
+  const lb = { category: '', publisher: '', q: '', skip: 0, apps: [], seq: 0, publishersLoaded: false };
+  async function loadLibraryBrowse(more = false) {
+    if (!more) { lb.skip = 0; lb.apps = []; }
+    const mine = ++lb.seq;
+    $('lb-status').textContent = more ? '' : 'Loading…';
+    const q = new URLSearchParams({ skip: String(lb.skip), take: '50' });
+    if (lb.category) q.set('category', lb.category);
+    if (lb.publisher) q.set('publisher', lb.publisher);
+    if (lb.q) q.set('q', lb.q);
+    let data;
+    try { data = await api(`library/browse?${q}`); } catch (err) { $('lb-status').textContent = err.message; return; }
+    if (mine !== lb.seq) return;
+    lb.apps = lb.apps.concat(data.apps);
+    lb.skip = lb.apps.length;
+    const all = { key: '', name: 'All apps', count: null };
+    $('lb-cats').replaceChildren(...[all, ...data.categories.filter((c) => c.count > 0 || c.key === lb.category)].map((c) => el('button', {
+      type: 'button', class: c.key === lb.category ? 'active' : '', 'aria-current': c.key === lb.category ? 'true' : 'false',
+      onclick: () => { lb.category = c.key; loadLibraryBrowse(); },
+    }, el('span', {}, c.name), c.count == null ? null : el('span', { class: 'count' }, String(c.count)))));
+    $('lb-status').textContent = data.problem ? data.problem
+      : `${plural(data.total, 'app')}${lb.q ? ` matching "${lb.q}"` : ''}${data.updatedAt ? ` · list updated ${ago(data.updatedAt).toLowerCase()}` : ''}`;
+    const catName = Object.fromEntries(data.categories.map((c) => [c.key, c.name]));
+    $('lb-list').replaceChildren(...lb.apps.map((a) => el('tr', {},
+      el('td', {}, el('div', { class: 'app-cell' }, appIcon(a),
+        el('div', {}, el('span', { class: 'name' }, a.name), el('div', { class: 'small muted' },
+          el('button', { type: 'button', class: 'linklike', title: `Only apps from ${a.publisher}`, onclick: () => { lb.publisher = a.publisher; ensurePublisher(a.publisher); $('lb-pub').value = a.publisher; loadLibraryBrowse(); } }, a.publisher),
+          ` · ${a.id}`)))),
+      el('td', { class: 'ver', title: a.version }, a.version),
+      el('td', { class: 'small muted' }, a.categories.map((k) => catName[k]).filter(Boolean).slice(0, 2).join(', ') || '–'),
+      el('td', { class: 'actions-cell' }, a.managed
+        ? el('a', { class: 'btn small', href: `#app/${a.managed}` }, icon('check'), 'Managed')
+        : canAct() ? el('button', { type: 'button', class: 'btn small primary', onclick: () => openLibrary(`Add ${a.name}`, a.id) }, icon('plus'), 'Add') : null))));
+    $('lb-none').hidden = lb.apps.length > 0;
+    $('lb-more-row').hidden = lb.apps.length >= data.total;
+    $('lb-more').textContent = `Show more (${data.total - lb.apps.length} left)`;
+    if (!lb.publishersLoaded) loadPublishers();
+  }
+  function ensurePublisher(name) {
+    if (![...$('lb-pub').options].some((o) => o.value === name)) $('lb-pub').append(el('option', { value: name }, name));
+  }
+  async function loadPublishers() {
+    lb.publishersLoaded = true;
+    try {
+      const data = await api('library/publishers');
+      $('lb-pub').replaceChildren(el('option', { value: '' }, 'All publishers'),
+        ...data.publishers.map((p) => el('option', { value: p.name }, `${p.name} (${p.count})`)));
+      if (lb.publisher) { ensurePublisher(lb.publisher); $('lb-pub').value = lb.publisher; }
+    } catch { lb.publishersLoaded = false; }
+  }
+  let lbTimer = null;
+  $('lb-q').addEventListener('input', () => { clearTimeout(lbTimer); lbTimer = setTimeout(() => { lb.q = $('lb-q').value.trim(); loadLibraryBrowse(); }, 250); });
+  $('lb-pub').addEventListener('change', () => { lb.publisher = $('lb-pub').value; loadLibraryBrowse(); });
+  $('lb-more').addEventListener('click', () => loadLibraryBrowse(true));
 
   $('catalog-form').addEventListener('submit', async (e) => {
     e.preventDefault();

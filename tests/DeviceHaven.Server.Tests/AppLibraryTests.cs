@@ -66,6 +66,81 @@ public sealed class AppLibraryTests : IDisposable
         SqliteConnection.ClearAllPools();
     }
 
+    // Tags, as winget keeps them: one list per manifest.
+    internal static void AddTags(string path, params (string Id, string[] Tags)[] apps)
+    {
+        using var c = new SqliteConnection($"Data Source={path}");
+        c.Open();
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "CREATE TABLE IF NOT EXISTS tags(rowid INTEGER PRIMARY KEY, tag TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS tags_map(manifest INT64 NOT NULL, tag INT64 NOT NULL);";
+            cmd.ExecuteNonQuery();
+        }
+        foreach (var (id, tags) in apps)
+            foreach (var tag in tags)
+            {
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = """
+                    INSERT INTO tags(tag) VALUES ($t) ON CONFLICT DO NOTHING;
+                    INSERT INTO tags_map(manifest, tag) SELECT m.rowid, (SELECT rowid FROM tags WHERE tag = $t) FROM manifest m JOIN ids i ON i.rowid = m.id WHERE i.id = $id;
+                    """;
+                cmd.Parameters.AddWithValue("$t", tag);
+                cmd.Parameters.AddWithValue("$id", id);
+                cmd.ExecuteNonQuery();
+            }
+        SqliteConnection.ClearAllPools();
+    }
+
+    [Fact]
+    public async Task The_library_is_browsed_by_category_and_publisher_with_language_builds_hidden()
+    {
+        var index = Path.Combine(_factory.DataDirectory, "library", "index.db");
+        MakeIndex(index,
+            ("Mozilla.Firefox", "Mozilla Firefox", "161.0"), ("Mozilla.Firefox", "Mozilla Firefox", "162.0.1"),
+            ("Mozilla.Firefox.de", "Mozilla Firefox (de)", "162.0.1"), ("Mozilla.Firefox.pt-BR", "Mozilla Firefox (pt-BR)", "162.0.1"),
+            ("Mozilla.Firefox.Beta", "Firefox Beta", "163.0"),
+            ("Google.Chrome", "Google Chrome", "158.0"), ("Bitwarden.Bitwarden", "Bitwarden", "2026.11.1"),
+            ("Valve.Steam", "Steam", "3.0"), ("Example.Tool", "Example Tool", "1.0"), ("Example.Tool.dev", "Example Tool Dev", "1.1"));
+        AddTags(index, ("Mozilla.Firefox", ["browser", "gecko"]), ("Mozilla.Firefox.Beta", ["web-browser"]), ("Google.Chrome", ["Browser", "chromium"]),
+            ("Bitwarden.Bitwarden", ["password-manager", "security"]), ("Valve.Steam", ["gaming"]), ("Mozilla.Firefox.de", ["browser"]));
+
+        async Task<JsonElement> Browse(string query) => await _admin.GetFromJsonAsync<JsonElement>("/api/admin/library/browse" + query);
+        string[] Ids(JsonElement page) => page.GetProperty("apps").EnumerateArray().Select(a => a.GetProperty("id").GetString()!).ToArray();
+        int Count(JsonElement page, string key) => page.GetProperty("categories").EnumerateArray().Single(c => c.GetProperty("key").GetString() == key).GetProperty("count").GetInt32();
+
+        // Every app once, newest version, without Firefox's language builds (but Example.Tool.dev isn't a language).
+        var all = await Browse("");
+        Assert.Equal(7, all.GetProperty("total").GetInt32());
+        Assert.DoesNotContain("Mozilla.Firefox.de", Ids(all));
+        Assert.Contains("Example.Tool.dev", Ids(all));
+        Assert.Equal("162.0.1", all.GetProperty("apps").EnumerateArray().Single(a => a.GetProperty("id").GetString() == "Mozilla.Firefox").GetProperty("version").GetString());
+        Assert.Equal(3, Count(all, "browsers"));
+        Assert.Equal(1, Count(all, "security"));
+        Assert.Equal(1, Count(all, "games"));
+        Assert.Equal(4, Count(all, LibraryCategories.Popular));   // Firefox, Chrome, Bitwarden and Steam are in the suggestions
+
+        var browsers = await Browse("?category=browsers");
+        Assert.Equal(["Firefox Beta", "Google Chrome", "Mozilla Firefox"], browsers.GetProperty("apps").EnumerateArray().Select(a => a.GetProperty("name").GetString()!).ToArray());
+
+        // Words: the app called exactly that comes before ones that start with it.
+        Assert.Equal(["Mozilla.Firefox", "Mozilla.Firefox.Beta"], Ids(await Browse("?q=firefox")));
+        var mozilla = await Browse("?publisher=mozilla");
+        Assert.Equal(2, mozilla.GetProperty("total").GetInt32());
+        Assert.Equal(2, Count(mozilla, "browsers"));
+        Assert.Single(Ids(await Browse("?take=1")));
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.GetAsync("/api/admin/library/browse?category=nope")).StatusCode);
+
+        // Apps you manage say so, and where.
+        (await _admin.PostAsJsonAsync("/api/admin/catalog", new { id = "Google.Chrome", name = "Google Chrome" })).EnsureSuccessStatusCode();
+        var chrome = (await Browse("?q=chrome")).GetProperty("apps")[0];
+        Assert.Equal("catalog/Google.Chrome", chrome.GetProperty("managed").GetString());
+        Assert.Equal(JsonValueKind.Null, (await Browse("?q=steam")).GetProperty("apps")[0].GetProperty("managed").ValueKind);
+
+        var publishers = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/library/publishers");
+        var list = publishers.GetProperty("publishers").EnumerateArray().Select(p => (p.GetProperty("name").GetString(), p.GetProperty("count").GetInt32())).ToList();
+        Assert.Equal([("Example", 2), ("Mozilla", 2)], list.Take(2));   // most apps first, then by name
+    }
+
     private const string OnePasswordYaml = """
         Author: AgileBits Inc.
         Copyright: "\xA9 2026 1Password. All rights reserved."

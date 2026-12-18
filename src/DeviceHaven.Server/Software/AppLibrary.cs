@@ -34,7 +34,7 @@ public sealed record LibraryJob(Guid Id, string AppId, string Name, string Statu
 /// it to the catalog (PCs install the newest with winget) or make a package: the server downloads the installer,
 /// checks it against the SHA-256 in its manifest and fills in the silent switches for its installer type.
 /// </summary>
-public sealed class AppLibrary(string folder, IHttpClientFactory httpFactory, TimeProvider time, ILogger<AppLibrary> log)
+public sealed partial class AppLibrary(string folder, IHttpClientFactory httpFactory, TimeProvider time, ILogger<AppLibrary> log)
 {
     public const string Source = "https://cdn.winget.microsoft.com/cache/";
     private static readonly TimeSpan RefreshAfter = TimeSpan.FromHours(24);
