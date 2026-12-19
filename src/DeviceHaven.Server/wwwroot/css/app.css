@@ -1658,5 +1658,10 @@ table.quality td:nth-child(2) { min-width: 260px; }
 .imgp-builds table { min-width: 0; }
 #imgp-tabs { gap: 4px 14px; }
 .images-table td.name { min-width: 170px; }
-.images-table td:nth-child(2) { min-width: 150px; }
 .images-table td:nth-child(3) { white-space: nowrap; }
+/* Image page: the bar under the title stays in view and holds Save, so the form's own Save bar is not needed */
+.image-page .sticky-actions { display: none; }
+#imgp-bar { position: sticky; top: 48px; z-index: 5; background: var(--surface); box-shadow: inset 0 0 0 999px var(--info-soft); }
+.imgp-builds .row-actions { flex-wrap: nowrap; white-space: nowrap; }
+.images-table .actions-cell { white-space: nowrap; }
+.image-page .image-editor { padding-bottom: 20px; }

@@ -3639,8 +3639,8 @@
         el('td', {}, imagePill(i), busy ? el('progress', { class: 'bar', max: 100, value: i.percent }) : null,
           i.builtVersion && !i.builtFeatures && !busy
             ? el('span', { class: 'sub-line', title: 'Its USB drive uses Windows Setup, which asks which disk. Building again gives the DeviceHaven installer, which needs no setup screens.' }, 'Build again for the newer USB installer') : null),
-        el('td', {}, used.length ? used.join(' · ') : el('span', { class: 'muted' }, 'Not yet')),
-        el('td', {}, imageFrom(i)),
+        el('td', {}, used.length ? used.join(' · ') : el('span', { class: 'muted' }, 'Not yet'),
+          i.builtVersion ? el('span', { class: 'sub-line' }, imagingNet?.settings?.enabled ? 'Installs by network or USB' : 'Installs by USB') : null),
         el('td', { class: 'actions-cell' }, build,
           moreMenu((b) => [
             { label: 'Open', icon: 'external-link', href: `#image/${i.id}` },
@@ -3757,7 +3757,6 @@
       su.enroll ? `group ${state.groups.find((g) => g.id === su.groupId)?.name ?? 'Everyone'}` : 'doesn\'t enrol',
       steps ? plural(steps, 'step') : null, su.answerFile ? 'own answer file' : null].filter(Boolean).join(' · ');
   }
-  const imageFrom = (i) => (!i.builtVersion ? el('span', { class: 'muted' }, '–') : [imagingNet?.settings?.enabled ? 'Network' : null, 'USB'].filter(Boolean).join(' · '));
 
   function imageStepTitle(st) {
     const c = imaging.stepChoices;
