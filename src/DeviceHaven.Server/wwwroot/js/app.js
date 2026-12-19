@@ -1870,15 +1870,58 @@
     return el('div', {},
       ringSec('clock', 'Maintenance window', 'When approved updates install',
         ringRow('Install during set hours', 'Outside them, approved updates wait (until the deadline)',
-          el('label', { class: 'check' }, on, ' Only install updates and force restarts during set hours'),
+          el('label', { class: 'check' }, on, ' Only install updates and restart PCs during set hours'),
           w ? el('div', { class: 'window-pick' },
             el('div', { class: 'days' }, ...dayNames.map((name, i) => el('label', {}, el('input', { type: 'checkbox', checked: w.days.includes(i) ? '' : null, disabled: ro ? '' : null,
               onchange: (e) => { w.days = e.target.checked ? [...w.days, i].sort() : w.days.filter((x) => x !== i); ringChanged(); } }), name))),
             el('div', { class: 'hours' }, el('label', {}, 'From ', hours(w.startHour, (h) => { w.startHour = h; })), el('label', {}, 'To ', hours(w.endHour, (h) => { w.endHour = h; }))),
             el('small', { class: 'hint' }, 'In the server\'s time zone. Messages, scans and restart reminders still happen any time.')) : null)),
-      ringSec('rotate-ccw', 'Restarts', null,
-        ringRow('Never forced', null, el('p', { class: 'small' }, 'People get reminders to restart, with the deadline from ', el('a', { href: '#settings' }, 'Agent settings'),
-          '. The restart planner in the DeviceHaven app and per-ring reminders come with Installs and restarts.'))));
+      ringRestartsSec(s, ro));
+  }
+
+  /** Restart rules for the ring, and what people on its PCs see. */
+  function ringRestartsSec(s, ro) {
+    const r = s.restarts ?? (s.restarts = { whenNobodySignedIn: true, forceAtDeadline: false, reminderHours: 4 });
+    const box = (key, label) => el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: r[key] ? '' : null, disabled: ro ? '' : null,
+      onchange: (e) => { r[key] = e.target.checked; ringChanged(true); } }), label);
+    const deadlines = [['', 'Same as Agent settings'], ...[4, 8, 24, 48, 72, 120, 168].map((h) => [h, h < 24 ? plural(h, 'hour') : plural(h / 24, 'day')])];
+    if (s.restartDeadlineHours && !deadlines.some(([v]) => v === s.restartDeadlineHours)) deadlines.push([s.restartDeadlineHours, plural(s.restartDeadlineHours, 'hour')]);
+    const reminders = [1, 2, 3, 4, 6, 8, 12].map((h) => [h, h === 1 ? 'Every hour' : `Every ${h} hours`]);
+    return el('div', {},
+      ringSec('rotate-ccw', 'Restarts', 'People choose when, up to the deadline',
+        ringRow('Restart deadline', 'How long people have to restart after updates install',
+          ringSelect(deadlines, s.restartDeadlineHours, (v) => { s.restartDeadlineHours = v ? Number(v) : null; ringChanged(true); }),
+          el('small', { class: 'muted' }, 'People pick a time in the DeviceHaven app: now, after work, tonight, tomorrow morning, or a time of their own before the deadline.')),
+        ringRow('When nobody is signed in', 'Finish updates on PCs nobody is using',
+          box('whenNobodySignedIn', ' Restart PCs nobody is signed in to'),
+          el('small', { class: 'muted' }, s.window ? 'Only during the maintenance window above.' : 'Any time, as no maintenance window is set.')),
+        ringRow('Reminders', 'On the last day before the deadline',
+          ringSelect(reminders, r.reminderHours, (v) => { r.reminderHours = Number(v); ringChanged(true); }),
+          el('small', { class: 'muted' }, 'One notice when updates install, these reminders on the last day, then every hour once it\'s overdue. Reminders can be turned off for everyone in Agent settings.')),
+        ringRow('At the deadline', 'What happens if someone still hasn\'t restarted',
+          box('forceAtDeadline', ` Restart anyway after a ${15}-minute warning`),
+          r.forceAtDeadline
+            ? el('div', { class: 'callout warn' }, icon('triangle-alert', 'sm'), el('span', {}, 'Someone in the middle of their work gets 15 minutes to save it. Use this for PCs that must stay patched, like shared or front-desk PCs.'))
+            : el('small', { class: 'muted' }, 'Off: the PC shows as overdue and keeps reminding. It never restarts while someone is signed in.'))),
+      el('div', { class: 'callout info' }, icon('info', 'sm'), el('span', {}, el('strong', {}, 'Windows doesn\'t restart PCs by itself. '),
+        'On PCs where DeviceHaven controls Windows Update, Windows\' own automatic restarts are turned off, so restarts only happen the way this ring says.')),
+      ringSec('monitor', 'What people see', null, ringPreview(s, r)));
+  }
+
+  /** A short, plain run-through of a restart on this ring's PCs. */
+  function ringPreview(s, r) {
+    const hours = s.restartDeadlineHours;
+    const by = hours ? (hours < 24 ? plural(hours, 'hour') : plural(hours / 24, 'day')) : 'the Agent settings deadline';
+    const steps = [
+      ['bell', 'Updates installed', `A notice says a restart is needed within ${by}, with a button to pick a time.`],
+      ['calendar-clock', 'They pick a time', 'Restart now, after work, tonight, tomorrow morning, or a time of their own. The PC restarts then, after a 2-minute warning.'],
+      ['clock', 'Last day', `A reminder ${r.reminderHours === 1 ? 'every hour' : `every ${r.reminderHours} hours`} if they haven't restarted or picked a time.`],
+      r.forceAtDeadline
+        ? ['triangle-alert', 'Deadline', `A 15-minute warning, then the PC restarts${s.window ? ' (in the maintenance window)' : ''}.`]
+        : ['triangle-alert', 'Deadline passes', 'The PC shows as overdue here and they get a reminder every hour. It still waits for them.'],
+    ];
+    if (r.whenNobodySignedIn) steps.splice(1, 0, ['log-out', 'Nobody signed in', `The PC restarts by itself${s.window ? ' in the maintenance window' : ''}, so most PCs are done before anyone notices.`]);
+    return el('ol', { class: 'restart-preview' }, ...steps.map(([ico, title, text]) => el('li', {}, icon(ico, 'sm'), el('div', {}, el('strong', {}, title), el('span', { class: 'muted small' }, text)))));
   }
 
   function ringAssignedPane() {
@@ -1988,6 +2031,11 @@
     if (sa.drivers !== sb.drivers) out.push(`Drivers: ${sb.drivers === 'auto' ? 'automatic' : 'only the ones you approve'}`);
     if (sa.appsAuto !== sb.appsAuto || sa.appDelayDays !== sb.appDelayDays || JSON.stringify(sa.appAllowList ?? []) !== JSON.stringify(sb.appAllowList ?? [])) out.push(`App updates: ${ringAppsText(sb).toLowerCase()}`);
     if (ringWindowText(sa.window) !== ringWindowText(sb.window)) out.push(`Maintenance window: ${ringWindowText(sb.window) ?? 'any time'}`);
+    if (sa.restartDeadlineHours !== sb.restartDeadlineHours) out.push(`Restart deadline: ${sb.restartDeadlineHours ? plural(sb.restartDeadlineHours, 'hour') : 'same as Agent settings'}`);
+    const ra = sa.restarts ?? {}, rb = sb.restarts ?? {};
+    if (ra.whenNobodySignedIn !== rb.whenNobodySignedIn) out.push(rb.whenNobodySignedIn ? 'Restart PCs nobody is signed in to' : 'Don\'t restart PCs nobody is signed in to');
+    if (ra.reminderHours !== rb.reminderHours) out.push(`Restart reminders: every ${plural(rb.reminderHours, 'hour')} on the last day`);
+    if (ra.forceAtDeadline !== rb.forceAtDeadline) out.push(rb.forceAtDeadline ? 'At the deadline: restart anyway after a 15-minute warning' : 'At the deadline: keep waiting for people');
     if (sa.gateRingId !== sb.gateRingId || (sb.gateRingId && sa.gatePercent !== sb.gatePercent))
       out.push(sb.gateRingId ? `Starts once ${ringName(sb.gateRingId)} has it on ${sb.gatePercent}% of its PCs` : 'Starts right away');
     const key = (t) => `${t.kind}:${t.target}`;

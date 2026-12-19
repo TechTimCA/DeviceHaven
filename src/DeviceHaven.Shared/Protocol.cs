@@ -271,7 +271,8 @@ public sealed record AgentSettings(
     bool NotifyMessages = true,
     MaintenanceWindow? Maintenance = null,
     IReadOnlyList<string>? ServerUrls = null,
-    WindowsAppSettings? App = null)
+    WindowsAppSettings? App = null,
+    RestartRules? Restarts = null)
 {
     public const int MinCheckInSeconds = 30;
     public const int MaxCheckInSeconds = 86_400;      // once a day
@@ -296,6 +297,7 @@ public sealed record AgentSettings(
         UpdateScanHours = Math.Clamp(UpdateScanHours <= 0 ? DefaultUpdateScanHours : UpdateScanHours, 1, 72),
         RestartDeadlineHours = Math.Clamp(RestartDeadlineHours <= 0 ? DefaultRestartDeadlineHours : RestartDeadlineHours, 1, 168),
         App = (App ?? WindowsAppSettings.Default).Normalize(),
+        Restarts = (Restarts ?? RestartRules.Default).Normalize(),
     };
 
     /// <summary>
@@ -353,6 +355,20 @@ public sealed record WindowsAppSettings(
         var t = new string(value.Where(c => !char.IsControl(c)).ToArray()).Trim();
         return t.Length == 0 ? null : t.Length > max ? t[..max] : t;
     }
+}
+
+/// <summary>
+/// How a PC restarts after updates (from its update ring). People choose when, up to the deadline; the PC
+/// restarts by itself only when nobody is signed in, in its maintenance window; and only with ForceAtDeadline
+/// (off by default) does it restart anyway at the deadline, after a 15-minute warning. Reminders come every
+/// ReminderHours hours on the last day, then every hour once the restart is overdue.
+/// </summary>
+public sealed record RestartRules(bool WhenNobodySignedIn = true, bool ForceAtDeadline = false, int ReminderHours = RestartRules.DefaultReminderHours)
+{
+    public const int DefaultReminderHours = 4;
+    public const int ForceWarningMinutes = 15;
+    public static RestartRules Default { get; } = new();
+    public RestartRules Normalize() => this with { ReminderHours = Math.Clamp(ReminderHours <= 0 ? DefaultReminderHours : ReminderHours, 1, 12) };
 }
 
 /// <summary>
@@ -468,6 +484,7 @@ public sealed record ApiError(string Code, string Message);
 [JsonSerializable(typeof(InstallUpdatesPayload))]
 [JsonSerializable(typeof(NotifyPayload))]
 [JsonSerializable(typeof(RestartPayload))]
+[JsonSerializable(typeof(RestartRules))]
 [JsonSerializable(typeof(CommandResult))]
 [JsonSerializable(typeof(AppsPayload))]
 [JsonSerializable(typeof(PackagePayload))]

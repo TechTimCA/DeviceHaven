@@ -42,7 +42,9 @@ public sealed record RingSettings(
     MaintenanceWindow? Window = null,
     long? GateRingId = null,
     int GatePercent = 80,
-    bool Paused = false)
+    bool Paused = false,
+    RestartRules? Restarts = null,
+    int? RestartDeadlineHours = null)
 {
     public RingSettings Normalize() => this with
     {
@@ -59,6 +61,8 @@ public sealed record RingSettings(
             : null,
         GateRingId = GateRingId is > 0 ? GateRingId : null,
         GatePercent = Math.Clamp(GatePercent == 0 ? 80 : GatePercent, 50, 100),
+        Restarts = (Restarts ?? RestartRules.Default).Normalize(),
+        RestartDeadlineHours = RestartDeadlineHours is > 0 ? Math.Clamp(RestartDeadlineHours.Value, 1, 168) : null,
     };
 
     /// <summary>A group's update settings from before rings, as ring settings.</summary>
@@ -567,10 +571,14 @@ public sealed partial class Store
     /// Whether a ring installs a waiting Windows update by itself, before the gate. Virus definitions always do (and
     /// never wait); new Windows versions never do; drivers follow the ring's driver setting; the rest its quality setting.
     /// </summary>
-    internal static bool RingAllows(RingSettings ring, string? severity, string[] categories, TimeSpan age)
+    /// <summary>
+    /// Whether a ring installs a Windows update by itself. Previews (Microsoft's optional early look at next month's
+    /// fixes) never install by themselves in any ring: approve one for a ring to try it.
+    /// </summary>
+    internal static bool RingAllows(RingSettings ring, string? severity, string[] categories, TimeSpan age, string? title = null)
     {
         if (IsDefinition(categories)) return true;
-        if (ring.Paused || IsUpgrade(categories)) return false;
+        if (ring.Paused || IsUpgrade(categories) || IsPreview(title)) return false;
         var allowed = IsDriver(categories)
             ? ring.Drivers == DriverModes.Auto
             : ring.Quality switch
@@ -581,6 +589,8 @@ public sealed partial class Store
             };
         return allowed && age >= TimeSpan.FromDays(ring.QualityDelayDays);
     }
+
+    internal static bool IsPreview(string? title) => title?.Contains("Preview", StringComparison.OrdinalIgnoreCase) == true;
 
     internal static bool RingAllowsApp(RingSettings ring, string wingetId, TimeSpan age) =>
         !ring.Paused && ring.AppsAuto switch

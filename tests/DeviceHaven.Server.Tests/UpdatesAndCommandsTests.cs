@@ -219,9 +219,10 @@ public sealed class UpdatesAndCommandsTests : IDisposable
     }
 
     [Fact]
-    public async Task Windows_updates_that_need_a_restart_ask_the_user_then_restart_at_the_deadline()
+    public async Task Windows_updates_that_need_a_restart_never_interrupt_someone_signed_in()
     {
         var (worker, store, updates, system, _) = await EnrolledAgentAsync();
+        system.SomeoneSignedIn = true;
         await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
         await worker.RunOnceAsync(CancellationToken.None);
 
@@ -232,18 +233,70 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         Assert.Single(updates.InstalledWindows);
         var state = store.ReadState();
         Assert.NotNull(state.Restart);
+        Assert.False(state.Restart!.ForceAtDeadline);
         Assert.Contains(state.Notifications, n => n.Kind == NotificationKinds.Restart);
-        Assert.Empty(system.Restarts);                                    // not before the deadline
+        Assert.Empty(system.Restarts);
 
         store.Update(s => s.Restart!.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1));
         await worker.RunOnceAsync(CancellationToken.None);
-        Assert.Equal([TimeSpan.FromMinutes(10)], system.Restarts);       // 10-minute warning, once
+        Assert.Empty(system.Restarts);                                    // overdue, but someone is using it
+
+        system.SomeoneSignedIn = false;                                   // they signed out
         await worker.RunOnceAsync(CancellationToken.None);
-        Assert.Single(system.Restarts);
+        Assert.Equal([TimeSpan.FromMinutes(1)], system.Restarts);
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Single(system.Restarts);                                   // once
 
         system.BootTime = DateTimeOffset.UtcNow;                          // the PC restarted
         await worker.RunOnceAsync(CancellationToken.None);
         Assert.Null(store.ReadState().Restart);
+    }
+
+    [Fact]
+    public async Task A_ring_that_restarts_anyway_warns_for_15_minutes_at_the_deadline()
+    {
+        var (worker, store, _, system, deviceId) = await EnrolledAgentAsync();
+        system.SomeoneSignedIn = true;
+        var group = await CreateGroupAsync("Strict", new { });
+        await RingAsync("Strict", new { restarts = new { forceAtDeadline = true, reminderHours = 2 }, restartDeadlineHours = 8 }, group);
+        await MoveAsync(deviceId, group);
+        await worker.RunOnceAsync(CancellationToken.None);
+        var settings = store.ReadState().Settings!;
+        Assert.Equal((true, 2, 8), (settings.Restarts!.ForceAtDeadline, settings.Restarts.ReminderHours, settings.RestartDeadlineHours));
+
+        worker.Runner.RequestRestart(TimeSpan.FromHours(8), "Updates were installed.");
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Empty(system.Restarts);
+        store.Update(s => s.Restart!.Deadline = DateTimeOffset.UtcNow.AddMinutes(-1));
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Equal([TimeSpan.FromMinutes(15)], system.Restarts);
+    }
+
+    [Fact]
+    public async Task People_can_plan_their_restart_up_to_the_deadline()
+    {
+        var (worker, store, _, system, _) = await EnrolledAgentAsync();
+        system.SomeoneSignedIn = true;
+        var tray = new TrayPipeServer(store, system, NullLogger<TrayPipeServer>.Instance);
+        Assert.False(tray.Handle(new TrayRequest(TrayActions.ScheduleRestart, At: DateTimeOffset.UtcNow.AddHours(1))).Ok);   // nothing to plan
+
+        worker.Runner.RequestRestart(TimeSpan.FromHours(24), "Updates were installed.");
+        var late = tray.Handle(new TrayRequest(TrayActions.ScheduleRestart, At: DateTimeOffset.UtcNow.AddHours(30)));
+        Assert.False(late.Ok);
+        var tonight = DateTimeOffset.UtcNow.AddHours(6);
+        var planned = tray.Handle(new TrayRequest(TrayActions.ScheduleRestart, At: tonight));
+        Assert.True(planned.Ok);
+        Assert.Equal(tonight, planned.Status!.Restart!.ScheduledFor);
+        Assert.False(planned.Status.Restart.ForceAtDeadline);
+
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Empty(system.Restarts);                                    // not yet
+        store.Update(s => s.Restart!.ScheduledFor = DateTimeOffset.UtcNow.AddMinutes(-1));
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Equal([TimeSpan.FromMinutes(2)], system.Restarts);         // at the time they picked
+
+        var cleared = tray.Handle(new TrayRequest(TrayActions.ScheduleRestart));
+        Assert.False(cleared.Ok);                                         // already restarting
     }
 
     [Fact]
@@ -395,6 +448,7 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         IReadOnlyList<RegistryValue> Values() => Server.Imaging.PolicyCatalog.Resolve(store.ListGroups().First(g => g.Id == locked).Policy).Values;
         Assert.Equal("1", Values().Single(v => v.Name == "NoAutoUpdate").Value);
         Assert.Equal("1", Values().Single(v => v.Name == "SetDisableUXWUAccess").Value);
+        Assert.Equal("1", Values().Single(v => v.Name == "NoAutoRebootWithLoggedOnUsers").Value);   // DeviceHaven restarts, not Windows
         Assert.Equal("0", Values().Single(v => v.Name == "AllowOptionalContent").Value);
         Assert.Equal("1", Values().Single(v => v.Name == "SetAllowOptionalContent").Value);
 

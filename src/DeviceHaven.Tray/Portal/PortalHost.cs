@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -370,6 +371,15 @@ internal sealed unsafe class PortalHost
                 if (MessageBox(w.Hwnd, "Restart now?\n\nSave your work first. Your PC restarts in 30 seconds.", AppName,
                         MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES)
                     Ask(w, new TrayRequest(TrayActions.RestartNow), refreshAfter: true);
+                break;
+            case "scheduleRestart":
+                // "at" is an ISO time picked in the planner; no "at" clears the plan.
+                if (Str("at") is { } at)
+                {
+                    if (DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var when))
+                        Ask(w, new TrayRequest(TrayActions.ScheduleRestart, At: when), refreshAfter: true);
+                }
+                else Ask(w, new TrayRequest(TrayActions.ScheduleRestart), refreshAfter: true);
                 break;
         }
     }

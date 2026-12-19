@@ -20,7 +20,7 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Inventory**: hardware, serial number, Windows version and build, disks and BitLocker status, drive health (SMART wear and errors), battery wear, Defender status, network adapters, logged-on user, and installed programs. Only changes are sent.
 - **Sign-in** with a password and an authenticator-app code or a passkey (Windows Hello, a phone, a security key), a passkey on its own, or Microsoft (Entra ID). Recovery codes for a lost phone, and each person manages their own sign-in methods. Admin, Technician and Viewer roles, and API keys for other tools.
 - **Updates**: app updates through winget and Windows updates, approved by you or automatically by group rules.
-- **Groups and rings**: put test PCs in their own group to get updates first, delay everyone else by a few days, skip drivers, and keep installs and forced restarts inside maintenance windows.
+- **Groups and rings**: put test PCs in their own group to get updates first, delay everyone else by a few days, skip drivers, and keep installs and restarts inside maintenance windows. People pick their own restart time before the deadline, and PCs restart by themselves only when nobody is signed in (or when a ring says to restart anyway).
 - **Tray app** by the clock: notifications for updates, restarts (with snooze), health problems and your messages, plus an **Install software** menu for apps you allow.
 - **App catalog**: install or remove apps on any PC with one click, from a list of popular apps or any winget ID.
 - **Your own packages**: upload any MSI or EXE with its silent switches, send it to chosen PCs, or have it install on every PC in a group (new versions too).

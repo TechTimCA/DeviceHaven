@@ -106,6 +106,10 @@ main { flex: 1; min-width: 0; overflow-x: hidden; background: #FAFAFA; border-le
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 16px; }
 .chips button { border-radius: 16px; padding: 4px 14px; min-height: 30px; }
 .chips button.on { background: var(--accent); border-color: var(--accent); color: #FFF; }
+.planner { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; margin-bottom: 10px; }
+.planner .chips { margin: 10px 0 4px; }
+.planner .pick { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.planner input[type=datetime-local] { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; min-height: 30px; }
 .agrid { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
 .acard { display: flex; gap: 14px; align-items: flex-start; cursor: pointer; }
 .acard:hover { border-color: #C8C8C8; }
@@ -330,7 +334,8 @@ function checks() {
     out.push({ lvl: 'off', icon: 'shield0', title: 'Protection', text: 'Reading this PC…' });
     out.push({ lvl: 'off', icon: 'lock', title: 'Encryption', text: 'Reading this PC…' });
   }
-  out.push(s.restart && !s.restart.initiated ? { lvl: 'warn', icon: 'sync', title: 'Restart needed', text: 'By ' + when(s.restart.deadline) }
+  out.push(s.restart && !s.restart.initiated ? { lvl: 'warn', icon: 'sync', title: 'Restart needed', text: s.restart.scheduledFor ? 'Planned ' + when(s.restart.scheduledFor)
+      : new Date(s.restart.deadline) <= new Date() ? 'Overdue since ' + when(s.restart.deadline) : 'By ' + when(s.restart.deadline) }
     : s.updatesWaiting > 0 ? { lvl: 'acc', icon: 'sync', title: 'Updates waiting', text: plural(s.updatesWaiting, 'update') + ' to install' }
     : { lvl: 'ok', icon: 'sync', title: 'Up to date', text: 'Nothing waiting' });
   return out;
@@ -344,6 +349,7 @@ function headline(list) {
 
 // ---------- Actions ----------
 function restartNow() { send({ type: 'restartNow' }); }   // the tray program asks first
+function planRestart(at) { send(at ? { type: 'scheduleRestart', at: at.toISOString() } : { type: 'scheduleRestart' }); toast(at ? 'Planning your restart…' : 'Clearing your plan…'); }
 function install(a) { send({ type: 'installApp', id: a.id }); toast(`Asking for ${a.name}…`); }
 function syncNow() { send({ type: 'syncNow' }); toast('Checking in with IT…'); }
 function go(p) { if (MODE === 'panel') send({ type: 'openWindow', page: p }); else { page = p; render(); document.querySelector('main').scrollTop = 0; } }
@@ -478,7 +484,7 @@ const PAGES = {
     const s = st(); if (!s) return notRunning();
     const out = [h('h1', { text: 'Updates' }), h('div', { class: 'sub', text: 'Windows and app updates are installed for you by IT.' })];
     out.push(h('h2', { text: 'Right now' }));
-    if (s.restart && !s.restart.initiated) out.push(restartTodo());
+    if (s.restart && !s.restart.initiated) out.push(restartPlanner());
     else if (s.restart && s.restart.initiated) out.push(h('div', { class: 'todo' }, ic('sync', 'c-acc'), h('div', { class: 't' }, h('b', { text: 'Restarting' }), h('span', { class: 'muted', text: 'Your PC is restarting to finish updates.' }))));
     else out.push(h('div', { class: 'todo' }, ic(s.updatesWaiting ? 'sync' : 'ok', s.updatesWaiting ? 'c-acc' : 'c-ok'),
       h('div', { class: 't' }, h('b', { text: s.updatesWaiting ? plural(s.updatesWaiting, 'update') + ' waiting' : "You're up to date" }),
@@ -487,9 +493,10 @@ const PAGES = {
     const done = (s.notifications || []).filter(n => n.kind === 'updates' || n.kind === 'installing' || n.kind === 'restart').slice().reverse();
     out.push(h('h2', { text: 'Recently' }));
     out.push(done.length ? h('div', { class: 'list' }, done.map(noteRow)) : h('div', { class: 'card empty', text: 'Nothing installed recently.' }));
-    out.push(h('div', { class: 'note', text: s.restartReminders === false
-      ? 'Restarts: you choose when, before the deadline IT sets. Nothing restarts without warning you first.'
-      : "Restarts: you'll be reminded, and you choose when, before the deadline IT sets. Nothing restarts without warning you first." }));
+    out.push(h('div', { class: 'note', text: (s.restartReminders === false
+      ? 'Restarts: you choose when, before the deadline IT sets.'
+      : "Restarts: you choose when, before the deadline IT sets, and you'll get a reminder as it gets close.")
+      + " Your PC doesn't restart while you're signed in unless you ask it to." }));
     return out;
   },
 
@@ -631,9 +638,49 @@ function noteRow(n) {
 }
 function restartTodo(compact) {
   const r = st().restart;
+  const overdue = new Date(r.deadline) <= new Date();
+  const text = r.scheduledFor ? `Planned for ${when(r.scheduledFor)}.`
+    : compact ? (overdue ? 'Overdue' : 'By ' + when(r.deadline))
+    : `${r.reason || 'To finish installing updates.'} ${overdue ? 'This is overdue: please restart soon.' : 'Pick a time before ' + when(r.deadline) + '.'}`;
   return h('div', { class: 'todo warn' }, ic('sync', 'c-warn'),
-    h('div', { class: 't' }, h('b', { text: 'Restart needed' }), h('span', { class: 'muted', text: compact ? 'By ' + when(r.deadline) : `${r.reason || 'To finish installing updates.'} IT needs this done by ${when(r.deadline)}.` })),
-    h('div', { class: 'acts' }, h('button', { class: 'primary', text: compact ? 'Restart' : 'Restart now', onclick: restartNow })));
+    h('div', { class: 't' }, h('b', { text: overdue && !r.scheduledFor ? 'Restart overdue' : 'Restart needed' }), h('span', { class: 'muted', text })),
+    h('div', { class: 'acts' },
+      compact ? null : h('button', { text: r.scheduledFor ? 'Change' : 'Pick a time', onclick: () => go('updates') }),
+      h('button', { class: 'primary', text: compact ? 'Restart' : 'Restart now', onclick: restartNow })));
+}
+/** Times people can pick: the next of each that falls before the deadline (or within the hour once it's overdue). */
+function restartChoices(r) {
+  const now = new Date(), deadline = new Date(r.deadline);
+  const latest = deadline > now ? deadline : new Date(now.getTime() + 3600000);
+  const at = (dayOffset, hour) => { const d = new Date(now); d.setDate(d.getDate() + dayOffset); d.setHours(hour, 0, 0, 0); return d; };
+  const next = hour => { const d = at(0, hour); return d > now ? d : at(1, hour); };
+  return [
+    ['In 1 hour', new Date(now.getTime() + 3600000)],
+    ['After work (5 pm)', next(17)],
+    ['Tonight (10 pm)', next(22)],
+    ['Tomorrow morning (7 am)', at(1, 7)],
+  ].filter(([, d]) => d > now && d <= latest);
+}
+function localInput(d) { const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; }
+function restartPlanner() {
+  const r = st().restart;
+  const overdue = new Date(r.deadline) <= new Date();
+  const choices = restartChoices(r);
+  const max = overdue ? new Date(Date.now() + 3600000) : new Date(r.deadline);
+  const input = h('input', { type: 'datetime-local', min: localInput(new Date()), max: localInput(max), 'aria-label': 'Restart time' });
+  const deadlineText = r.forceAtDeadline
+    ? `If it hasn't restarted by ${when(r.deadline)}, it restarts after a 15-minute warning.`
+    : overdue ? 'The deadline has passed. It still won\'t restart while you\'re using it, but please restart soon.'
+    : `Please restart by ${when(r.deadline)}. It won't restart while you're using it, only if you're signed out.`;
+  return h('div', { class: 'planner' },
+    h('b', { text: r.scheduledFor ? `Your restart is planned for ${when(r.scheduledFor)}` : 'When should your PC restart?' }),
+    h('div', { class: 'muted', text: deadlineText }),
+    h('div', { class: 'chips' },
+      h('button', { class: 'primary', text: 'Restart now', onclick: restartNow }),
+      choices.map(([label, d]) => h('button', { class: r.scheduledFor && Math.abs(new Date(r.scheduledFor) - d) < 60000 ? 'on' : null, text: label, onclick: () => planRestart(d) }))),
+    h('div', { class: 'pick' }, h('span', { class: 'muted', text: 'Or pick a time:' }), input,
+      h('button', { text: 'Plan it', onclick: () => { if (input.value) planRestart(new Date(input.value)); else toast('Pick a time first.'); } }),
+      r.scheduledFor ? h('button', { text: 'Cancel plan', onclick: () => planRestart(null) }) : null));
 }
 function todos() {
   const s = st(), out = [];

@@ -1591,3 +1591,10 @@ td.row-links .link-btn svg.i { width: 14px; height: 14px; }
 @media (min-width: 1200px) { #patching-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 #patching-coming td { white-space: normal; vertical-align: top; }
 table.quality td:nth-child(2) { min-width: 260px; }
+
+/* Ring restarts: what people see */
+.restart-preview { list-style: none; margin: 0; padding: 16px 20px 18px; display: grid; gap: 12px; }
+#ring-pane .ring-sec + .callout { margin: 14px 0; }
+.restart-preview li { display: flex; gap: 12px; align-items: flex-start; }
+.restart-preview li > svg { flex: none; margin-top: 2px; color: var(--accent); }
+.restart-preview li > div { display: flex; flex-direction: column; gap: 2px; }

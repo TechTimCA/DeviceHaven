@@ -101,6 +101,22 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
                 system.Restart(TimeSpan.FromSeconds(30), "DeviceHaven is restarting this PC to finish updates, as you asked.");
                 return new TrayReply(true, "Restarting in 30 seconds", BuildStatus());
 
+            case TrayActions.ScheduleRestart:
+            {
+                var restart = store.ReadState().Restart;
+                if (restart is null || restart.Initiated) return new TrayReply(false, "There's no restart to plan.", BuildStatus());
+                if (request.At is { } at)
+                {
+                    var latest = restart.Deadline > DateTimeOffset.UtcNow ? restart.Deadline : DateTimeOffset.UtcNow.AddHours(1);
+                    if (at > latest.AddMinutes(1))
+                        return new TrayReply(false, $"Pick a time before {restart.Deadline.ToLocalTime():ddd h:mm tt}.", BuildStatus());
+                    if (at < DateTimeOffset.UtcNow.AddMinutes(-1)) return new TrayReply(false, "That time has passed.", BuildStatus());
+                }
+                store.Update(s => { if (s.Restart is not null) s.Restart.ScheduledFor = request.At; });
+                log.LogInformation("Restart {Plan} by {User}", request.At is { } when ? $"planned for {when:u}" : "plan cleared", user ?? "the user");
+                return new TrayReply(true, request.At is { } t ? $"Restart planned for {t.ToLocalTime():ddd h:mm tt}" : "Restart plan cleared", BuildStatus());
+            }
+
             case TrayActions.RemoteAnswer:
             {
                 var waiting = store.ReadState().RemoteRequest;
@@ -150,7 +166,8 @@ public sealed class TrayPipeServer(AgentStore store, ISystemActions system, ILog
             state.LastCheckInAt,
             settings.ShowTrayIcon,
             (state.Updates?.Apps.Count ?? 0) + (state.Updates?.Windows.Count ?? 0),
-            state.Restart is { } r ? new RestartInfo(r.Deadline, r.Reason, r.Initiated) : null,
+            state.Restart is { } r ? new RestartInfo(r.Deadline, r.Reason, r.Initiated, r.ScheduledFor,
+                r.ForceAtDeadline || (settings.Restarts ?? RestartRules.Default).ForceAtDeadline, (settings.Restarts ?? RestartRules.Default).ReminderHours) : null,
             state.Notifications.TakeLast(20).ToList(),
             settings.NotifyRestart,
             state.SelfService,

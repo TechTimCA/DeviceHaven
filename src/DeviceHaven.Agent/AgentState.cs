@@ -172,6 +172,12 @@ public sealed class RestartState
     public DateTimeOffset Deadline { get; set; }
     public string? Reason { get; set; }
     public bool Initiated { get; set; }
+
+    /// <summary>When the person chose to restart (from the restart planner); null until they pick.</summary>
+    public DateTimeOffset? ScheduledFor { get; set; }
+
+    /// <summary>An admin asked for this restart by a deadline: restart at the deadline whatever the ring says.</summary>
+    public bool ForceAtDeadline { get; set; }
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

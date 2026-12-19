@@ -234,7 +234,7 @@ internal sealed unsafe class TrayApp
             }
             else if (evt == NIN_BALLOONUSERCLICK)
             {
-                if (_status?.Restart is { Initiated: false }) AskToRestart();
+                if (_status?.Restart is { Initiated: false }) PlanRestart();
                 else OpenWindow("notifications");
             }
             return true;
@@ -456,31 +456,62 @@ internal sealed unsafe class TrayApp
 
     // ---------- Restarts ----------
 
+    /// <summary>
+    /// Reminders, never a forced restart: none while a planned time is ahead (bar one ten minutes
+    /// before), every few hours (the ring's setting) on the last day before the deadline, and hourly
+    /// once it's overdue. The first notice after updates install comes from the agent's notification.
+    /// </summary>
     private void RemindAboutRestart(TrayStatus status)
     {
         if (status.Restart is not { Initiated: false } restart) return;
-        if (!status.RestartReminders) return; // switched off in the console; the deadline still applies
-        var left = restart.Deadline - DateTimeOffset.UtcNow;
+        if (!status.RestartReminders) return; // switched off in the console
+        var now = DateTimeOffset.UtcNow;
+        var left = restart.Deadline - now;
 
-        if (left <= TimeSpan.FromMinutes(15) && !_finalWarningShown)
+        if (restart.ScheduledFor is { } planned && planned > now)
+        {
+            if (planned - now <= TimeSpan.FromMinutes(10) && _plannedWarningFor != planned)
+            {
+                _plannedWarningFor = planned;
+                ShowBalloon("Restarting soon", $"Your PC will restart at {Local(planned)}, as you planned. Save your work.");
+            }
+            return;
+        }
+        if (restart.ForceAtDeadline && left <= TimeSpan.FromMinutes(30) && left > TimeSpan.Zero && !_finalWarningShown)
         {
             _finalWarningShown = true;
             AskToRestart();
             return;
         }
-        if (DateTimeOffset.UtcNow - _lastRestartReminder > TimeSpan.FromHours(1))
-        {
-            _lastRestartReminder = DateTimeOffset.UtcNow;
-            ShowBalloon("Restart needed", $"Please restart by {Local(restart.Deadline)}. Click here to restart now.");
-        }
+
+        var every = left <= TimeSpan.Zero ? TimeSpan.FromHours(1)
+            : left <= TimeSpan.FromDays(1) ? TimeSpan.FromHours(Math.Max(1, restart.ReminderHours))
+            : (TimeSpan?)null;
+        if (every is null || now - _lastRestartReminder < every) return;
+        _lastRestartReminder = now;
+        if (left <= TimeSpan.Zero)
+            ShowBalloon("Restart overdue", "Updates are waiting for a restart. Click here to restart or pick a time.");
+        else
+            ShowBalloon("Restart needed", $"Please restart by {Local(restart.Deadline)}. Click here to restart or pick a time.");
+    }
+
+    private DateTimeOffset? _plannedWarningFor;
+
+    /// <summary>The restart planner in the app window; the old yes/no box where the window isn't available.</summary>
+    private void PlanRestart()
+    {
+        if (PortalHost.Available) OpenWindow("updates");
+        else AskToRestart();
     }
 
     private void AskToRestart()
     {
         var restart = _status?.Restart;
         if (restart is null) return;
-        var text = $"{restart.Reason ?? "Your PC needs to restart."}\n\n" +
-                   $"Your PC will restart automatically at {Local(restart.Deadline)}.\n\n" +
+        var when = restart.ForceAtDeadline
+            ? $"If it hasn't restarted by {Local(restart.Deadline)}, it will restart after a {RestartRules.ForceWarningMinutes}-minute warning."
+            : $"Please restart by {Local(restart.Deadline)}. It won't restart while you're using it.";
+        var text = $"{restart.Reason ?? "Your PC needs to restart."}\n\n{when}\n\n" +
                    "Save your work, then choose Yes to restart now, or No to restart later.";
         if (MessageBox(_hwnd, text, "DeviceHaven: restart needed", MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST) == IDYES)
         {
@@ -505,7 +536,7 @@ internal sealed unsafe class TrayApp
         if (_status?.LastCheckIn is { } last)
             AppendMenu(menu, MF_STRING | MF_GRAYED, 0, $"Last check-in: {Ago(last)}");
         AppendMenu(menu, MF_SEPARATOR, 0, null);
-        if (_status?.Restart is { Initiated: false }) AppendMenu(menu, MF_STRING, MenuRestart, "Restart now…");
+        if (_status?.Restart is { Initiated: false }) AppendMenu(menu, MF_STRING, MenuRestart, PortalHost.Available ? "Restart or pick a time…" : "Restart now…");
 
         // Self-service: apps your IT admin offers. Picking one asks the server, which checks it again.
         var apps = _status?.SelfService ?? [];
@@ -538,7 +569,7 @@ internal sealed unsafe class TrayApp
 
         switch (choice)
         {
-            case MenuRestart: AskToRestart(); break;
+            case MenuRestart: PlanRestart(); break;
             case MenuRecent: OpenWindow("notifications"); break;
             case MenuOpen: OpenWindow("home"); break;
             case MenuAbout:

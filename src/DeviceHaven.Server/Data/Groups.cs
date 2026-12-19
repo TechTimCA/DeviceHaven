@@ -308,9 +308,21 @@ public sealed partial class Store
         return (groupId, r.GetString(1), EffectivePolicy(deviceId, groupId, ReadPolicy(r.IsDBNull(2) ? null : r.GetString(2))));
     }
 
-    /// <summary>The agent settings this PC should use: the global ones plus its update ring's maintenance window.</summary>
-    public AgentSettings GetAgentSettingsFor(Guid deviceId) =>
-        GetAgentSettings() with { Maintenance = RingFor(deviceId).Ring?.Settings.Window };
+    /// <summary>
+    /// The agent settings this PC should use: the global ones plus its update ring's maintenance window, restart
+    /// rules and time to restart (the global time to restart when the ring doesn't set one).
+    /// </summary>
+    public AgentSettings GetAgentSettingsFor(Guid deviceId)
+    {
+        var global = GetAgentSettings();
+        var ring = RingFor(deviceId).Ring?.Settings;
+        return global with
+        {
+            Maintenance = ring?.Window,
+            Restarts = ring?.Restarts ?? RestartRules.Default,
+            RestartDeadlineHours = ring?.RestartDeadlineHours ?? global.RestartDeadlineHours,
+        };
+    }
 
     private static UpdatePolicy ReadPolicy(string? json) =>
         (json is null ? null : JsonSerializer.Deserialize(json, GroupJson.Default.UpdatePolicy))?.Normalize() ?? UpdatePolicy.Default;
@@ -336,7 +348,7 @@ public sealed partial class Store
         {
             cmd.CommandText = """
                 SELECT u.kind, u.key, u.severity, COALESCE(u.categories, ''), f.first_seen_at, u.available_version,
-                       EXISTS (SELECT 1 FROM update_marks m WHERE m.kind = u.kind AND m.key = u.key AND m.mark = 'pushed')
+                       EXISTS (SELECT 1 FROM update_marks m WHERE m.kind = u.kind AND m.key = u.key AND m.mark = 'pushed'), u.title
                 FROM device_updates u
                 LEFT JOIN update_first_seen f ON f.kind = u.kind AND f.key = CASE WHEN u.kind = 'app' AND u.available_version IS NOT NULL THEN u.key || '@' || u.available_version ELSE u.key END
                 WHERE u.device_id = $d
@@ -345,21 +357,21 @@ public sealed partial class Store
                   AND NOT EXISTS (SELECT 1 FROM update_marks m WHERE m.kind = u.kind AND m.key = u.key AND m.mark = 'paused')
                 """;
             cmd.Parameters.AddWithValue("$d", deviceId.ToString());
-            var rows = new List<(string Kind, string Key, string? Severity, string[] Categories, TimeSpan Age, string? Version, bool Pushed)>();
+            var rows = new List<(string Kind, string Key, string? Severity, string[] Categories, TimeSpan Age, string? Version, bool Pushed, string Title)>();
             using (var r = cmd.ExecuteReader())
                 while (r.Read())
                 {
                     var firstSeen = r.IsDBNull(4) ? now : DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
                     rows.Add((r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
-                        r.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries), now - firstSeen, r.IsDBNull(5) ? null : r.GetString(5), r.GetInt64(6) != 0));
+                        r.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries), now - firstSeen, r.IsDBNull(5) ? null : r.GetString(5), r.GetInt64(6) != 0, r.GetString(7)));
                 }
-            foreach (var (kind, key, severity, categories, age, version, pushed) in rows)
+            foreach (var (kind, key, severity, categories, age, version, pushed, title) in rows)
             {
                 // Pushed to every PC now: no waits, gates or ring rules (a PC that reports it later gets it too).
                 if (pushed) { items.Add(new ApprovalItem(kind, key, [deviceId])); continue; }
                 var definitions = kind == UpdateKinds.Windows && IsDefinition(categories);
                 var allowed = definitions
-                    || (settings is not null && kind == UpdateKinds.Windows && RingAllows(settings, severity, categories, age))
+                    || (settings is not null && kind == UpdateKinds.Windows && RingAllows(settings, severity, categories, age, title))
                     || (settings is not null && kind == UpdateKinds.App && RingAllowsApp(settings, key, age));
                 // The ring before has to have it working first (virus definitions never wait).
                 if (allowed && !definitions && gate is not null)

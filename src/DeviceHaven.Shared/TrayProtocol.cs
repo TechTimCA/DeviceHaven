@@ -13,12 +13,14 @@ public static class TrayPipe
     public const string Name = "DeviceHaven.Agent.Tray";
 }
 
-public sealed record TrayRequest(string Action, Guid? Id = null, string? AppId = null, bool? Allow = null);
+public sealed record TrayRequest(string Action, Guid? Id = null, string? AppId = null, bool? Allow = null, DateTimeOffset? At = null);
 
 public static class TrayActions
 {
     public const string Status = "status";
     public const string RestartNow = "restartNow";
+    /// <summary>The restart planner: restart at <see cref="TrayRequest.At"/> (null clears the planned time).</summary>
+    public const string ScheduleRestart = "scheduleRestart";
     public const string InstallApp = "installApp";
     public const string RemoteAnswer = "remoteAnswer";
     /// <summary>Everything the DeviceHaven app window shows: the status plus this PC's details and the branding.</summary>
@@ -63,7 +65,10 @@ public static class NotificationKinds
     public const string Health = "health";
 }
 
-public sealed record RestartInfo(DateTimeOffset Deadline, string? Reason, bool Initiated);
+/// <summary>A restart the PC needs. ScheduledFor is the time the person picked in the restart planner;
+/// ForceAtDeadline says whether IT restarts the PC anyway at the deadline (off unless IT turns it on).</summary>
+public sealed record RestartInfo(DateTimeOffset Deadline, string? Reason, bool Initiated, DateTimeOffset? ScheduledFor = null,
+    bool ForceAtDeadline = false, int ReminderHours = RestartRules.DefaultReminderHours);
 
 public sealed record TrayStatus(
     string DeviceName,

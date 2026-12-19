@@ -2321,7 +2321,7 @@
                 </label>
                 <label>Restart deadline after updates (hours)
                   <input type="number" id="set-restart" min="1" max="168" required>
-                  <small>Users have this long before the PC restarts itself.</small>
+                  <small>How long people have to restart, for rings that don't set their own. Whether a PC restarts by itself is set on each ring's Installs and restarts tab.</small>
                 </label>
                 <label>Random spread (%)
                   <input type="number" id="set-jitter" min="0" max="50" required>
@@ -2338,7 +2338,7 @@
                 <label class="check"><input type="checkbox" id="set-n-restart"> Restart needed (Restart now or Later)</label>
                 <label class="check"><input type="checkbox" id="set-n-health"> Health problems: disk almost full, virus protection off, drive not encrypted</label>
                 <label class="check"><input type="checkbox" id="set-n-messages"> Messages you send from the console</label>
-                <small>With restart reminders off, a restart still happens at the deadline, after a 10-minute warning.</small>
+                <small>With restart reminders off, people still see the restart in the DeviceHaven app and can pick a time.</small>
               </fieldset>
               <div class="row-actions left"><button type="submit" class="btn primary admin-only">Save settings</button><span id="settings-saved" class="ok" hidden>Saved</span></div>
             </form>
@@ -2469,11 +2469,11 @@
         <form class="dest-form" id="restart-form">
           <label>How
             <select id="restart-how">
-              <option value="ask" selected>Ask the user (they can choose Later until the deadline)</option>
+              <option value="ask" selected>Ask the user (they pick a time before the deadline)</option>
               <option value="force">Force a restart</option>
             </select>
           </label>
-          <p class="muted small" id="restart-ask-note">Users get a notice with Restart now or Later. At the deadline the PC restarts by itself, after a 10-minute warning.</p>
+          <p class="muted small" id="restart-ask-note">Users get a notice and pick a time in the DeviceHaven app. If it hasn't restarted by the deadline, it restarts after a 15-minute warning.</p>
           <p class="muted small warn" id="restart-force-note" hidden>The PC restarts after the warning whatever the user is doing. Unsaved work is lost.</p>
           <label id="restart-warn-wrap" hidden>Warning before it restarts
             <select id="restart-warn">

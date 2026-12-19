@@ -103,6 +103,37 @@ public sealed class PatchRingTests : IDisposable
     }
 
     [Fact]
+    public async Task Preview_updates_never_install_on_their_own()
+    {
+        SetRing(DefaultRing, new RingSettings(Quality: QualityModes.All));
+        var pc = await EnrollAsync("OFFICE-1");
+        var preview = new WindowsUpdate("99999999-2222-3333-4444-555555555555",
+            "2026-12 Cumulative Update Preview for Windows 11 Version 24H2 (KB5050002)", "KB5050002", null, ["Updates"], 600_000_000, true);
+        Report(pc, Cu, preview);
+        Assert.Equal(1, Store.AutoApprove(pc));
+        Assert.Equal("approved", Approval(pc));
+        Assert.True(DeviceHaven.Server.Data.Store.IsPreview(preview.Title));
+        Assert.False(DeviceHaven.Server.Data.Store.IsPreview(Cu.Title));
+    }
+
+    [Fact]
+    public async Task A_ring_s_restart_rules_reach_its_pcs_and_others_get_the_defaults()
+    {
+        var strictGroup = Group("Strict");
+        Ring("Strict", new RingSettings(Restarts: new RestartRules(WhenNobodySignedIn: false, ForceAtDeadline: true, ReminderHours: 40), RestartDeadlineHours: 500),
+            ToGroup(strictGroup));
+        var strict = await EnrollAsync("LAB-1");
+        var office = await EnrollAsync("OFFICE-1");
+        Store.SetDeviceGroup(strict, strictGroup);
+
+        var s = Store.GetAgentSettingsFor(strict);
+        Assert.Equal((false, true, 12, 168), (s.Restarts!.WhenNobodySignedIn, s.Restarts.ForceAtDeadline, s.Restarts.ReminderHours, s.RestartDeadlineHours));
+        var o = Store.GetAgentSettingsFor(office);
+        Assert.Equal(RestartRules.Default, o.Restarts);
+        Assert.Equal(Store.GetAgentSettings().RestartDeadlineHours, o.RestartDeadlineHours);
+    }
+
+    [Fact]
     public async Task An_update_no_pilot_pc_needs_doesnt_hold_anyone_up()
     {
         var pilotGroup = Group("Pilot");

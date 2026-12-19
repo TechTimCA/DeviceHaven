@@ -194,7 +194,7 @@ public sealed partial class Store
                     else if (paused is not null) state = "paused";
                     else if (settings.Paused) state = "ring-paused";
                     else if (IsUpgrade(f.Categories)) state = "held";
-                    else if (!RingAllows(settings with { QualityDelayDays = 0 }, f.Severity, f.Categories, TimeSpan.MaxValue)) state = "approve";
+                    else if (!RingAllows(settings with { QualityDelayDays = 0 }, f.Severity, f.Categories, TimeSpan.MaxValue, title)) state = "approve";
                     else if (age < TimeSpan.FromDays(settings.QualityDelayDays))
                     {
                         state = "scheduled";

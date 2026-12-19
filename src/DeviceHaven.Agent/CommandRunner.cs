@@ -146,7 +146,7 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                     return new CommandResult(command.Id, true, warn == 0 ? "Restarting now" : $"Restarting in {warn} minutes", now);
                 }
                 var minutes = Math.Clamp(payload.DeadlineMinutes, 5, 10_080);
-                RequestRestart(TimeSpan.FromMinutes(minutes), payload.Reason ?? "Your IT admin asked for a restart.");
+                RequestRestart(TimeSpan.FromMinutes(minutes), payload.Reason ?? "Your IT admin asked for a restart.", force: true);
                 return new CommandResult(command.Id, true, $"Restart requested within {minutes} minutes", now);
             }
 
@@ -490,15 +490,24 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             Output: json.Length <= 400_000 ? json : null);
     }
 
-    /// <summary>Sets (or brings forward) a restart deadline and tells the user.</summary>
-    public void RequestRestart(TimeSpan within, string reason)
+    /// <summary>
+    /// Sets (or brings forward) a restart deadline and tells the user once. <paramref name="force"/>
+    /// (an admin's own request) restarts at the deadline; otherwise the ring's restart rules decide.
+    /// </summary>
+    public void RequestRestart(TimeSpan within, string reason, bool force = false)
     {
         var deadline = DateTimeOffset.UtcNow + within;
         store.Update(s =>
         {
-            if (s.Restart is { Initiated: false } existing && existing.Deadline <= deadline) return;
-            s.Restart = new RestartState { RequestedAt = DateTimeOffset.UtcNow, Deadline = deadline, Reason = reason };
-            s.Notify(NotificationKinds.Restart, "Restart needed", $"{reason} Please restart by {deadline.ToLocalTime():ddd h:mm tt}.");
+            if (s.Restart is { Initiated: false } existing && existing.Deadline <= deadline)
+            {
+                existing.ForceAtDeadline |= force;
+                return;
+            }
+            var planned = s.Restart is { Initiated: false, ScheduledFor: { } at } && at <= deadline ? at : (DateTimeOffset?)null;
+            s.Restart = new RestartState { RequestedAt = DateTimeOffset.UtcNow, Deadline = deadline, Reason = reason, ScheduledFor = planned, ForceAtDeadline = force };
+            s.Notify(NotificationKinds.Restart, "Restart needed",
+                $"{reason} Pick a time that suits you before {deadline.ToLocalTime():ddd h:mm tt}, or restart now.");
         });
     }
 

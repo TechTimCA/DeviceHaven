@@ -446,8 +446,10 @@ public sealed class AgentWorker : BackgroundService
     }
 
     /// <summary>
-    /// Clears a restart request once the PC has restarted; at the deadline,
-    /// restarts with a 10-minute warning on screen.
+    /// Restarts only when it won't interrupt anyone: at the time the person picked, when nobody is
+    /// signed in (in the maintenance window, if there is one), or at the deadline when the ring (or the
+    /// admin's own request) says to restart anyway after a warning. Otherwise the PC is just overdue
+    /// and the app keeps reminding. Clears the request once the PC has restarted.
     /// </summary>
     private void HandleRestart(AgentStateData state)
     {
@@ -458,17 +460,29 @@ public sealed class AgentWorker : BackgroundService
             _store.Update(s => s.Restart = null);
             return;
         }
+        if (restart.Initiated) return;
 
-        // With a maintenance window, a forced restart waits until the window opens.
-        var window = (state.Settings ?? AgentSettings.Default).Maintenance;
-        if (!restart.Initiated && DateTimeOffset.UtcNow >= restart.Deadline
-            && (window is null || window.Contains(DateTime.Now)))
-        {
-            _log.LogInformation("Restart deadline reached; restarting in 10 minutes");
-            _system.Restart(TimeSpan.FromMinutes(10),
-                "Your PC will restart in 10 minutes to finish updates. Please save your work. (DeviceHaven)");
-            _store.Update(s => { if (s.Restart is not null) s.Restart.Initiated = true; });
-        }
+        var now = DateTimeOffset.UtcNow;
+        var settings = (state.Settings ?? AgentSettings.Default).Normalize();
+        var rules = settings.Restarts ?? RestartRules.Default;
+        var window = settings.Maintenance;
+        var inWindow = window is null || window.Contains(DateTime.Now);
+
+        (TimeSpan Warning, string Message, string Log)? go = null;
+        if (restart.ScheduledFor is { } at && now >= at)
+            go = (TimeSpan.FromMinutes(2), "Your PC will restart in 2 minutes, at the time you picked, to finish updates. Please save your work. (DeviceHaven)",
+                "Restarting at the time the user picked");
+        else if (rules.WhenNobodySignedIn && inWindow && !_system.SomeoneSignedIn)
+            go = (TimeSpan.FromMinutes(1), "Restarting to finish updates. (DeviceHaven)", "Nobody is signed in; restarting to finish updates");
+        else if ((rules.ForceAtDeadline || restart.ForceAtDeadline) && now >= restart.Deadline && inWindow)
+            go = (TimeSpan.FromMinutes(RestartRules.ForceWarningMinutes),
+                $"Your PC will restart in {RestartRules.ForceWarningMinutes} minutes to finish updates. The restart deadline has passed. Please save your work. (DeviceHaven)",
+                "Restart deadline reached; restarting after a warning");
+
+        if (go is not { } g) return;
+        _log.LogInformation("{Why}", g.Log);
+        _system.Restart(g.Warning, g.Message);
+        _store.Update(s => { if (s.Restart is not null) s.Restart.Initiated = true; });
     }
 
     private bool _markedConfigured;
