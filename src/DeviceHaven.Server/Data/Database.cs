@@ -918,6 +918,25 @@ public sealed class Database
             );
             """;
         rings.ExecuteNonQuery();
+
+        // 0.13.144: what each update is (its title and KB stay after PCs install it), and pausing, pushing and rolling back one update.
+        AddColumnIfMissing(connection, "update_first_seen", "title", "TEXT");
+        AddColumnIfMissing(connection, "update_first_seen", "kb", "TEXT");
+        AddColumnIfMissing(connection, "update_first_seen", "severity", "TEXT");
+        AddColumnIfMissing(connection, "update_first_seen", "categories", "TEXT");
+        AddColumnIfMissing(connection, "update_first_seen", "may_restart", "INTEGER");
+        using var marks = connection.CreateCommand();
+        marks.CommandText = """
+            CREATE TABLE IF NOT EXISTS update_marks (
+                kind  TEXT NOT NULL,
+                key   TEXT NOT NULL,
+                mark  TEXT NOT NULL,     -- paused, pushed or rolled_back
+                at    TEXT NOT NULL,
+                by    TEXT NOT NULL,
+                PRIMARY KEY (kind, key, mark)
+            ) WITHOUT ROWID;
+            """;
+        marks.ExecuteNonQuery();
     }
 
     /// <summary>

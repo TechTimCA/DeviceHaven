@@ -106,6 +106,12 @@ public sealed partial class Store
         }
     }
 
+    /// <summary>Install commands carrying an update that was pushed to every PC now: they skip the maintenance window.</summary>
+    private const string PushedCommands = """
+        SELECT a.command_id FROM update_approvals a JOIN update_marks m ON m.kind = a.kind AND m.key = a.key AND m.mark = 'pushed'
+        WHERE a.device_id = $d AND a.status = 'approved'
+        """;
+
     /// <summary>Hands a device its waiting commands and marks them sent.</summary>
     public IReadOnlyList<AgentCommand> TakePendingCommands(Guid deviceId)
     {
@@ -136,7 +142,7 @@ public sealed partial class Store
             read.Transaction = tx;
             read.CommandText = $"""
                 SELECT id, kind, payload FROM commands WHERE device_id = $d AND status = 'pending'
-                {(installsAllowed ? "" : $"AND (kind NOT IN ('{CommandKinds.InstallAppUpdates}', '{CommandKinds.InstallWindowsUpdates}') OR created_at <= $cutoff)")}
+                {(installsAllowed ? "" : $"AND (kind NOT IN ('{CommandKinds.InstallAppUpdates}', '{CommandKinds.InstallWindowsUpdates}') OR created_at <= $cutoff OR id IN ({PushedCommands}))")}
                 ORDER BY created_at LIMIT 20
                 """;
             read.Parameters.AddWithValue("$d", deviceId.ToString());
@@ -295,7 +301,10 @@ public sealed partial class Store
             cmd.CommandText = """
                 INSERT OR REPLACE INTO device_updates (device_id, kind, key, title, current_version, available_version, severity, kb, size_bytes, may_restart, categories)
                 VALUES ($d, $k, $key, $t, $cur, $av, $sev, $kb, $size, $r, $cat);
-                INSERT OR IGNORE INTO update_first_seen (kind, key, first_seen_at) VALUES ($k, $key, $now);
+                INSERT INTO update_first_seen (kind, key, first_seen_at, title, kb, severity, categories, may_restart)
+                    VALUES ($k, $key, $now, $t, $kb, $sev, $cat, $r)
+                    ON CONFLICT (kind, key) DO UPDATE SET title = excluded.title, kb = excluded.kb, severity = excluded.severity,
+                        categories = excluded.categories, may_restart = excluded.may_restart;
                 INSERT OR IGNORE INTO update_first_seen (kind, key, first_seen_at)
                     SELECT $k, $key || '@' || $av, $now WHERE $k = 'app' AND $av IS NOT NULL;
                 """;

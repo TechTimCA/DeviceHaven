@@ -518,6 +518,7 @@ public static class AdminEndpoints
         LibraryEndpoints.MapLibraryAdmin(admin);
         AppEndpoints.MapAppsAdmin(admin);
         UpdateRingEndpoints.MapRingsAdmin(admin);
+        QualityUpdateEndpoints.MapQualityAdmin(admin);
         BaselineEndpoints.MapBaselineAdmin(admin);
         VulnerabilityEndpoints.MapVulnerabilityAdmin(admin);
         RequestEndpoints.MapRequestAdmin(admin);

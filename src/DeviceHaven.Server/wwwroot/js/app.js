@@ -293,7 +293,7 @@
   // ---------- Views ----------
 
   const titles = {
-    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates waiting', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
+    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
     imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
@@ -303,7 +303,7 @@
   // Each page belongs to one area of the left menu; an area with more than one page has its own menu beside the page.
   const areaOf = {
     overview: 'home', reports: 'reports', groups: 'groups',
-    devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', rings: 'updates',
+    devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', rings: 'updates',
     schedules: 'devices', automations: 'devices', add: 'devices', imaging: 'devices',
     apps: 'apps', app: 'apps', library: 'apps', packages: 'apps',
     security: 'security', defender: 'security', vulnerabilities: 'security', baselines: 'security',
@@ -359,6 +359,8 @@
     if (view === 'settings') { fillSettings(); loadAgentUpdates().catch(() => {}); }
     if (view === 'updates') loadUpdates();
     if (view === 'rings') loadRings();
+    if (view === 'patching') loadPatching();
+    if (view === 'quality') loadQuality(hash.includes('/') ? hash.slice(hash.indexOf('/') + 1) : '');
     if (view !== 'ring') ringPage = null;
     if (view === 'ring') renderRingPage(arg);
     if (view === 'add') loadCodes();
@@ -1229,6 +1231,347 @@
     const r = await api('commands/broadcast', { method: 'POST', body: JSON.stringify({ kind: 'updates.scan' }) });
     showNotice(`Asked ${r.devices} PC${r.devices === 1 ? '' : 's'} to look for updates. Results appear here within a few minutes.`);
   });
+
+  // ---------- Updates overview and Quality updates ----------
+  // The overview answers "are we patched?"; Quality updates lists each Windows update with its progress in every ring.
+
+  let qualityData = null;   // { rings, updates } as the server sent them
+  let qualityTab = 'month';
+  let qualityPick = null;   // the update picked on the list, for the toolbar
+  const canApproveUpdates = () => state.me?.role === 'admin' || state.me?.role === 'technician';
+  const monthDay = (iso) => (iso ? new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '');
+  const patchWhen = (iso) => new Date(iso).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+  const BEHIND_REASONS = {
+    restart: { title: 'Waiting for a restart', bar: 'warn' },
+    failed: { title: 'Install failed', bar: 'bad' },
+    offline: { title: 'Offline', bar: 'off' },
+    installing: { title: 'Installing', bar: 'info' },
+    approval: { title: 'Waiting for approval or paused', bar: 'warn' },
+    notscanned: { title: "Hasn't reported its updates", bar: 'off' },
+  };
+
+  /** A coloured part of a progress bar. Widths are set in script: the page's security policy blocks style attributes. */
+  function barPart(cls, width) {
+    const part = el('span', { class: cls });
+    part.style.width = width;
+    return part;
+  }
+
+  function updateCmd(label, ico, onclick, disabled = false, title = null) {
+    return el('button', { type: 'button', class: 'btn subtle', disabled: disabled ? '' : null, title, onclick }, icon(ico), label);
+  }
+
+  function csvDownload(name, rows) {
+    const cell = (v) => {
+      let s = String(v ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const blob = new Blob(['\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = el('a', { href: URL.createObjectURL(blob), download: `devicehaven-${name}-${new Date().toISOString().slice(0, 10)}.csv` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  async function checkPcsNow() {
+    const r = await api('updates/scan', { method: 'POST', body: '{}' });
+    toast(`Asked ${plural(r.pcs, 'PC')} to check for updates. Results come in as they check in.`, 'ok');
+  }
+
+  // ----- Overview -----
+
+  async function loadPatching() {
+    const [o, q] = await Promise.all([api('updates/overview'), api('updates/quality')]);
+    qualityData = q;
+    renderPatching(o);
+  }
+
+  function renderPatching(o) {
+    const admin = isFullAdmin();
+    const anyPaused = o.rings.some((r) => r.paused);
+    $('patching-cmds').replaceChildren(...[
+      admin ? updateCmd(anyPaused && o.rings.every((r) => r.paused) ? 'Start all rings again' : 'Pause all rings', o.rings.every((r) => r.paused) ? 'play' : 'pause', () => pauseAllRings(o)) : null,
+      admin ? updateCmd('Push an urgent fix', 'zap', () => { location.hash = 'quality'; toast('Pick the update, then choose Push to all now.', 'info'); }) : null,
+      canApproveUpdates() ? updateCmd('Check PCs now', 'refresh-cw', checkPcsNow) : null,
+      updateCmd('Export', 'download', () => csvDownload('pcs-behind', [['PC', 'Why', 'Details'], ...o.behind.map((b) => [b.hostname, BEHIND_REASONS[b.reason]?.title ?? b.reason, b.detail])])),
+    ].filter(Boolean));
+
+    const stat = (value, cls, label, link, href, of = null) => el(href ? 'a' : 'div', { class: 'card stat', href },
+      el('div', { class: `value ${cls}` }, String(value), of ? el('span', { class: 'of' }, ` of ${of}`) : null),
+      el('div', { class: 'note' }, label), link ? el('div', { class: 'note link' }, link) : null);
+    $('patching-stats').replaceChildren(
+      stat(o.upToDate, o.upToDate === o.pcs ? 'ok' : '', 'PCs up to date', null, null, o.pcs),
+      stat(o.restart, o.restart ? 'warn' : '', 'Waiting for a restart', o.restart ? 'See them' : null, o.restart ? '#patching?restart' : null),
+      stat(o.failed, o.failed ? 'bad' : '', 'Installs failed', o.failed ? 'Why' : null, o.failed ? '#patching?failed' : null),
+      stat(o.offline, '', "Haven't checked in for 7+ days", o.offline ? 'Which ones' : null, o.offline ? '#patching?offline' : null),
+      stat(o.approval, o.approval ? 'warn' : '', 'Waiting for approval or paused', o.approval ? 'Approve' : null, o.approval ? '#quality/approval' : null));
+
+    // This month's update, ring by ring.
+    const h = o.highlight;
+    if (!h) {
+      $('patching-highlight').replaceChildren(el('h2', {}, "This month's update"),
+        el('p', { class: 'muted' }, o.pcs ? 'No Windows security update is waiting on any PC. Every PC that has reported is up to date.' : 'No PCs yet. Add one from Devices, Enrolment.'));
+    } else {
+      const byRing = new Map(h.rings.map((p) => [p.ringId, p]));
+      const cards = o.rings.map((r, i) => {
+        const p = byRing.get(r.id);
+        const gate = r.gateRingId ? o.rings.find((x) => x.id === r.gateRingId) : null;
+        const arrow = i ? el('div', { class: 'ring-arrow patch-arrow' }, icon('chevron-right'),
+          el('span', { class: 'muted small' }, gate ? `after ${gate.name}${r.gatePercent ? `, ${r.gatePercent}% OK` : ''}` : r.delayDays ? `after ${plural(r.delayDays, 'day')}` : 'no wait')) : null;
+        const total = p ? p.installed + p.installing + p.waiting + p.failed : 0;
+        const pct = (n) => (total ? `${(100 * n) / total}%` : '0');
+        const card = el('a', { href: `#ring/${r.id}`, class: 'ring-card patch-ring' },
+          el('span', { class: 'ring-card-head' }, el('span', { class: 'ring-num' }, r.order), el('strong', {}, r.name)),
+          el('span', { class: 'muted small' }, plural(r.pcs, 'PC')),
+          p ? el('span', {}, el('strong', { class: `ring-state ${p.state}` }, ringStateText(p)), p.due ? ` · ${p.state === 'scheduled' ? 'starts' : 'deadline'} ${monthDay(p.due)}` : '')
+            : el('span', { class: 'muted' }, r.paused ? 'Ring paused' : 'No PC in this ring needs it'),
+          p ? el('span', { class: 'patch-bar', role: 'img', 'aria-label': `${p.installed} of ${total} installed` },
+            barPart('ok', pct(p.installed)), barPart('bad', pct(p.failed)), barPart('info', pct(p.installing))) : null,
+          p ? el('span', { class: 'muted small' }, [`${p.installed} of ${total} installed`, p.restart ? `${p.restart} restart` : null, p.failed ? `${p.failed} failed` : null].filter(Boolean).join(' · ')) : null,
+          p?.note ? el('span', { class: 'muted small' }, p.note) : null);
+        return [arrow, card].filter(Boolean);
+      }).flat();
+      $('patching-highlight').replaceChildren(
+        el('h2', {}, `${h.title}${h.kb && !h.title.includes(h.kb) ? ` (${h.kb})` : ''}, ring by ring`),
+        el('div', { class: 'ring-chain patch-chain' }, ...cards),
+        el('p', { class: 'muted small' }, h.firstSeen ? `First seen on your PCs ${monthDay(h.firstSeen)}. ` : '',
+          el('a', { href: `#quality/all?${encodeURIComponent(h.key)}` }, 'Open the update'),
+          isFullAdmin() && !h.paused ? [' · ', el('a', { href: '#', onclick: (e) => { e.preventDefault(); pauseUpdate(h, true).then(loadPatching); } }, 'Pause it')] : null,
+          h.paused ? [' · ', el('span', { class: 'pill paused' }, 'Paused')] : null));
+    }
+
+    // Why PCs are behind.
+    const counts = Object.keys(BEHIND_REASONS).map((k) => [k, o.behind.filter((b) => b.reason === k)]).filter(([, l]) => l.length);
+    const behindTotal = o.behind.length;
+    const wanted = (location.hash.split('?')[1] ?? '');
+    $('patching-behind').replaceChildren(...[
+      el('h2', {}, behindTotal ? `Why ${plural(behindTotal, 'PC is', 'PCs are')} behind` : 'No PCs are behind'),
+      ...counts.map(([k, list]) => {
+        const r = BEHIND_REASONS[k];
+        const pcs = el('div', { class: 'behind-pcs', hidden: wanted === k ? null : '' },
+          ...list.slice(0, 100).map((b) => el('div', {}, el('a', { href: `#device/${b.id}` }, b.hostname), el('span', { class: 'muted small' }, ` ${b.detail}`))));
+        const toggle = el('button', { type: 'button', class: 'link-btn', 'aria-expanded': String(wanted === k),
+          onclick: () => { pcs.hidden = !pcs.hidden; toggle.setAttribute('aria-expanded', String(!pcs.hidden)); toggle.textContent = pcs.hidden ? 'View' : 'Hide'; } }, wanted === k ? 'Hide' : 'View');
+        return el('div', { class: 'behind-row' },
+          el('div', { class: 'behind-head' },
+            el('span', { class: 'behind-num' }, list.length),
+            el('div', { class: 'behind-text' }, el('strong', {}, r.title), el('span', { class: 'muted small' }, list[0].detail + (list.length > 1 ? ' (one example)' : ''))),
+            el('span', { class: `patch-bar slim ${r.bar}` }, barPart('', `${(100 * list.length) / Math.max(behindTotal, 1)}%`)),
+            toggle),
+          pcs);
+      }),
+      behindTotal ? null : el('p', { class: 'muted' }, 'Every PC that has checked in has the updates its ring allows.'),
+      o.notDue ? el('p', { class: 'muted small' }, `${plural(o.notDue, 'more PC')} simply ${o.notDue === 1 ? "isn't" : "aren't"} due yet (their ring hasn't started). They aren't counted as behind.`) : null,
+    ].filter(Boolean));
+
+    $('patching-coming').replaceChildren(el('h2', {}, 'Coming up'),
+      el('div', { class: 'table-wrap' }, el('table', {},
+        el('thead', {}, el('tr', {}, el('th', {}, 'When'), el('th', {}, 'What'))),
+        el('tbody', {}, ...o.comingUp.map((c) => el('tr', {}, el('td', { class: 'nowrap' }, patchWhen(c.when)), el('td', {}, c.what)))))));
+  }
+
+  async function pauseAllRings(o) {
+    const pause = !o.rings.every((r) => r.paused);
+    if (!await ask(pause ? 'Pause every update ring?' : 'Start every ring again?',
+      pause ? 'No new Windows or app updates are approved automatically until you start the rings again. Installs already approved still finish, and virus definitions keep installing.'
+        : 'Rings go back to approving updates on their own schedules.', { ok: pause ? 'Pause all rings' : 'Start all rings' })) return;
+    for (const r of o.rings.filter((x) => x.paused !== pause)) await api(`update-rings/${r.id}/pause`, { method: 'POST', body: JSON.stringify({ paused: pause }) });
+    toast(pause ? 'Every ring is paused.' : 'Every ring is running again.', 'ok');
+    loadPatching();
+  }
+
+  // ----- Quality updates -----
+
+  function ringStateText(p) {
+    switch (p.state) {
+      case 'done': return 'Done';
+      case 'failed': return `${p.failed} failed`;
+      case 'installing': return p.note === 'Pushed to all now' ? 'Pushed' : 'Installing';
+      case 'scheduled': return 'Scheduled';
+      case 'gate': return 'Waiting for the ring before';
+      case 'approve': return 'Needs your approval';
+      case 'held': return 'Feature update';
+      case 'paused': return 'Paused';
+      case 'ring-paused': return 'Ring paused';
+      case 'declined': return 'Declined';
+      default: return p.state;
+    }
+  }
+
+  const QUALITY_TABS = [['month', 'This month'], ['approval', 'Waiting for approval'], ['all', 'All updates'], ['declined', 'Declined']];
+
+  function qualityInTab(u, tab) {
+    if (tab === 'declined') return !!u.declinedAt;
+    if (u.declinedAt) return false;
+    if (tab === 'approval') return u.rings.some((p) => p.state === 'approve');
+    if (tab === 'month') {
+      const seen = u.firstSeen ? new Date(u.firstSeen) : null;
+      return u.waiting + u.installing + u.failed > 0 || (seen && Date.now() - seen < 35 * 86400000);
+    }
+    return true;
+  }
+
+  async function loadQuality(arg) {
+    const [tab, key] = (arg ?? '').split('?');
+    if (QUALITY_TABS.some(([k]) => k === tab)) qualityTab = tab;
+    if (key) qualityPick = decodeURIComponent(key);
+    qualityData = await api('updates/quality');
+    const classes = [...new Set(qualityData.updates.map((u) => u.classification))].sort();
+    const keep = (sel, opts, any) => {
+      const v = sel.value;
+      sel.replaceChildren(el('option', { value: '' }, any), ...opts.map(([val, label]) => el('option', { value: val }, label)));
+      sel.value = opts.some(([val]) => String(val) === v) ? v : '';
+    };
+    keep($('quality-class'), classes.map((c) => [c, c]), 'Classification: any');
+    keep($('quality-ring'), qualityData.rings.map((r) => [String(r.id), r.name]), 'Ring: any');
+    renderQuality();
+  }
+
+  function renderQuality() {
+    const { rings, updates } = qualityData;
+    const admin = isFullAdmin();
+    $('quality-tabs').replaceChildren(...QUALITY_TABS.map(([k, label]) => {
+      const n = updates.filter((u) => qualityInTab(u, k)).length;
+      return el('button', { type: 'button', role: 'tab', 'aria-selected': String(k === qualityTab), onclick: () => { qualityTab = k; renderQuality(); } },
+        label, k === 'approval' && n ? el('span', { class: 'count' }, ` (${n})`) : null);
+    }));
+    const text = $('quality-search').value.trim().toLowerCase();
+    const cls = $('quality-class').value;
+    const ring = Number($('quality-ring').value) || null;
+    const shown = updates.filter((u) => qualityInTab(u, qualityTab)
+      && (!text || `${u.title} ${u.kb ?? ''} ${u.key}`.toLowerCase().includes(text))
+      && (!cls || u.classification === cls)
+      && (!ring || u.rings.some((p) => p.ringId === ring)));
+    if (!shown.some((u) => u.key === qualityPick)) qualityPick = null;
+    const picked = updates.find((u) => u.key === qualityPick);
+
+    const canRoll = picked && picked.kb && picked.installed > 0;
+    $('quality-cmds').replaceChildren(...[
+      admin ? updateCmd('Push to all now', 'zap', () => pushUpdate(picked), !picked || picked.waiting === 0) : null,
+      admin ? updateCmd(picked?.paused ? 'Start again' : 'Pause', picked?.paused ? 'play' : 'pause', () => pauseUpdate(picked, !picked.paused).then(() => loadQuality()), !picked || !!picked.declinedAt) : null,
+      canApproveUpdates() ? updateCmd('Approve', 'check', () => approveForRings(picked), !picked || !!picked.declinedAt || picked.waiting === 0) : null,
+      admin ? updateCmd(picked?.declinedAt ? 'Restore' : 'Decline', picked?.declinedAt ? 'rotate-ccw' : 'ban', () => declineUpdate(picked, !picked.declinedAt), !picked) : null,
+      admin ? updateCmd('Roll back', 'history', () => rollBackUpdate(picked), !canRoll, picked && !canRoll ? (picked.kb ? 'No PC has it installed' : 'Only updates with a KB number can be rolled back') : null) : null,
+      el('span', { class: 'sep' }),
+      canApproveUpdates() ? updateCmd('Check PCs now', 'refresh-cw', checkPcsNow) : null,
+      updateCmd('Export', 'download', () => csvDownload('quality-updates', [['Update', 'KB', 'Classification', 'First seen', 'Installed', 'Installing', 'Waiting', 'Failed', 'Needs restart', 'Declined', 'Paused'],
+        ...shown.map((u) => [u.title, u.kb ?? '', u.classification, u.firstSeen ? u.firstSeen.slice(0, 10) : '', u.installed, u.installing, u.waiting, u.failed, u.restart, u.declinedAt ? 'Yes' : '', u.paused ? 'Yes' : ''])])),
+      !picked && (admin || canApproveUpdates()) ? el('span', { class: 'muted small' }, 'Pick an update to act on it.') : null,
+    ].filter(Boolean));
+
+    $('quality').replaceChildren(...shown.map((u) => {
+      const pills = qualityPills(u, rings);
+      const sub = [u.kb, u.classification, u.mayRestart ? 'needs restart' : null].filter(Boolean).join(' · ');
+      const acts = qualityRowActions(u);
+      return el('tr', { class: u.key === qualityPick ? 'picked' : null },
+        el('td', { class: 'pick' }, el('input', { type: 'radio', name: 'quality-pick', 'aria-label': `Pick ${u.title}`, checked: u.key === qualityPick ? '' : null,
+          onchange: () => { qualityPick = u.key; renderQuality(); } })),
+        el('td', {}, el('strong', { class: 'name' }, u.title), el('span', { class: 'sub-line' }, sub),
+          u.declinedAt ? el('span', { class: 'sub-line' }, `Declined by ${u.declinedBy ?? 'someone'} ${monthDay(u.declinedAt)}${u.rolledBack ? ', after a roll back' : ''}`) : null),
+        el('td', { class: 'nowrap' }, monthDay(u.firstSeen)),
+        el('td', {}, el('div', { class: 'ring-pills' }, ...pills)),
+        el('td', { class: 'row-links' }, ...acts));
+    }));
+    const empty = $('quality-empty');
+    empty.hidden = shown.length > 0;
+    empty.textContent = updates.length === 0 ? 'No Windows quality updates yet. PCs report what Windows Update offers them when they check for updates.'
+      : qualityTab === 'approval' ? 'Nothing is waiting for your approval.' : 'No updates match.';
+  }
+
+  function qualityPills(u, rings) {
+    if (u.declinedAt) return [el('span', { class: 'pill paused' }, icon('ban', 'sm'), ' Declined')];
+    if (u.pushed && u.waiting + u.installing === 0) return [el('span', { class: 'pill ok' }, icon('zap', 'sm'), ` Pushed to all by ${u.pushed.by} · ${u.installed}/${u.installed + u.failed}`)];
+    const total = u.installed + u.installing + u.waiting + u.failed;
+    if (u.rings.length > 1 && u.rings.every((p) => p.state === 'done')) {
+      return [el('span', { class: 'pill ok' }, icon('check', 'sm'), ` All rings · ${u.installed}/${total}`)];
+    }
+    const out = u.rings.map((p) => {
+      const n = p.installed + p.installing + p.waiting + p.failed;
+      const cls = { done: 'ok', failed: 'bad', installing: 'info', scheduled: 'info', approve: 'warn', paused: 'paused', 'ring-paused': 'paused', declined: 'paused', gate: 'info', held: 'paused' }[p.state] ?? '';
+      const ico = { done: 'check', failed: 'x', installing: 'clock', scheduled: 'calendar-clock', approve: 'hand', paused: 'pause', 'ring-paused': 'pause', gate: 'clock', held: 'ban' }[p.state];
+      const extra = p.state === 'scheduled' && p.due ? ` · starts ${monthDay(p.due)}` : p.due ? ` · due ${monthDay(p.due)}` : p.state === 'approve' ? ' · approve' : p.state === 'paused' ? ' · paused' : p.state === 'gate' ? ' · waiting for the ring before' : p.state === 'ring-paused' ? ' · ring paused' : '';
+      return el('span', { class: `pill ${cls}`, title: p.note ?? ringStateText(p) }, ico ? icon(ico, 'sm') : null, ` ${p.ring} ${p.installed}/${n}${extra}`);
+    });
+    if (u.failed && !u.rings.some((p) => p.state === 'failed')) out.push(el('span', { class: 'pill bad' }, icon('x', 'sm'), ` ${u.failed} failed`));
+    if (u.paused) out.push(el('span', { class: 'pill paused' }, icon('pause', 'sm'), ` Paused by ${u.paused.by}`));
+    if (u.pushed) out.push(el('span', { class: 'pill ok' }, icon('zap', 'sm'), ` Pushed to all by ${u.pushed.by}`));
+    return out.length ? out : [el('span', { class: 'muted' }, 'No PC in a ring needs it')];
+  }
+
+  function qualityRowActions(u) {
+    const admin = isFullAdmin();
+    const link = (label, ico, fn) => el('button', { type: 'button', class: 'link-btn', onclick: (e) => { e.stopPropagation(); fn(); } }, icon(ico, 'sm'), label);
+    const out = [];
+    if (u.declinedAt) { if (admin) out.push(link('Restore', 'rotate-ccw', () => declineUpdate(u, false))); return out; }
+    const pending = u.waiting + u.installing > 0;
+    if (u.pushed && !pending) return [el('span', { class: 'muted small' }, 'Skipped waits and windows')];
+    if (admin && pending && u.waiting > 0) out.push(link(u.paused ? 'Start again' : 'Pause', u.paused ? 'play' : 'pause', () => pauseUpdate(u, !u.paused).then(() => loadQuality())));
+    if (admin && u.waiting > 0 && !u.pushed) out.push(link('Push to all now', 'zap', () => pushUpdate(u)));
+    if (canApproveUpdates() && u.rings.some((p) => p.state === 'approve')) {
+      const need = u.rings.filter((p) => p.state === 'approve');
+      out.push(link(need.length === 1 ? `Approve for ${need[0].ring}` : 'Approve…', 'check', () => approveForRings(u)));
+    }
+    if (admin && !pending && u.kb && u.installed > 0) out.push(link('Roll back', 'history', () => rollBackUpdate(u)));
+    return out.flatMap((x, i) => (i ? [el('span', { class: 'muted' }, ' · '), x] : [x]));
+  }
+
+  async function pauseUpdate(u, paused) {
+    if (!u) return;
+    await api('updates/quality/pause', { method: 'POST', body: JSON.stringify({ key: u.key, paused }) });
+    toast(paused ? `Paused ${u.title}. Rings don't approve it until you start it again.` : `${u.title} goes ahead in each ring again.`, 'ok');
+  }
+
+  async function pushUpdate(u) {
+    if (!u) return;
+    if (!await ask(`Push ${u.title} to every PC now?`,
+      'Every PC that needs it installs it at its next check-in, skipping ring waits, gates and maintenance windows. Use this for urgent security fixes. DeviceHaven still never forces a restart.',
+      { ok: 'Push to all now', danger: true })) return;
+    const r = await api('updates/quality/push', { method: 'POST', body: JSON.stringify({ key: u.key }) });
+    toast(`Pushed: ${plural(r.installs, 'PC')} will install it now.`, 'ok');
+    loadQuality();
+  }
+
+  async function approveForRings(u) {
+    if (!u) return;
+    const need = u.rings.filter((p) => p.waiting > 0);
+    if (!need.length) { toast('No PC is waiting for this update.', 'info'); return; }
+    const boxes = need.map((p) => el('input', { type: 'checkbox', value: p.ringId, checked: p.state === 'approve' || need.length === 1 ? '' : null }));
+    const done = ask(`Approve ${u.title}`, '', { ok: 'Approve' });
+    $('cf-text').replaceWith(el('div', { id: 'cf-text', class: 'radio-list' },
+      el('p', { class: 'muted' }, 'Which rings get it? Their PCs install it at their next check-in or maintenance window.'),
+      ...need.map((p, i) => el('label', {}, boxes[i], ` ${p.ring}`, el('span', { class: 'muted small' }, ` · ${plural(p.waiting, 'PC')} waiting`)))));
+    const ok = await done;
+    $('cf-text').replaceWith(el('p', { id: 'cf-text' }));
+    if (!ok) return;
+    const ringIds = boxes.filter((b) => b.checked).map((b) => Number(b.value));
+    if (!ringIds.length) { toast('No ring picked, so nothing was approved.', 'info'); return; }
+    const r = await api('updates/quality/approve', { method: 'POST', body: JSON.stringify({ key: u.key, ringIds }) });
+    toast(`Approved for ${plural(r.installs, 'PC')}.`, 'ok');
+    loadQuality();
+  }
+
+  async function declineUpdate(u, declined) {
+    if (!u) return;
+    if (declined && !await ask(`Decline ${u.title}?`, 'No ring installs it, and it moves to the Declined tab. You can restore it later.', { ok: 'Decline' })) return;
+    await api(`updates/${declined ? 'decline' : 'undecline'}`, { method: 'POST', body: JSON.stringify({ items: [{ kind: 'windows', key: u.key }] }) });
+    toast(declined ? 'Declined.' : 'Restored. Rings handle it as usual again.', 'ok');
+    loadQuality();
+  }
+
+  async function rollBackUpdate(u) {
+    if (!u) return;
+    if (!await ask(`Roll back ${u.title}?`,
+      `DeviceHaven runs a script on the ${plural(u.installed, 'PC')} that ${u.installed === 1 ? 'has' : 'have'} it to uninstall ${u.kb}, and declines it so it doesn't come back. PCs need a restart to finish; nothing restarts on its own. Some security updates can't be removed by Windows.`,
+      { ok: 'Roll back', danger: true })) return;
+    const r = await api('updates/quality/rollback', { method: 'POST', body: JSON.stringify({ key: u.key }) });
+    toast(`Removing it from ${plural(r.sent, 'PC')}${r.skipped ? `; ${r.skipped} skipped because scripts are turned off` : ''}.`, 'ok');
+    loadQuality();
+  }
+
+  ['quality-search', 'quality-class', 'quality-ring'].forEach((id) => $(id).addEventListener(id === 'quality-search' ? 'input' : 'change', () => qualityData && renderQuality()));
 
   // ---------- Update rings ----------
   // A ring says when its PCs get updates. Rings run in order, and each PC is in exactly one (the server works out which).

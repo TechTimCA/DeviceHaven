@@ -335,24 +335,28 @@ public sealed partial class Store
         using (var cmd = c.CreateCommand())
         {
             cmd.CommandText = """
-                SELECT u.kind, u.key, u.severity, COALESCE(u.categories, ''), f.first_seen_at, u.available_version
+                SELECT u.kind, u.key, u.severity, COALESCE(u.categories, ''), f.first_seen_at, u.available_version,
+                       EXISTS (SELECT 1 FROM update_marks m WHERE m.kind = u.kind AND m.key = u.key AND m.mark = 'pushed')
                 FROM device_updates u
                 LEFT JOIN update_first_seen f ON f.kind = u.kind AND f.key = CASE WHEN u.kind = 'app' AND u.available_version IS NOT NULL THEN u.key || '@' || u.available_version ELSE u.key END
                 WHERE u.device_id = $d
                   AND NOT EXISTS (SELECT 1 FROM update_approvals a WHERE a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key)
                   AND NOT EXISTS (SELECT 1 FROM update_declines x WHERE x.kind = u.kind AND x.key = u.key)
+                  AND NOT EXISTS (SELECT 1 FROM update_marks m WHERE m.kind = u.kind AND m.key = u.key AND m.mark = 'paused')
                 """;
             cmd.Parameters.AddWithValue("$d", deviceId.ToString());
-            var rows = new List<(string Kind, string Key, string? Severity, string[] Categories, TimeSpan Age, string? Version)>();
+            var rows = new List<(string Kind, string Key, string? Severity, string[] Categories, TimeSpan Age, string? Version, bool Pushed)>();
             using (var r = cmd.ExecuteReader())
                 while (r.Read())
                 {
                     var firstSeen = r.IsDBNull(4) ? now : DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
                     rows.Add((r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
-                        r.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries), now - firstSeen, r.IsDBNull(5) ? null : r.GetString(5)));
+                        r.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries), now - firstSeen, r.IsDBNull(5) ? null : r.GetString(5), r.GetInt64(6) != 0));
                 }
-            foreach (var (kind, key, severity, categories, age, version) in rows)
+            foreach (var (kind, key, severity, categories, age, version, pushed) in rows)
             {
+                // Pushed to every PC now: no waits, gates or ring rules (a PC that reports it later gets it too).
+                if (pushed) { items.Add(new ApprovalItem(kind, key, [deviceId])); continue; }
                 var definitions = kind == UpdateKinds.Windows && IsDefinition(categories);
                 var allowed = definitions
                     || (settings is not null && kind == UpdateKinds.Windows && RingAllows(settings, severity, categories, age))

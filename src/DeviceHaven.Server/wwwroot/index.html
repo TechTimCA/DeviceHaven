@@ -238,7 +238,7 @@
         <a href="#overview" data-area="home"><svg class="i"><use href="#i-layout-dashboard"/></svg><span>Home</span></a>
         <a href="#devices" data-area="devices"><svg class="i"><use href="#i-monitor"/></svg><span>Devices</span></a>
         <a href="#apps" data-area="apps"><svg class="i"><use href="#i-app-window"/></svg><span>Apps</span></a>
-        <a href="#rings" data-area="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates</span></a>
+        <a href="#patching" data-area="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates</span></a>
         <a href="#security" data-area="security"><svg class="i"><use href="#i-shield-check"/></svg><span>Endpoint security</span></a>
         <a href="#reports" data-area="reports"><svg class="i"><use href="#i-chart-column"/></svg><span>Reports</span></a>
         <a href="#groups" data-area="groups"><svg class="i"><use href="#i-users"/></svg><span>Groups</span></a>
@@ -274,7 +274,11 @@
         </div>
         <div class="area-group" data-area="updates">
           <div class="area-title">Updates</div>
+          <a href="#patching" data-view="patching"><svg class="i"><use href="#i-layout-dashboard"/></svg><span>Overview</span></a>
           <a href="#rings" data-view="rings"><svg class="i"><use href="#i-layers"/></svg><span>Update rings</span></a>
+          <div class="nav-title">Windows</div>
+          <a href="#quality" data-view="quality"><svg class="i"><use href="#i-shield-check"/></svg><span>Quality updates</span></a>
+          <div class="nav-title">Everything else</div>
           <a href="#updates" data-view="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates waiting</span> <span id="nav-updates" class="badge" hidden></span></a>
         </div>
         <div class="area-group" data-area="security">
@@ -541,6 +545,45 @@
             <thead><tr><th>Note</th><th>Made</th><th>Used</th><th>Status</th><th></th></tr></thead>
             <tbody id="codes"></tbody>
           </table></div>
+        </div>
+      </section>
+
+      <!-- Updates overview -->
+      <section id="view-patching" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Updates overview</h1><p>Are we patched? This month's Windows update ring by ring, why PCs are behind, and what happens next.</p></div>
+        </div>
+        <div class="card">
+          <div class="cmdbar" id="patching-cmds"></div>
+          <p class="card-intro">Updates reach PCs <strong>ring by ring</strong>: your test PCs first, then a pilot group, then everyone. Each ring can wait until the one before it has the update working, so a bad update stops early. DeviceHaven never forces a restart.</p>
+          <div class="stats" id="patching-stats"></div>
+        </div>
+        <div class="card" id="patching-highlight"></div>
+        <div class="patch-grid">
+          <div class="card" id="patching-behind"></div>
+          <div class="card" id="patching-coming"></div>
+        </div>
+      </section>
+
+      <!-- Quality updates -->
+      <section id="view-quality" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Quality updates</h1><p>Every Windows quality update your PCs have been offered, and where it is in each <a href="#rings">update ring</a>.</p></div>
+        </div>
+        <div class="card">
+          <div class="cmdbar" id="quality-cmds"></div>
+          <div class="tabs" id="quality-tabs" role="tablist" aria-label="Quality updates"></div>
+          <p class="card-intro"><strong>Pause</strong> stops an update in rings that haven't installed it yet. <strong>Push to all now</strong> skips the waits, the gates and the maintenance windows, for urgent security fixes (restarts are still never forced). <strong>Roll back</strong> uninstalls it from the PCs that have it and declines it so it doesn't come back. Virus definitions aren't listed: they always install straight away.</p>
+          <div class="filters quality-filters">
+            <label class="search"><span class="sr">Search updates</span><input id="quality-search" type="search" placeholder="Search by KB or title"></label>
+            <select id="quality-class" aria-label="Classification"><option value="">Classification: any</option></select>
+            <select id="quality-ring" aria-label="Ring"><option value="">Ring: any</option></select>
+          </div>
+          <div class="table-wrap"><table class="quality">
+            <thead><tr><th class="pick"></th><th>Update</th><th>Released</th><th>Rings</th><th></th></tr></thead>
+            <tbody id="quality"></tbody>
+          </table></div>
+          <p class="muted small" id="quality-empty" hidden></p>
         </div>
       </section>
 
