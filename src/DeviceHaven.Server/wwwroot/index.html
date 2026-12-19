@@ -1148,9 +1148,9 @@
           </div>
         </div>
         <div class="card" data-img="images">
-          <div class="card-head"><h2>Images</h2></div>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Image</th><th>Windows</th><th>Status</th><th>Built</th><th></th></tr></thead>
+          <p class="card-intro img-pad">An image is built once on your <strong>image builder</strong> PC (Windows with this month's update, your drivers, apps removed, settings written in), then installed on as many PCs as you like. Images can build themselves again after Patch Tuesday, and keep earlier builds to go back to.</p>
+          <div class="table-wrap"><table class="images-table">
+            <thead><tr><th>Image</th><th>Windows</th><th>Current build</th><th>Status</th><th>Used by</th><th>Installs from</th><th></th></tr></thead>
             <tbody id="images"></tbody>
           </table></div>
           <div id="no-images" class="empty-state" hidden><svg class="i"><use href="#i-disc-3"/></svg><strong>No images yet</strong><span>Upload a Windows ISO, then make an image from it.</span></div>
@@ -1314,50 +1314,26 @@
           <div class="card-head flush"><h2 id="if-title">New image</h2><button type="button" class="btn small" id="if-close" hidden>Close</button></div>
           <div class="wiz">
             <nav class="wiz-nav" id="if-nav" role="tablist" aria-label="Image settings">
-              <button type="button" role="tab" data-panel="basics" aria-selected="true"><svg class="i"><use href="#i-info"/></svg><span>Basics</span></button>
-              <button type="button" role="tab" data-panel="contents"><svg class="i"><use href="#i-package"/></svg><span>Windows image</span></button>
-              <button type="button" role="tab" data-panel="oobe"><svg class="i"><use href="#i-globe"/></svg><span>Out-of-box experience</span></button>
-              <button type="button" role="tab" data-panel="accounts"><svg class="i"><use href="#i-users"/></svg><span>Accounts</span></button>
-              <button type="button" role="tab" data-panel="join"><svg class="i"><use href="#i-badge-check"/></svg><span>Enrolment and join</span></button>
-              <button type="button" role="tab" data-panel="look"><svg class="i"><use href="#i-monitor"/></svg><span>Personalization</span></button>
-              <button type="button" role="tab" data-panel="settings"><svg class="i"><use href="#i-sliders"/></svg><span>Device settings</span><span class="count" id="if-tweak-count"></span></button>
-              <button type="button" role="tab" data-panel="steps"><svg class="i"><use href="#i-square-terminal"/></svg><span>Apps and scripts</span></button>
+              <button type="button" role="tab" data-panel="contents" aria-selected="true"><svg class="i"><use href="#i-package"/></svg><span>Windows</span><span class="build-mark" title="Takes effect at the next build"><svg class="i"><use href="#i-hammer"/></svg>build</span></button>
+              <button type="button" role="tab" data-panel="oobe"><svg class="i"><use href="#i-globe"/></svg><span>Setup and accounts</span></button>
+              <button type="button" role="tab" data-panel="join"><svg class="i"><use href="#i-badge-check"/></svg><span>Join and enrol</span></button>
+              <button type="button" role="tab" data-panel="look"><svg class="i"><use href="#i-monitor"/></svg><span>Personalization</span><span class="build-mark" title="Takes effect at the next build"><svg class="i"><use href="#i-hammer"/></svg>build</span></button>
+              <button type="button" role="tab" data-panel="settings"><svg class="i"><use href="#i-sliders"/></svg><span>Device settings</span><span class="build-mark" title="Takes effect at the next build"><svg class="i"><use href="#i-hammer"/></svg>build</span><span class="count" id="if-tweak-count"></span></button>
+              <button type="button" role="tab" data-panel="steps"><svg class="i"><use href="#i-square-terminal"/></svg><span>After install</span></button>
               <button type="button" role="tab" data-panel="answer"><svg class="i"><use href="#i-scroll-text"/></svg><span>Answer file</span><span class="count" id="if-af-badge"></span></button>
+              <button type="button" role="tab" data-panel="builds"><svg class="i"><use href="#i-history"/></svg><span>Builds</span></button>
             </nav>
             <div class="wiz-panels">
 
-          <section class="wiz-panel" data-panel="basics">
-            <h3>Basics</h3>
-            <p class="panel-lead">An image is Windows from one of your ISOs, prepared once on a Windows PC with everything on these tabs, then installed on as many PCs as you like from a USB drive or the network.</p>
+          <section class="wiz-panel" data-panel="contents">
+            <h3>Windows</h3>
+            <p class="panel-lead">What's inside Windows itself. Changed in the image when it's built.</p>
             <div class="grid3">
               <label>Name <input id="if-name" required maxlength="100" placeholder="e.g. Standard laptop"></label>
               <label>Windows ISO <select id="if-source" required></select></label>
               <label>Edition <select id="if-edition" required></select>
                 <small>Pro or higher for domain join, BitLocker and Remote Desktop.</small></label>
             </div>
-            <h4>Builds</h4>
-            <div class="grid3">
-              <label>Earlier builds to keep <select id="if-keep"><option value="0">None</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
-                <small>To go back to one if a new build has a problem. Each takes about the image's size on the server.</small></label>
-            </div>
-            <label class="check"><input type="checkbox" id="if-rebuild"> <span>Build it again every month, after Microsoft's Patch Tuesday
-              <small>With "Add the newest Windows update" on (Windows image tab), new PCs always start with this month's update.</small></span></label>
-            <div class="grid3" id="if-rebuild-wrap" hidden>
-              <label>On this PC <select id="if-rebuild-pc"></select></label>
-              <label>Days after Patch Tuesday <input type="number" id="if-rebuild-days" min="0" max="20" value="2"></label>
-            </div>
-            <h4>When each tab takes effect</h4>
-            <dl class="when-list">
-              <dt>Windows image, Personalization, Device settings</dt><dd>Written into the image when it's built. Nothing runs on the PC for them, so they're there before anyone signs in.</dd>
-              <dt>Out-of-box experience, Accounts, Enrolment and join</dt><dd>In the answer file: Windows applies them on each PC while it sets itself up after the image is copied on.</dd>
-              <dt>Apps and scripts</dt><dd>Setup commands run during that setup; first sign-in commands when someone first signs in; steps once the PC has enrolled, with progress under Imaging, Installs.</dd>
-              <dt>Answer file</dt><dd>Use the one built from these tabs, or your own.</dd>
-            </dl>
-          </section>
-
-          <section class="wiz-panel" data-panel="contents" hidden>
-            <h3>Windows image</h3>
-            <p class="panel-lead">What's inside Windows itself. Changed in the image when it's built.</p>
             <h4>Apps to include</h4>
             <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Ticked apps <strong>stay</strong> in Windows. Unticked apps are <strong>removed</strong> from the image for every user.</p>
             <p class="muted small" id="if-apps-note"></p>
@@ -1397,7 +1373,7 @@
           </section>
 
           <section class="wiz-panel" data-panel="oobe" hidden>
-            <h3>Out-of-box experience</h3>
+            <h3>Windows setup</h3>
             <p class="panel-lead">What Windows' first-start setup (OOBE) does on each PC. With these answered, nobody needs to press anything.</p>
             <p class="own-file-note" hidden>Your own answer file is in use (Answer file tab), so these come from it instead.</p>
             <h4>Region and language</h4>
@@ -1427,7 +1403,7 @@
             <label class="check"><input type="checkbox" id="if-show-accounts"> <span>Let the person at the PC sign in with their own account
               <small>Shows Windows' account screens, so they can sign in with a work or school account (which joins the PC to Microsoft Entra ID) or a Microsoft account. The local admin account is still made. Off: setup goes straight to the sign-in screen.</small></span></label>
             <label class="check"><input type="checkbox" id="if-show-network"> <span>Let the person at the PC choose a network during setup
-              <small>Off: setup doesn't ask. A Wi-Fi network on the Enrolment and join tab is added either way.</small></span></label>
+              <small>Off: setup doesn't ask. A Wi-Fi network on the Join and enrol tab is added either way.</small></span></label>
 
             <h4>Device</h4>
             <div class="grid3">
@@ -1440,7 +1416,7 @@
             </div>
           </section>
 
-          <section class="wiz-panel" data-panel="accounts" hidden>
+          <section class="wiz-panel" data-panel="oobe" hidden>
             <h3>Accounts</h3>
             <p class="panel-lead">Local accounts setup makes on each PC. Passwords are kept encrypted on the server and only go into the answer file when it's downloaded or sent to a PC.</p>
             <p class="own-file-note" hidden>Your own answer file is in use (Answer file tab), so accounts come from it instead.</p>
@@ -1460,7 +1436,7 @@
           </section>
 
           <section class="wiz-panel" data-panel="join" hidden>
-            <h3>Enrolment and join</h3>
+            <h3>Join and enrol</h3>
             <p class="panel-lead">How new PCs join DeviceHaven, your domain and your network. These apply even with your own answer file.</p>
             <label class="check"><input type="checkbox" id="if-enroll" checked> <span>Install the DeviceHaven agent and enrol each PC
               <small>Installs the agent during setup, before anyone signs in, so the PC shows up here and its steps and packages start.</small></span></label>
@@ -1565,7 +1541,7 @@
           </section>
 
           <section class="wiz-panel" data-panel="steps" hidden>
-            <h3>Apps and scripts</h3>
+            <h3>After install</h3>
             <p class="panel-lead">What runs on each PC, and when.</p>
             <h4>After the PC enrols</h4>
             <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Each step <strong>runs</strong> on every new PC, top to bottom. Use the arrows to change the order.</p>
@@ -1589,9 +1565,9 @@
             <p class="panel-lead">The answer file (unattend.xml) tells Windows how to set itself up on each PC. DeviceHaven builds one from these tabs, or you can bring your own from Windows System Image Manager, an online generator, or a USB install you already use.</p>
             <div class="choice-cards" role="radiogroup" aria-label="Answer file">
               <label class="choice-card"><input type="radio" name="if-af-mode" value="built" checked>
-                <span><strong>Build it from these tabs</strong><small>Out-of-box experience, Accounts, Enrolment and join, and the setup and first sign-in commands.</small></span></label>
+                <span><strong>Build it from these tabs</strong><small>Setup and accounts, Join and enrol, and the setup and first sign-in commands.</small></span></label>
               <label class="choice-card"><input type="radio" name="if-af-mode" value="own">
-                <span><strong>Use my own answer file</strong><small>Kept as it is. DeviceHaven adds only its agent install and enrolment, the PC's name and a domain join. Out-of-box experience and Accounts are then taken from your file.</small></span></label>
+                <span><strong>Use my own answer file</strong><small>Kept as it is. DeviceHaven adds only its agent install and enrolment, the PC's name and a domain join. Setup and accounts are then taken from your file.</small></span></label>
             </div>
             <div id="if-af-own" hidden>
               <div class="row-actions left">
@@ -1610,6 +1586,21 @@
             <a class="btn small" id="if-preview" target="_blank" hidden><svg class="i"><use href="#i-external-link"/></svg>See the answer file</a>
           </section>
 
+          <section class="wiz-panel" data-panel="builds" hidden>
+            <h3>Builds</h3>
+            <p class="panel-lead">Each build is made on a Windows PC with the agent, from the saved settings. Keep earlier builds to go back to, and build again every month so new PCs start with that month's Windows update.</p>
+            <div class="grid3">
+              <label>Earlier builds to keep <select id="if-keep"><option value="0">None</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+                <small>To go back to one if a new build has a problem. Each takes about the image's size on the server.</small></label>
+            </div>
+            <label class="check"><input type="checkbox" id="if-rebuild"> <span>Build it again every month, after Microsoft's Patch Tuesday
+              <small>With "Add the newest Windows update" on (Windows tab), new PCs always start with this month's update.</small></span></label>
+            <div class="grid3" id="if-rebuild-wrap" hidden>
+              <label>On this PC <select id="if-rebuild-pc"></select></label>
+              <label>Days after Patch Tuesday <input type="number" id="if-rebuild-days" min="0" max="20" value="2"></label>
+            </div>
+          </section>
+
             </div>
           </div>
 
@@ -1620,6 +1611,19 @@
             <button type="button" class="btn danger" id="if-delete" hidden>Delete image</button>
           </div>
         </form>
+      </section>
+
+      <!-- One image: its Overview, the editor's tabs, and its builds -->
+      <section id="view-image" class="view" hidden>
+        <div class="app-head">
+          <span class="ring-icon" aria-hidden="true"><svg class="i"><use href="#i-disc-3"/></svg></span>
+          <div><h1 id="imgp-name"></h1><p class="muted" id="imgp-sub"></p></div>
+        </div>
+        <div class="callout info ring-bar" id="imgp-bar"></div>
+        <div class="tabs page-tabs" id="imgp-tabs" role="tablist" aria-label="Image"></div>
+        <div id="imgp-pane"></div>
+        <div id="imgp-form" class="image-page"></div>
+        <p class="callout info imgp-legend"><svg class="i"><use href="#i-info"/></svg><span>Tabs marked <span class="build-mark"><svg class="i"><use href="#i-hammer"/></svg>build</span> change what's inside Windows, so they take effect at the next build. Everything else applies to the next PC that installs, with no build needed.</span></p>
       </section>
 
       <!-- Scheduled jobs -->

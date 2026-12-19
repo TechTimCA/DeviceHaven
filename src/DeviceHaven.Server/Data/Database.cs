@@ -527,6 +527,7 @@ public sealed class Database
         AddColumnIfMissing(connection, "os_images", "rebuild_tried_at", "TEXT");
         AddColumnIfMissing(connection, "enrollment_codes", "image_id", "TEXT");
         AddColumnIfMissing(connection, "devices", "image_id", "TEXT");
+        AddColumnIfMissing(connection, "devices", "image_version", "INTEGER");   // the image's build that installed it
         using (var updates = connection.CreateCommand())
         {
             updates.CommandText = """

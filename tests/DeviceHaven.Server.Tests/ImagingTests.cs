@@ -1046,6 +1046,12 @@ public sealed class ImagingTests : IDisposable
         }
         var run = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/setup-runs")).EnumerateArray().Single();
         Assert.Equal(["Install VLC media player", "Turn on BitLocker"], run.GetProperty("steps").EnumerateArray().Select(x => x.GetProperty("title").GetString()!).ToArray());
+
+        // The image's page counts the PCs it installed, by build.
+        var usage = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging")).GetProperty("usage").EnumerateArray()
+            .Single(u => u.GetProperty("imageId").GetGuid() == imageId);
+        Assert.Equal(1, usage.GetProperty("pcs").GetInt32());
+        Assert.Equal(store.GetImage(imageId)!.BuiltVersion, usage.GetProperty("version").GetInt32());
     }
 
     private async Task<IReadOnlyList<AgentCommand>> TakeCommandsAsync(Pc pc)

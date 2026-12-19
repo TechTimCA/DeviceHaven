@@ -155,9 +155,10 @@ public sealed partial class Store
         using var cmd = c.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO devices (id, hostname, os_name, os_version, agent_version, token_hash, enrolled_at, last_seen, last_ip, group_id, image_id)
+            INSERT INTO devices (id, hostname, os_name, os_version, agent_version, token_hash, enrolled_at, last_seen, last_ip, group_id, image_id, image_version)
             VALUES ($id, $host, $os, $ver, $agent, $hash, $now, $now, $ip,
-                    (SELECT id FROM device_groups WHERE id = $group), $image)
+                    (SELECT id FROM device_groups WHERE id = $group), $image,
+                    (SELECT COALESCE(NULLIF(active_version, 0), built_version) FROM os_images WHERE id = $image))
             """;
         cmd.Parameters.AddWithValue("$image", (object?)imageId?.ToString() ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$group", (object?)groupId ?? DBNull.Value);

@@ -100,6 +100,9 @@ public sealed record ImageSetup(
 /// <summary>Build the image again every month, a few days after Microsoft's Patch Tuesday, on this PC.</summary>
 public sealed record ImageRebuild(Guid BuilderId, int DaysAfterPatchTuesday = 2);
 
+/// <summary>PCs an image's build installed (0 when the build wasn't recorded), and the newest of them.</summary>
+public sealed record ImageUsage(Guid ImageId, int Version, int Pcs, DateTimeOffset? LastAt);
+
 /// <summary>An earlier build of an image, kept so you can go back to it.</summary>
 public sealed record ImageVersion(Guid ImageId, int Version, DateTimeOffset BuiltAt, string? Message, IReadOnlyList<ImageOutputFile> Files, int BuiltFeatures);
 
@@ -296,6 +299,24 @@ public sealed partial class Store
 
     public void SetImageSecrets(Guid id, byte[]? protectedSecrets) =>
         Execute("UPDATE os_images SET secrets = $s WHERE id = $id", ("$id", id.ToString()), ("$s", (object?)protectedSecrets ?? DBNull.Value));
+
+    // ---------- Where images are used ----------
+
+    /// <summary>How many PCs (not removed) each image and build installed, and when the last one did.</summary>
+    public IReadOnlyList<ImageUsage> ListImageUsage()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT image_id, COALESCE(image_version, 0), COUNT(*), MAX(enrolled_at) FROM devices
+            WHERE image_id IS NOT NULL AND revoked = 0 GROUP BY image_id, COALESCE(image_version, 0)
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<ImageUsage>();
+        while (r.Read())
+            if (Guid.TryParse(r.GetString(0), out var id)) list.Add(new ImageUsage(id, r.GetInt32(1), r.GetInt32(2), ParseDate(r, 3)));
+        return list;
+    }
 
     // ---------- Earlier builds ----------
 

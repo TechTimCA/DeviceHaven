@@ -295,7 +295,7 @@
   const titles = {
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
-    imaging: 'Imaging overview', images: 'Images', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
+    imaging: 'Imaging overview', images: 'Images', image: 'Image', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
     isos: 'Windows ISOs', drivers: 'Drivers', winupdates: 'Windows updates', imagefiles: 'Files for images', refpcs: 'Reference PCs', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
   };
@@ -307,7 +307,7 @@
     devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', rings: 'updates',
     schedules: 'devices', automations: 'devices', add: 'devices',
     imaging: 'imaging', images: 'imaging', netboot: 'imaging', usbdrives: 'imaging', prestaged: 'imaging', installs: 'imaging', netstarts: 'imaging',
-    isos: 'imaging', drivers: 'imaging', winupdates: 'imaging', imagefiles: 'imaging', refpcs: 'imaging',
+    isos: 'imaging', drivers: 'imaging', winupdates: 'imaging', imagefiles: 'imaging', refpcs: 'imaging', image: 'imaging',
     apps: 'apps', app: 'apps', library: 'apps', packages: 'apps',
     security: 'security', defender: 'security', vulnerabilities: 'security', baselines: 'security',
     approvals: 'admin', settings: 'admin', windowsapp: 'admin', people: 'admin', audit: 'admin', backup: 'admin',
@@ -352,7 +352,8 @@
     document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== `view-${section}`; });
     if (IMAGING_PAGES[view]) showImagingPage(view);
     if (view !== 'gpo') gpo = null;
-    showArea(view === 'device' ? 'devices' : view === 'gpo' ? 'policies' : view === 'app' ? 'apps' : view === 'ring' ? 'rings' : view);
+    if (view !== 'image') leaveImagePage();
+    showArea(view === 'device' ? 'devices' : view === 'gpo' ? 'policies' : view === 'app' ? 'apps' : view === 'ring' ? 'rings' : view === 'image' ? 'images' : view);
     // The GPO editor takes the whole width, as a resource page does in an admin center.
     if (view === 'gpo') { $('area-menu').hidden = true; $('blade').classList.add('no-menu'); }
     document.title = `${titles[view]} | DeviceHaven`;
@@ -384,6 +385,7 @@
     if (view === 'policies') loadPolicies();
     if (view === 'gpo') renderGpoPage(arg || 'new');
     if (IMAGING_PAGES[view]) loadImaging();
+    if (view === 'image') renderImagePage(arg);
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
     if (view === 'security') loadSecurity();
@@ -415,6 +417,15 @@
         return;
       }
       ringPage = null;
+    }
+    if (imagePage?.dirty && location.hash !== `#image/${imagePage.id}`) {
+      const back = new URL(e.oldURL).hash;
+      if (!await ask('Leave without saving?', 'Your changes to this image aren\'t saved. If you leave, they\'re lost.', { ok: 'Leave', danger: true })) {
+        gpoSkipHash = true;
+        location.hash = back;
+        return;
+      }
+      imagePage.dirty = false;
     }
     show(location.hash.slice(1));
   });
@@ -3613,42 +3624,42 @@
         loadImaging();
       } }], `Actions for ${c.hostname}`) : null))));
 
-    const builders = imaging.builders.filter((b) => b.scriptsAllowed !== false);
-    const pickBuilder = (anchor, i, inspect) => {
-      if (!builders.length) { toast('Images are built on a Windows PC with the agent (not one installed with ALLOWSCRIPTS=0). Enrol one first.'); return; }
-      openMenu(anchor, [{ label: inspect ? 'Read its apps on' : 'Build on' },
-        ...builders.map((b) => ({ label: b.hostname, icon: 'monitor', sub: b.live ? 'Online' : 'Offline', onclick: () => buildImage(i, b, inspect) }))]);
-    };
     $('images').replaceChildren(...imaging.images.map((i) => {
-      const source = imaging.sources.find((src) => src.id === i.sourceId);
       const busy = i.status === 'building' || i.status === 'inspecting';
+      const win = imageWindows(i);
+      const use = imageUse(i);
       const build = admin && !busy ? el('button', { type: 'button', class: 'btn small', 'aria-haspopup': 'menu' }, icon('play'), i.builtVersion ? 'Build again' : 'Build') : null;
-      build?.addEventListener('click', (e) => { e.stopPropagation(); pickBuilder(build, i, false); });
+      build?.addEventListener('click', (e) => { e.stopPropagation(); pickImageBuilder(build, i, false); });
+      const used = [use.prestaged.length ? `${use.prestaged.length} pre-staged` : null, use.total ? `${use.total} installed` : null].filter(Boolean);
       return clickableRow(el('tr', {},
-        el('td', { class: 'name' }, i.name),
-        el('td', {}, i.editionName, el('span', { class: 'sub-line' }, source?.name ?? 'ISO deleted')),
-        el('td', {}, imageStatus(i), i.builtVersion && !i.builtFeatures && !busy
-          ? el('span', { class: 'sub-line', title: 'Its USB drive uses Windows Setup, which asks which disk. Building again gives the DeviceHaven installer, which needs no setup screens.' }, 'Build again for the newer USB installer') : null),
-        el('td', {}, i.builtAt ? ago(i.builtAt) : '–', i.builtAt ? el('span', { class: 'sub-line' }, gb(i.files.filter((f) => f.name === 'install.wim').reduce((a, f) => a + f.sizeBytes, 0))) : null),
+        el('td', { class: 'name' }, el('a', { href: `#image/${i.id}` }, i.name), el('span', { class: 'sub-line' }, imageSummary(i))),
+        el('td', {}, win.name, el('span', { class: 'sub-line' }, win.sub)),
+        el('td', {}, i.builtVersion ? `Build ${inUse(i)} · ${monthDay(i.builtAt)}` : el('span', { class: 'muted' }, '–'),
+          i.builtVersion ? el('span', { class: 'sub-line' }, gb(wimSize(i.files))) : null),
+        el('td', {}, imagePill(i), busy ? el('progress', { class: 'bar', max: 100, value: i.percent }) : null,
+          i.builtVersion && !i.builtFeatures && !busy
+            ? el('span', { class: 'sub-line', title: 'Its USB drive uses Windows Setup, which asks which disk. Building again gives the DeviceHaven installer, which needs no setup screens.' }, 'Build again for the newer USB installer') : null),
+        el('td', {}, used.length ? used.join(' · ') : el('span', { class: 'muted' }, 'Not yet')),
+        el('td', {}, imageFrom(i)),
         el('td', { class: 'actions-cell' }, build,
           moreMenu((b) => [
-            i.builtVersion ? { label: 'Offline USB files (the whole image, no network needed)', icon: 'download', href: `/api/admin/imaging/images/${i.id}/usb` } : null,
-            { label: admin ? 'Edit' : 'View', icon: admin ? 'pencil' : 'eye', onclick: () => editImage(i) },
-            admin && !busy && !i.inspection ? { label: 'Read its apps', icon: 'scan-search', onclick: () => pickBuilder(b, i, true) } : null,
-            { label: 'See the answer file', icon: 'external-link', href: `/api/admin/imaging/images/${i.id}/autounattend.xml`, target: '_blank' },
+            { label: 'Open', icon: 'external-link', href: `#image/${i.id}` },
+            i.builtVersion ? { label: 'Full USB installer (the whole image, no network needed)', icon: 'download', href: `/api/admin/imaging/images/${i.id}/usb` } : null,
+            admin && !busy && !i.inspection ? { label: 'Read its apps', icon: 'scan-search', onclick: () => pickImageBuilder(b, i, true) } : null,
+            { label: 'See the answer file', icon: 'scroll-text', href: `/api/admin/imaging/images/${i.id}/autounattend.xml`, target: '_blank' },
             { label: 'Show the build log', icon: 'scroll-text', onclick: () => showImageLog(i) },
-            i.builtVersion > 0 ? { label: 'Earlier builds', icon: 'history', onclick: () => showVersions(i) } : null,
             admin ? '-' : null,
             admin ? { label: 'Delete image', icon: 'trash-2', danger: true, onclick: () => deleteImage(i) } : null,
-          ], `Actions for ${i.name}`))), () => editImage(i));
+          ], `Actions for ${i.name}`))), () => { location.hash = `image/${i.id}`; });
     }));
     $('no-images').hidden = imaging.images.length > 0;
     renderUsbImages();
     renderImagingOverview();
     if (admin) loadNetwork().catch(() => {});
+    if (imagePage && !$('view-image').hidden) await drawImagePage();
     clearTimeout(imagingTimer);
     if (imaging.images.some((i) => i.status === 'building' || i.status === 'inspecting'))
-      imagingTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadImaging(); }, 5000);
+      imagingTimer = setTimeout(() => { if (!$('view-imaging').hidden || !$('view-image').hidden) loadImaging(); }, 5000);
   }
 
   async function buildImage(i, b, inspect) {
@@ -3656,35 +3667,6 @@
     toast(inspect ? `${b.hostname} is reading the image's apps. Then open the image to choose which to leave out.`
       : `Building on ${b.hostname}. It takes 20 to 60 minutes and needs about 3 times the ISO's size free on that PC.`, 'ok');
     loadImaging();
-  }
-
-  async function showVersions(i) {
-    const versions = await api(`imaging/images/${i.id}/versions`);
-    const admin = isFullAdmin();
-    const body = el('div', { class: 'dest-form' },
-      el('p', { class: 'muted small' }, `In use: build ${i.activeVersion}${i.activeVersion !== i.builtVersion ? ` (the newest is ${i.builtVersion})` : ''}, from ${new Date(i.builtAt).toLocaleString()}. USB drives and network installs use the build in use.`),
-      versions.length ? el('div', { class: 'table-wrap' }, el('table', {},
-        el('thead', {}, el('tr', {}, el('th', {}, 'Build'), el('th', {}, 'Made'), el('th', {}, 'Size'), el('th', {}))),
-        el('tbody', {}, ...versions.map((v) => el('tr', {},
-          el('td', { class: 'name', title: v.message ?? '' }, `Build ${v.version}`),
-          el('td', {}, new Date(v.builtAt).toLocaleString()),
-          el('td', {}, gb(v.files.filter((f) => f.name === 'install.wim').reduce((a, f) => a + f.sizeBytes, 0))),
-          el('td', { class: 'actions-cell' }, admin ? el('div', { class: 'row-actions' },
-            el('button', { type: 'button', class: 'btn small', onclick: async () => {
-              if (!await ask(`Use build ${v.version} of ${i.name}?`, 'USB drives you download and network installs use it from now on. The build in use now is kept, so you can switch back.', { ok: 'Use this build' })) return;
-              await api(`imaging/images/${i.id}/versions/${v.version}/use`, { method: 'POST' });
-              closeDrawer();
-              toast(`${i.name} now uses build ${v.version}.`, 'ok');
-              loadImaging();
-            } }, 'Use this build'),
-            el('button', { type: 'button', class: 'btn small', 'aria-label': `Delete build ${v.version}`, onclick: async () => {
-              if (!await ask(`Delete build ${v.version}?`, '', { ok: 'Delete', danger: true })) return;
-              await api(`imaging/images/${i.id}/versions/${v.version}`, { method: 'DELETE' });
-              closeDrawer();
-              loadImaging();
-            } }, icon('trash-2'))) : null))))))
-        : el('p', { class: 'muted' }, 'No earlier builds are kept. Choose how many to keep under Builds in the image.'));
-    openDrawer(body, `Earlier builds of ${i.name}`, { wide: true });
   }
 
   async function showImageLog(i) {
@@ -3698,8 +3680,306 @@
     await api(`imaging/images/${i.id}`, { method: 'DELETE' });
     if (inDrawer($('image-form'))) closeDrawer();
     editingImage = null;
+    if (imagePage) { imagePage.dirty = false; location.hash = 'images'; return; }
     loadImaging();
   }
+
+  // ---------- One image's page: its Overview, the editor's tabs, and its builds ----------
+
+  const IMAGE_TABS = [
+    ['overview', 'Overview'], ['contents', 'Windows', true], ['oobe', 'Setup and accounts'], ['join', 'Join and enrol'],
+    ['look', 'Personalization', true], ['settings', 'Device settings', true], ['steps', 'After install'], ['answer', 'Answer file'], ['builds', 'Builds'],
+  ];
+  let imagePage = null; // { id, tab, dirty, filled, versions }
+  const imageFormHome = { parent: $('image-form').parentNode, next: $('image-form').nextSibling };
+  const inUse = (i) => i.activeVersion || i.builtVersion;
+  const wimSize = (files) => (files ?? []).filter((f) => f.name === 'install.wim').reduce((a, f) => a + f.sizeBytes, 0);
+  const buildMark = () => el('span', { class: 'build-mark', title: 'Takes effect at the next build' }, icon('hammer'), 'build');
+  const imageFormOnPage = () => !!imagePage && $('imgp-form').contains($('image-form'));
+  const pageImage = () => imaging?.images.find((x) => x.id === imagePage?.id);
+
+  function imageFormToHome() {
+    const f = $('image-form');
+    if (!$('imgp-form').contains(f)) return;
+    f.hidden = true;
+    const { parent, next } = imageFormHome;
+    parent.insertBefore(f, next && next.parentNode === parent ? next : null);
+  }
+  function leaveImagePage() {
+    if (!imagePage) return;
+    imagePage = null;
+    editingImage = null;
+    imageFormToHome();
+  }
+
+  function pickImageBuilder(anchor, i, inspect) {
+    if (imagePage?.dirty && imagePage.id === i.id && !inspect) { showNotice('Save your changes first, so the build has them.'); return; }
+    const builders = imaging.builders.filter((b) => b.scriptsAllowed !== false);
+    if (!builders.length) { toast('Images are built on a Windows PC with the agent (not one installed with ALLOWSCRIPTS=0). Enrol one first.'); return; }
+    openMenu(anchor, [{ label: inspect ? 'Read its apps on' : 'Build on' },
+      ...builders.map((b) => ({ label: b.hostname, icon: 'monitor', sub: b.live ? 'Online' : 'Offline', onclick: () => buildImage(i, b, inspect) }))]);
+  }
+
+  /** The image's state in a word or two. */
+  function imageState(i) {
+    if (i.status === 'building') return { cls: 'live', ico: 'refresh-cw', text: `Building · ${i.percent}%` };
+    if (i.status === 'inspecting') return { cls: 'live', ico: 'scan-search', text: `Reading its apps · ${i.percent}%` };
+    if (i.status === 'failed') return { cls: 'bad', ico: 'x', text: i.builtVersion ? 'Last build failed' : 'Build failed' };
+    if (!i.builtVersion) return { cls: '', ico: 'circle-dashed', text: 'Not built yet' };
+    const patch = lastPatchTuesday();
+    if (new Date(i.builtAt) < patch) return { cls: 'warn', ico: 'triangle-alert', text: `Missing ${patch.toLocaleDateString([], { month: 'short' })} update` };
+    if (i.settingsChangedSinceBuild) return { cls: 'warn', ico: 'hammer', text: 'Changes not built yet' };
+    return { cls: 'ok', ico: 'check', text: 'Ready' };
+  }
+  const imagePill = (i) => { const st = imageState(i); return el('span', { class: `pill ${st.cls}`.trim(), title: i.status === 'failed' ? (i.message ?? '') : null }, icon(st.ico, 'sm'), st.text); };
+
+  function imageWindows(i) {
+    const source = imaging.sources.find((x) => x.id === i.sourceId);
+    const ed = source?.editions.find((e) => e.index === i.editionIndex);
+    const kb = ed?.build ? imaging.latestUpdates?.[ed.build] : null;
+    const sub = !source ? 'ISO deleted' : [ed?.build ? `ISO build ${ed.build}` : source.name,
+      i.settings.latestUpdate ? (kb ? `+ newest update (${kb})` : '+ newest update') : null].filter(Boolean).join(' ');
+    return { name: i.editionName, sub, source, edition: ed, kb };
+  }
+
+  function imageUse(i) {
+    const rows = (imaging.usage ?? []).filter((u) => u.imageId === i.id);
+    const total = rows.reduce((a, u) => a + u.pcs, 0);
+    const current = rows.filter((u) => u.version > 0 && u.version === inUse(i)).reduce((a, u) => a + u.pcs, 0);
+    const prestaged = imaging.prestaged.filter((p) => p.imageId === i.id && !p.usedBy);
+    return { total, current, prestaged };
+  }
+
+  function imageSummary(i) {
+    const su = i.settings.setup;
+    const steps = i.settings.afterSteps?.length ?? 0;
+    return [su.domain?.name ? `Joins ${su.domain.name}` : null,
+      su.enroll ? `group ${state.groups.find((g) => g.id === su.groupId)?.name ?? 'Everyone'}` : 'doesn\'t enrol',
+      steps ? plural(steps, 'step') : null, su.answerFile ? 'own answer file' : null].filter(Boolean).join(' · ');
+  }
+  const imageFrom = (i) => (!i.builtVersion ? el('span', { class: 'muted' }, '–') : [imagingNet?.settings?.enabled ? 'Network' : null, 'USB'].filter(Boolean).join(' · '));
+
+  function imageStepTitle(st) {
+    const c = imaging.stepChoices;
+    const find = (list) => list.find((x) => String(x.id).toLowerCase() === String(st.ref ?? '').toLowerCase())?.name;
+    switch (st.kind) {
+      case 'app': return find(c.apps) ?? st.ref;
+      case 'package': return find(c.packages) ?? 'a deleted package';
+      case 'script': return find(c.scripts) ?? 'a deleted script';
+      case 'library': return find(c.library) ?? st.ref;
+      case 'capability': return c.capabilities.find((x) => x.name === st.ref)?.title ?? st.ref;
+      case 'bitlocker': return 'BitLocker';
+      case 'restart': return 'restart';
+      default: return st.kind;
+    }
+  }
+
+  /** When the monthly build runs next, or null when it's off. */
+  function nextImageBuild(i) {
+    const r = i.settings.rebuild;
+    if (!r) return null;
+    const second = (y, m) => { const d = new Date(y, m, 1); d.setDate(1 + ((9 - d.getDay()) % 7) + 7); return d; };
+    const now = new Date();
+    const pt = second(now.getFullYear(), now.getMonth());
+    const at = (d) => { const x = new Date(d); x.setDate(x.getDate() + r.daysAfterPatchTuesday); x.setHours(3, 0, 0, 0); return x; };
+    const builtSince = i.builtAt && new Date(i.builtAt) >= pt;
+    if (!builtSince && at(pt) <= now) return { date: at(pt), due: true, month: pt };
+    if (!builtSince) return { date: at(pt), month: pt };
+    const next = second(now.getFullYear(), now.getMonth() + 1);
+    return { date: at(next), month: next };
+  }
+
+  async function renderImagePage(id) {
+    if (!id) { location.hash = 'images'; return; }
+    if (imagePage?.id !== id) { leaveImagePage(); imagePage = { id, tab: 'overview', dirty: false, filled: false, versions: [] }; }
+    try { await loadImaging(); } catch { /* shown by api() */ }
+  }
+
+  async function drawImagePage() {
+    const i = pageImage();
+    if (!i) { imagePage = null; location.hash = 'images'; return; }
+    const admin = isFullAdmin();
+    imagePage.versions = i.builtVersion ? await api(`imaging/images/${i.id}/versions`).catch(() => []) : [];
+    if (pageImage() !== i) return; // a newer refresh drew it already
+    if (admin && !imagePage.filled) {
+      closeDrawer();
+      fillImageForm(i);
+      $('imgp-form').append($('image-form'));
+      $('image-form').hidden = false;
+      imagePage.filled = true;
+      imagePage.dirty = false;
+    } else if (admin && !imagePage.dirty) editingImage = i;
+    if (!admin && !['overview', 'builds'].includes(imagePage.tab)) imagePage.tab = 'overview';
+    document.title = `${i.name} | DeviceHaven`;
+    const crumbs = [el('a', { href: '#overview' }, 'Home'), el('a', { href: '#imaging' }, 'Imaging'), el('a', { href: '#images' }, 'Images'), el('span', {}, i.name)];
+    $('crumbs').replaceChildren(...crumbs.flatMap((x, n) => (n ? [el('span', { class: 'sep', 'aria-hidden': 'true' }, '›'), x] : [x])));
+    $('imgp-name').replaceChildren(i.name, el('span', { class: 'muted thin' }, ' | Image'));
+    const win = imageWindows(i);
+    $('imgp-sub').textContent = `${i.editionName}${win.source ? ` from ${win.source.name}` : ' (its ISO was deleted)'}. ${imageSummary(i).replace(/^./, (c) => c.toUpperCase())}.`;
+    drawImageBar(i);
+    drawImageTabs();
+    drawImagePane(i);
+  }
+
+  function drawImageBar(i) {
+    const admin = isFullAdmin();
+    const busy = i.status === 'building' || i.status === 'inspecting';
+    const dirty = imagePage.dirty;
+    const build = admin && !busy ? el('button', { type: 'button', class: 'btn', 'aria-haspopup': 'menu' }, icon('hammer'), i.builtVersion ? 'Build now' : 'Build it') : null;
+    build?.addEventListener('click', () => pickImageBuilder(build, i, false));
+    $('imgp-bar').replaceChildren(...[icon('info', 'sm'),
+      el('span', { class: 'grow' }, el('strong', {}, i.name), i.builtVersion ? ` · build ${inUse(i)}` : '', ' · ', imageState(i).text,
+        dirty ? el('span', { class: 'warn-text' }, ' · changes not saved') : null),
+      admin && dirty ? el('button', { type: 'button', class: 'btn', onclick: () => { imagePage.filled = false; imagePage.dirty = false; drawImagePage(); } }, 'Discard') : null,
+      admin && dirty ? el('button', { type: 'button', class: 'btn primary', onclick: () => $('image-form').requestSubmit() }, 'Save') : null,
+      build,
+      i.builtVersion ? el('a', { class: 'btn', href: `/api/admin/imaging/images/${i.id}/usb`, title: 'The whole image on a USB drive: works anywhere, no network needed' }, icon('usb'), 'USB drive') : null,
+      moreMenu((b) => [
+        admin && !busy && !i.inspection ? { label: 'Read its apps', icon: 'scan-search', onclick: () => pickImageBuilder(b, i, true) } : null,
+        { label: 'See the answer file', icon: 'scroll-text', href: `/api/admin/imaging/images/${i.id}/autounattend.xml`, target: '_blank' },
+        { label: 'Show the build log', icon: 'scroll-text', onclick: () => showImageLog(i) },
+        admin ? '-' : null,
+        admin ? { label: 'Delete image', icon: 'trash-2', danger: true, onclick: () => deleteImage(i) } : null,
+      ], `More for ${i.name}`)].filter(Boolean));
+  }
+
+  function drawImageTabs() {
+    const admin = isFullAdmin();
+    $('imgp-tabs').replaceChildren(...IMAGE_TABS.filter(([k]) => admin || k === 'overview' || k === 'builds').map(([k, label, build]) =>
+      el('button', { type: 'button', role: 'tab', 'aria-selected': String(imagePage.tab === k), onclick: () => selectImageTab(k) }, label, build ? buildMark() : null)));
+  }
+
+  function selectImageTab(k) {
+    imagePage.tab = k;
+    if (k !== 'overview' && imageFormOnPage()) showImagePanel(k);
+    drawImageTabs();
+    drawImagePane(pageImage());
+  }
+  /** Show a tab of the editor, on the image's page or in the drawer. */
+  const openImagePanel = (k) => (imageFormOnPage() ? selectImageTab(k) : showImagePanel(k));
+
+  function drawImagePane(i) {
+    const tab = imagePage.tab;
+    $('imgp-form').hidden = tab === 'overview' || !imageFormOnPage();
+    if (!$('imgp-form').hidden) showImagePanel(tab);
+    $('imgp-pane').hidden = !(tab === 'overview' || tab === 'builds');
+    $('imgp-pane').replaceChildren(...(tab === 'overview' ? imageOverview(i) : tab === 'builds' ? [imageBuildsCard(i, false)] : []));
+    $('view-image').querySelector('.imgp-legend').hidden = tab === 'builds';
+  }
+
+  function imageOverview(i) {
+    const s = i.settings, su = s.setup;
+    const win = imageWindows(i);
+    const appTitle = (n) => imaging.apps.find((a) => a.name === n)?.title ?? n;
+    const some = (list, n = 4) => list.slice(0, n).join(', ') + (list.length > n ? '…' : '');
+    const removed = s.removeApps ?? [];
+    const featuresOff = s.disableFeatures?.length ?? 0;
+    const driversIn = imaging.drivers.filter((d) => s.driverIds.includes(d.id)).map((d) => d.name);
+    const steps = (s.afterSteps ?? []).map(imageStepTitle);
+    const group = state.groups.find((g) => g.id === su.groupId)?.name ?? 'Everyone';
+    const tz = imaging.timeZones?.find((z) => z.id === su.timeZone)?.title ?? su.timeZone;
+    const locale = imaging.locales?.find((l) => l.id === su.locale)?.title ?? su.locale;
+    const row = (label, ...value) => [el('span', {}, label), el('span', {}, ...value)];
+    const what = el('div', { class: 'card img-pad' }, el('h2', {}, 'What\'s in it'),
+      el('div', { class: 'kv-list imgp-kv' },
+        ...row('Windows', `${i.editionName}${win.edition?.build ? `, build ${win.edition.build}` : ''}`,
+          s.latestUpdate ? ` with the newest Windows update${win.kb ? ` (${win.kb})` : ''} added at each build` : (s.updateIds?.length ? ` with ${plural(s.updateIds.length, 'update file')}` : ', no updates added')),
+        ...row('Removed', removed.length ? `${plural(removed.length, 'built-in app')} (${some(removed.map(appTitle))})` : 'No built-in apps', featuresOff ? ` · ${plural(featuresOff, 'feature')} off` : ''),
+        ...row('Drivers', [driversIn.length ? `In the image: ${some(driversIn, 3)}` : null, s.modelDrivers ? 'At install: the pack for each PC\'s model' : null].filter(Boolean).join(' · ') || 'None added: Windows\' own'),
+        ...row('Settings', `${plural(s.tweaks.length, 'device setting')}${s.customRegistry?.length ? ` and ${plural(s.customRegistry.length, 'registry value')}` : ''}`),
+        ...row('Setup', su.answerFile ? `Your own answer file${su.answerFileName ? ` (${su.answerFileName})` : ''}`
+          : [locale, tz, su.computerName ? `PC name ${su.computerName}` : 'PC name chosen by Windows', `local admin ${su.adminName}`].join(' · ')),
+        ...row('Joins', [su.domain?.name ? `${su.domain.name}${su.domain.organizationalUnit ? ` (${su.domain.organizationalUnit})` : ''}` : null,
+          su.enroll ? `DeviceHaven group ${group}` : null, su.wifiSsid ? `Wi-Fi ${su.wifiSsid}` : null].filter(Boolean).join(' · ') || 'Nothing: a PC on its own, not enrolled'),
+        ...row('After install', steps.length ? `${plural(steps.length, 'step')} (${some(steps, 5)})` : 'No steps',
+          su.setupCommands?.length ? ` · ${plural(su.setupCommands.length, 'setup command')}` : '', su.firstLogonCommands?.length ? ` · ${plural(su.firstLogonCommands.length, 'first sign-in command')}` : '')));
+
+    const use = imageUse(i);
+    const item = (ok, title, sub, link) => el('li', {}, icon(ok ? 'circle-check' : 'circle-dashed', ok ? 'ok' : 'muted'),
+      el('div', {}, el('strong', {}, title), sub ? el('span', { class: 'muted small' }, sub) : null),
+      link ? el('a', { href: link[1] }, link[0]) : el('span'));
+    const names = use.prestaged.map((p) => p.name ?? p.serial ?? p.mac);
+    const older = use.total - use.current;
+    const items = [
+      use.prestaged.length ? item(true, plural(use.prestaged.length, 'pre-staged PC'),
+        `${some(names, 3)} ${use.prestaged.length === 1 ? 'installs' : 'install'} it as soon as ${use.prestaged.length === 1 ? 'it starts' : 'they start'} from the network.`, ['See them', '#prestaged']) : null,
+      use.total ? item(true, `${plural(use.total, 'PC')} installed with it`,
+        [use.current ? `${use.current} on build ${inUse(i)}, the one in use.` : null,
+          older > 0 ? `${older} on older builds still work; they get updates like any PC.` : null].filter(Boolean).join(' ')) : null,
+      i.builtVersion && imagingNet?.settings?.enabled ? item(true, 'Network boot', 'You can pick it for PCs waiting at network start.', ['Network boot', '#netboot']) : null,
+      i.builtVersion ? item(true, 'Full USB installer', 'The whole image on a USB drive, for places with no network.', ['USB drives', '#usbdrives']) : null,
+    ].filter(Boolean);
+    const where = el('div', { class: 'card img-pad' }, el('h2', {}, 'Where it\'s used'),
+      items.length ? el('ul', { class: 'use-list' }, ...items)
+        : el('p', { class: 'muted' }, i.builtVersion ? 'Not used yet. Install it from the network or a USB drive.' : 'Not used yet. Build it first, then install it from the network or a USB drive.'));
+    return [el('div', { class: 'img-cols imgp-cols' }, el('div', { class: 'imgp-stack' }, what, imageBuildsCard(i, true)), where)];
+  }
+
+  /** The builds: the one in use, a build running or failed, and the earlier ones kept. Short on the Overview. */
+  function imageBuildsCard(i, short) {
+    const admin = isFullAdmin();
+    const busy = i.status === 'building' || i.status === 'inspecting';
+    const rows = [];
+    if (i.status === 'building') rows.push({ version: i.builtVersion + 1, building: true });
+    if (i.status === 'failed') rows.push({ version: i.builtVersion + 1, failed: true, message: i.message });
+    if (i.builtVersion) rows.push({ version: inUse(i), builtAt: i.builtAt, files: i.files, message: i.message, current: true });
+    for (const v of imagePage.versions ?? []) rows.push({ version: v.version, builtAt: v.builtAt, files: v.files, message: v.message });
+    rows.sort((a, b) => (b.building || b.failed ? 1 : 0) - (a.building || a.failed ? 1 : 0) || b.version - a.version);
+    const shown = short ? rows.slice(0, 3) : rows;
+    const actions = (r) => {
+      if (r.building) return el('span', { class: 'muted small' }, `${i.step ?? 'Working'}…`);
+      if (r.failed || r.current) return el('button', { type: 'button', class: 'link-btn', onclick: () => showImageLog(i) }, 'Log');
+      if (!admin) return el('span');
+      return el('span', { class: 'row-actions' },
+        el('button', { type: 'button', class: 'link-btn', disabled: busy ? '' : null, onclick: async () => {
+          if (!await ask(`Use build ${r.version} of ${i.name}?`, 'USB drives you download and network installs use it from now on. The build in use now is kept, so you can switch back.', { ok: 'Use this build' })) return;
+          await api(`imaging/images/${i.id}/versions/${r.version}/use`, { method: 'POST' });
+          toast(`${i.name} now uses build ${r.version}.`, 'ok');
+          loadImaging();
+        } }, r.version < inUse(i) ? 'Go back to this' : 'Use this'),
+        short ? null : el('button', { type: 'button', class: 'btn icon ghost small', 'aria-label': `Delete build ${r.version}`, onclick: async () => {
+          if (!await ask(`Delete build ${r.version}?`, 'You can\'t go back to it after this.', { ok: 'Delete', danger: true })) return;
+          await api(`imaging/images/${i.id}/versions/${r.version}`, { method: 'DELETE' });
+          loadImaging();
+        } }, icon('trash-2')));
+    };
+    const what = (r) => (r.building ? el('span', {}, el('span', { class: 'pill live' }, icon('refresh-cw', 'sm'), `Building · ${i.percent}%`))
+      : r.failed ? el('span', { class: 'bad-text' }, (r.message ?? 'The build failed.').replace(/ \[[0-9a-f]{8}\]$/, ''))
+      : el('span', {}, r.message ?? '', r.message ? null : el('span', { class: 'muted' }, '–')));
+    const next = nextImageBuild(i);
+    const builder = next ? imaging.builders.find((b) => b.id === i.settings.rebuild.builderId)?.hostname ?? 'a PC that\'s no longer enrolled' : null;
+    const nextLine = el('div', { class: 'next-build' }, icon('calendar-clock'),
+      el('div', {}, next
+        ? [el('strong', {}, next.due ? `Next automatic build: due now (from ${monthDay(next.date.toISOString())})` : `Next automatic build: ${next.date.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}`),
+          el('span', { class: 'muted small' }, `${plural(i.settings.rebuild.daysAfterPatchTuesday, 'day')} after Patch Tuesday, on ${builder}. New PCs then start with ${next.month.toLocaleDateString([], { month: 'long' })}'s update.`)]
+        : [el('strong', {}, 'Automatic monthly build is off'), el('span', { class: 'muted small' }, 'Turn it on so new PCs always start with this month\'s Windows update.')]),
+      short && admin ? el('button', { type: 'button', class: 'link-btn', onclick: () => selectImageTab('builds') }, next ? 'Change' : 'Turn on') : el('span'));
+    return el('div', { class: 'card img-pad imgp-builds' },
+      el('div', { class: 'card-head flush' }, el('h2', {}, short ? 'Builds' : 'Build history'),
+        short && rows.length > 3 ? el('button', { type: 'button', class: 'link-btn', onclick: () => selectImageTab('builds') }, `All ${rows.length}`) : null),
+      !short ? el('p', { class: 'muted small' }, 'Each build is made on your image builder PC from the saved settings. USB drives you download and network installs use the build in use. Earlier builds kept here can be used again.') : null,
+      shown.length ? el('div', { class: 'table-wrap' }, el('table', {},
+        el('thead', {}, el('tr', {}, el('th', {}, 'Build'), el('th', {}, 'Built'), short ? null : el('th', {}, 'Size'), el('th', {}, 'Notes'), el('th', {}))),
+        el('tbody', {}, ...shown.map((r) => el('tr', {},
+          el('td', { class: 'name' }, `${r.version}`, r.current ? el('span', { class: 'pill ok' }, icon('check', 'sm'), 'In use') : null),
+          el('td', {}, r.builtAt ? monthDay(r.builtAt) : el('span', { class: 'muted' }, r.building ? 'Now' : '–')),
+          short ? null : el('td', {}, r.files ? gb(wimSize(r.files)) : '–'),
+          el('td', {}, what(r)),
+          el('td', { class: 'actions-cell' }, actions(r)))))))
+        : el('p', { class: 'muted' }, 'Not built yet. Build it on a Windows PC with the agent: it takes 20 to 60 minutes.'),
+      nextLine);
+  }
+
+  // Changes on the page: say so in the bar, and ask before leaving.
+  function markImageDirty(e) {
+    if (!imageFormOnPage() || imagePage.dirty) return;
+    if (e.target.closest('#if-tweak-search, #if-tweak-only, #if-af-check, #if-af-pick')) return;
+    if (e.type === 'click' && !e.target.closest('.wiz-panels button')) return;
+    imagePage.dirty = true;
+    const i = pageImage();
+    if (i) drawImageBar(i);
+  }
+  for (const t of ['input', 'change', 'click']) $('image-form').addEventListener(t, markImageDirty);
 
   // PCs setting up: their image's after-install steps
   let setupTimer = null;
@@ -4147,8 +4427,18 @@
     $('if-ui-lang').value = selected && langs.some((l) => l.toLowerCase() === selected.toLowerCase()) ? langs.find((l) => l.toLowerCase() === selected.toLowerCase()) : '';
   }
 
+  /** New image: the editor in a drawer. An image you have opens on its own page. */
   function editImage(i) {
+    if (i) { location.hash = `image/${i.id}`; return; }
     if (!imaging.sources.length) { toast('Upload a Windows ISO first.'); openDrawer($('iso-form'), 'Upload a Windows ISO'); return; }
+    imageFormToHome();
+    fillImageForm(null);
+    showImagePanel('contents');
+    openDrawer($('image-form'), 'New image', { wide: true, onClose: () => { editingImage = null; } });
+    drawer?.panel.classList.add('xwide');
+  }
+
+  function fillImageForm(i) {
     editingImage = i;
     const s = i?.settings ?? {
       removeApps: imaging.apps.filter((a) => a.suggestRemoving).map((a) => a.name),
@@ -4285,9 +4575,6 @@
       : 'Save the image first, then see the exact file Windows will get. Passwords and the enrolment code are shown as placeholders.';
     if (i) $('if-preview').href = `/api/admin/imaging/images/${i.id}/autounattend.xml`;
     showAnswerMode();
-    showImagePanel('basics');
-    openDrawer($('image-form'), i ? i.name : 'New image', { wide: true, onClose: () => { editingImage = null; } });
-    drawer?.panel.classList.add('xwide');
     if (s.setup.answerFile) checkAnswerFile().catch(() => {});
   }
 
@@ -4362,8 +4649,8 @@
     e.preventDefault();
     // The form checks itself across tabs: show the tab with the first problem.
     const bad = [...$('image-form').elements].find((x) => x.willValidate && !x.checkValidity());
-    if (bad) { showImagePanel(bad.closest('.wiz-panel').dataset.panel); bad.reportValidity(); return; }
-    if (ownAnswerFile() && !$('if-af-xml').value.trim()) { showImagePanel('answer'); showNotice('Choose or paste your answer file, or build it from the tabs.'); return; }
+    if (bad) { openImagePanel(bad.closest('.wiz-panel').dataset.panel); bad.reportValidity(); return; }
+    if (ownAnswerFile() && !$('if-af-xml').value.trim()) { openImagePanel('answer'); showNotice('Choose or paste your answer file, or build it from the tabs.'); return; }
     let customRegistry;
     try { customRegistry = parseRegistry($('if-registry').value); } catch (err) { showNotice(err.message); return; }
     const body = {
@@ -4419,9 +4706,18 @@
     const saved = editingImage
       ? await api(`imaging/images/${editingImage.id}`, { method: 'PUT', body: JSON.stringify(body) })
       : await api('imaging/images', { method: 'POST', body: JSON.stringify(body) });
-    toast(`Saved ${saved.name}. Build it on a Windows PC to make the USB files.`, 'ok');
+    if (imageFormOnPage()) {
+      toast(saved.builtVersion && saved.settingsChangedSinceBuild
+        ? `Saved ${saved.name}. Changes on tabs marked build take effect at the next build; the rest apply to the next PC that installs.`
+        : saved.builtVersion ? `Saved ${saved.name}. It applies to the next PC that installs.` : `Saved ${saved.name}. Build it on a Windows PC to install it.`, 'ok');
+      imagePage.filled = false;
+      imagePage.dirty = false;
+      loadImaging();
+      return;
+    }
+    toast(`Saved ${saved.name}. Build it on a Windows PC to install it.`, 'ok');
     closeDrawer();
-    loadImaging();
+    location.hash = `image/${saved.id}`;
   });
 
   $('if-delete').addEventListener('click', () => { if (editingImage) deleteImage(editingImage); });

@@ -74,6 +74,7 @@ public static partial class ImagingEndpoints
                 .Select(b => (Build: b, Kb: int.TryParse(b.Split('.')[0], out var n) ? store.LatestWindowsUpdate(n) : null))
                 .Where(x => x.Kb is not null).ToDictionary(x => x.Build, x => x.Kb),
             images = store.ListImages(),
+            usage = store.ListImageUsage(),
             tweaks = ImageCatalog.Tweaks,
             apps = ImageCatalog.Apps,
             protectedApps = ImageCatalog.Protected,
