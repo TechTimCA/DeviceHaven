@@ -295,7 +295,8 @@
   const titles = {
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
-    imaging: 'Imaging', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
+    imaging: 'Imaging overview', images: 'Images', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
+    isos: 'Windows ISOs', drivers: 'Drivers', winupdates: 'Windows updates', imagefiles: 'Files for images', refpcs: 'Reference PCs', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
   };
   const oldViews = { console: 'overview', messages: 'devices' };
@@ -304,12 +305,14 @@
   const areaOf = {
     overview: 'home', reports: 'reports', groups: 'groups',
     devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', rings: 'updates',
-    schedules: 'devices', automations: 'devices', add: 'devices', imaging: 'devices',
+    schedules: 'devices', automations: 'devices', add: 'devices',
+    imaging: 'imaging', images: 'imaging', netboot: 'imaging', usbdrives: 'imaging', prestaged: 'imaging', installs: 'imaging', netstarts: 'imaging',
+    isos: 'imaging', drivers: 'imaging', winupdates: 'imaging', imagefiles: 'imaging', refpcs: 'imaging',
     apps: 'apps', app: 'apps', library: 'apps', packages: 'apps',
     security: 'security', defender: 'security', vulnerabilities: 'security', baselines: 'security',
     approvals: 'admin', settings: 'admin', windowsapp: 'admin', people: 'admin', audit: 'admin', backup: 'admin',
   };
-  const areaNames = { home: 'Home', devices: 'Devices', apps: 'Apps', updates: 'Updates', security: 'Endpoint security', reports: 'Reports', groups: 'Groups', admin: 'Administration' };
+  const areaNames = { home: 'Home', devices: 'Devices', apps: 'Apps', updates: 'Updates', imaging: 'Imaging', security: 'Endpoint security', reports: 'Reports', groups: 'Groups', admin: 'Administration' };
 
   function showArea(navView) {
     const area = areaOf[navView] ?? 'home';
@@ -344,7 +347,10 @@
     closeDrawer();
     closeMenu();
     if (view !== 'device') { closeLive(); pageDevice = null; }
-    document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== `view-${view}`; });
+    // Imaging's pages are parts of one page, so its timers and forms keep working as you move between them.
+    const section = IMAGING_PAGES[view] ? 'imaging' : view;
+    document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== `view-${section}`; });
+    if (IMAGING_PAGES[view]) showImagingPage(view);
     if (view !== 'gpo') gpo = null;
     showArea(view === 'device' ? 'devices' : view === 'gpo' ? 'policies' : view === 'app' ? 'apps' : view === 'ring' ? 'rings' : view);
     // The GPO editor takes the whole width, as a resource page does in an admin center.
@@ -377,7 +383,7 @@
     if (view === 'configurations') loadConfigurations();
     if (view === 'policies') loadPolicies();
     if (view === 'gpo') renderGpoPage(arg || 'new');
-    if (view === 'imaging') loadImaging();
+    if (IMAGING_PAGES[view]) loadImaging();
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
     if (view === 'security') loadSecurity();
@@ -3397,6 +3403,146 @@
     return el('span', { class: 'muted' }, 'Not built yet');
   }
 
+  // ---------- Imaging: its own area. The Overview, and which part of the page each menu item shows ----------
+
+  const IMAGING_PAGES = {
+    imaging: ['Imaging overview', 'Can you image a PC right now, and how are the ones installing doing?'],
+    images: ['Images', 'Windows set up your way: edition, drivers, updates, apps and settings. Built once on a PC with the agent, then installed on as many PCs as you like.'],
+    netboot: ['Network boot', 'PCs that start from the network (usually F12 at power-on) install an image from this server. Nothing happens to a PC until you approve it, unless it is pre-staged with an image.'],
+    usbdrives: ['USB drives', 'Two kinds of USB drive. Pick by where the PC is.'],
+    prestaged: ['Pre-staged PCs', 'PCs you know are coming, by serial number or network address. When one starts, it gets this name, group and image. Like Windows Autopilot, without a Microsoft account.'],
+    installs: ['Installs', 'PCs working through their image\'s steps after they enrol, with Try again, Skip and Stop.'],
+    netstarts: ['Network starts', 'Every PC that asked this server for its boot files, and how far it got. Start here when a PC can\'t start from the network.'],
+    isos: ['Windows ISOs', 'Windows from Microsoft, to make images and Windows PE from.'],
+    drivers: ['Drivers', 'Driver packs from PC makers, added to images, or to each PC for its model as it installs.'],
+    winupdates: ['Windows updates', 'Update files to add to images. Images can also fetch the newest one from Microsoft by themselves.'],
+    imagefiles: ['Files for images', 'Wallpapers, and files or folders to copy onto every PC.'],
+    refpcs: ['Reference PCs', 'PCs set up by hand and captured, to make images from.'],
+  };
+  let imagingRuns = null;
+  let imagingNet = null;
+
+  function showImagingPage(view) {
+    const [title, sub] = IMAGING_PAGES[view];
+    $('img-title').textContent = title;
+    $('img-sub').textContent = sub;
+    $('view-imaging').querySelectorAll('[data-img]').forEach((n) => n.classList.toggle('img-off', !n.dataset.img.split(' ').includes(view)));
+  }
+
+  /** The Patch Tuesday that images should include by now: this month's second Tuesday once it has passed. */
+  function lastPatchTuesday(now = new Date()) {
+    const second = (y, m) => { const d = new Date(y, m, 1); d.setDate(1 + ((9 - d.getDay()) % 7) + 7); return d; };
+    const t = second(now.getFullYear(), now.getMonth());
+    return t <= now ? t : second(now.getFullYear(), now.getMonth() - 1);
+  }
+
+  /** Why an image needs building again, in words, or null when it doesn't. */
+  function imageAttention(i, patch = lastPatchTuesday()) {
+    if (i.status === 'building' || i.status === 'inspecting') return null;
+    if (i.status === 'failed') return { level: 'bad', title: `${i.name}: the last build failed`, sub: (i.message ?? 'See the build log.').replace(/ \[[0-9a-f]{8}\]$/, '') };
+    if (!i.builtAt) return { level: 'warn', title: `${i.name} isn't built yet`, sub: 'Build it on a PC with the agent before installing it.' };
+    if (new Date(i.builtAt) < patch) return { level: 'warn', title: `${i.name} is from ${monthDay(i.builtAt)}`, sub: `Built before this month's Windows update (Patch Tuesday, ${monthDay(patch.toISOString())}). New PCs would spend their first hour updating.` };
+    if (i.settingsChangedSinceBuild) return { level: 'warn', title: `${i.name} has changes not built yet`, sub: 'Settings inside Windows take effect at the next build.' };
+    return null;
+  }
+
+  function readyItem(level, title, sub, link) {
+    const ic = { ok: 'circle-check', warn: 'triangle-alert', bad: 'circle-x', wait: 'circle-dashed' }[level];
+    return el('li', { class: `ready ${level}` }, icon(ic), el('div', {}, el('strong', {}, title), sub ? el('span', { class: 'muted small' }, sub) : null),
+      link ? el('a', { href: link[1], class: 'small' }, link[0]) : null);
+  }
+
+  function renderUsbImages() {
+    const built = imaging.images.filter((i) => i.builtVersion > 0);
+    $('usb-images').replaceChildren(...built.map((i) => el('tr', {},
+      el('td', { class: 'name' }, i.name, el('span', { class: 'sub-line' }, i.editionName)),
+      el('td', {}, `Build ${i.activeVersion || i.builtVersion}`, el('span', { class: 'sub-line' }, i.builtAt ? ago(i.builtAt) : '')),
+      el('td', { class: 'actions-cell' }, el('a', { class: 'btn small', href: `/api/admin/imaging/images/${i.id}/usb` }, icon('download'), 'Download')))));
+    $('usb-none').hidden = built.length > 0;
+  }
+
+  function renderImagingOverview() {
+    if (!imaging) return;
+    const runs = imagingRuns ?? [];
+    const net = imagingNet;
+    const sessions = net?.sessions ?? [];
+    const now = Date.now();
+    const copying = sessions.filter((x) => x.status === 'approved' && !x.failed);
+    const running = runs.filter((r) => r.status === 'running');
+    const stopped = runs.filter((r) => r.status === 'failed').length + sessions.filter((x) => x.failed).length;
+    const waiting = sessions.filter((x) => x.status === 'waiting').length;
+    const doneWeek = runs.filter((r) => r.status === 'done' && now - new Date(r.updatedAt) < 7 * 864e5).length;
+    const patch = lastPatchTuesday();
+    const attention = imaging.images.map((i) => imageAttention(i, patch)).filter(Boolean);
+    const stat = (value, cls, label, link, href) => el(href && value ? 'a' : 'div', { class: 'card stat', href: value ? href : null },
+      el('div', { class: `value ${value ? cls : ''}` }, String(value)), el('div', { class: 'note' }, label), value && link ? el('div', { class: 'note link' }, link) : null);
+    $('img-stats').replaceChildren(
+      stat(copying.length + running.length, '', 'Installing now', 'Watch them', '#installs'),
+      stat(doneWeek, 'ok', 'Installed in the last 7 days', 'Installs', '#installs'),
+      stat(stopped, 'bad', 'Stopped on a step', 'Fix it', '#installs'),
+      stat(waiting, 'warn', 'PCs waiting for you at network start', 'Approve', '#netboot'),
+      stat(attention.length, 'warn', attention.length === 1 ? 'Image to build again' : 'Images to build again', 'Images', '#images'));
+
+    const bar = (value) => el('progress', { class: 'bar', max: 100, value });
+    const rows = [
+      ...copying.map((x) => el('tr', {},
+        el('td', { class: 'name' }, x.prestagedName ?? `Code ${x.code}`, el('span', { class: 'sub-line' }, `${x.hello.manufacturer ?? ''} ${x.hello.model ?? ''}`.trim() || x.ip, ' · network')),
+        el('td', {}, x.imageName ?? ''),
+        el('td', {}, bar(x.percent), el('span', { class: 'sub-line' }, `${x.step ?? 'Starting'} · ${x.percent}%`)),
+        el('td', {}, ago(x.startedAt)))),
+      ...running.map((r) => {
+        const done = r.steps.filter((st) => st.status !== 'waiting' && st.status !== 'running').length;
+        const step = r.steps[Math.min(r.current, r.steps.length - 1)];
+        return el('tr', {},
+          el('td', { class: 'name' }, el('a', { href: `#device/${r.deviceId}` }, r.hostname), el('span', { class: 'sub-line' }, 'Enrolled')),
+          el('td', {}, r.imageName),
+          el('td', {}, bar(r.steps.length ? Math.round((100 * done) / r.steps.length) : 100), el('span', { class: 'sub-line' }, `Step ${Math.min(r.current + 1, r.steps.length)} of ${r.steps.length}${step ? `: ${step.title}` : ''}`)),
+          el('td', {}, ago(r.startedAt)));
+      }),
+    ];
+    $('img-now').replaceChildren(...rows);
+    $('img-now-none').hidden = rows.length > 0;
+    const recent = runs.filter((r) => r.status === 'done').slice(0, 5);
+    $('img-recent').replaceChildren(...recent.map((r) => el('tr', {},
+      el('td', { class: 'name' }, el('a', { href: `#device/${r.deviceId}` }, r.hostname)),
+      el('td', {}, r.imageName),
+      el('td', {}, `${Math.max(1, Math.round((new Date(r.updatedAt) - new Date(r.startedAt)) / 60000))} min`),
+      el('td', {}, ago(r.updatedAt)))));
+    $('img-recent-none').hidden = recent.length > 0;
+
+    // Ready to install? Each thing an install needs, checked.
+    const items = [];
+    if (net) {
+      const pe = net.bootSources.find((b) => b.id === net.settings.bootSourceId) ?? net.bootSources[0];
+      if (net.bootProblem) items.push(readyItem('bad', 'Network installs can\'t start PCs', net.bootProblem, ['Network boot', '#netboot']));
+      else if (net.problem) items.push(readyItem('bad', 'Network boot isn\'t running', net.problem, ['Network boot', '#netboot']));
+      else if (!net.settings.enabled) items.push(readyItem('wait', 'Network boot is off', 'Turn it on to install PCs from the network (F12). USB drives work without it.', ['Network boot', '#netboot']));
+      else if (pe && pe.status.state !== 'ready') items.push(readyItem(pe.status.state === 'preparing' ? 'wait' : 'bad', `Windows PE from ${pe.name}: ${pe.status.state === 'preparing' ? 'getting ready' : 'not ready'}`, pe.status.message ?? 'Usually a minute or two after the ISO is added.', ['Network boot', '#netboot']));
+      else items.push(readyItem('ok', 'Network boot is on', `Windows PE from ${pe?.name ?? 'your ISO'}.`, ['Network boot', '#netboot']));
+      if (net.settings.enabled) {
+        const attempts = net.attempts ?? [];
+        const good = attempts.find((a) => a.state === 'ok');
+        const bad = attempts.find((a) => a.state === 'stopped');
+        if (good) items.push(readyItem('ok', 'Your router sends PCs here', `${good.ip} got its boot files ${ago(good.lastSeen)}.`, ['Network starts', '#netstarts']));
+        else if (bad) items.push(readyItem('warn', 'A PC started from the network but stopped', bad.advice ?? bad.stage, ['Network starts', '#netstarts']));
+        else items.push(readyItem('wait', 'No PC has started from the network in the last day', `Your router's Network Boot settings: server ${net.addresses[0] ?? 'this server'}, file ${net.routerFile}.`, ['Network boot', '#netboot']));
+      }
+    }
+    const builders = imaging.builders.filter((b) => b.scriptsAllowed !== false);
+    const live = builders.filter((b) => b.live);
+    if (live.length) items.push(readyItem('ok', live.length === 1 ? `${live[0].hostname} can build images` : `${live.length} PCs can build images`, `Online now: ${live.map((b) => b.hostname).slice(0, 4).join(', ')}.`));
+    else if (builders.length) items.push(readyItem('warn', 'No PC that builds images is online', `Images build on a Windows PC with the agent. ${builders.slice(0, 3).map((b) => b.hostname).join(', ')} ${builders.length === 1 ? 'is' : 'are'} offline.`));
+    else items.push(readyItem('bad', 'No PC can build images', 'Images build on a Windows PC with the agent. Enrol one first.', ['Enrolment', '#add']));
+    if (!imaging.sources.length) items.push(readyItem('bad', 'No Windows ISO yet', 'Upload one from Microsoft to make images and Windows PE from.', ['Windows ISOs', '#isos']));
+    const built = imaging.images.filter((i) => i.builtVersion > 0);
+    if (!built.length) items.push(readyItem('warn', 'No image built yet', 'Make an image, then build it.', ['Images', '#images']));
+    attention.slice(0, 3).forEach((a) => items.push(readyItem(a.level, a.title, a.sub, ['Images', '#images'])));
+    if (built.length && !attention.length) items.push(readyItem('ok', 'Images are up to date', `${plural(built.length, 'image')} built since this month's Windows update, with nothing waiting to build.`));
+    const free = imaging.freeBytes;
+    items.push(readyItem(free < 30 * 1073741824 ? 'bad' : free < 80 * 1073741824 ? 'warn' : 'ok', 'Server storage', `${gb(free)} free. ISOs, images and drivers need room; an image is usually 5 to 8 GB a build.`, ['Windows ISOs', '#isos']));
+    $('img-ready').replaceChildren(...items);
+  }
+
   async function loadImaging() {
     imaging = await api('imaging');
     if (!state.groups.length) state.groups = await api('groups');
@@ -3455,7 +3601,7 @@
 
     // Reference PCs being captured
     const captureText = { preparing: 'Preparing: Sysprep turns it off when done. Then start it from the network.', capturing: 'Capturing', done: 'Captured', failed: 'Failed' };
-    $('capture-card').hidden = imaging.captures.length === 0;
+    $('no-captures').hidden = imaging.captures.length > 0;
     $('captures').replaceChildren(...imaging.captures.map((c) => el('tr', {},
       el('td', { class: 'name' }, c.hostname),
       el('td', { class: c.status === 'failed' ? 'bad' : c.status === 'done' ? 'ok' : '' }, captureText[c.status] ?? c.status,
@@ -3497,6 +3643,8 @@
           ], `Actions for ${i.name}`))), () => editImage(i));
     }));
     $('no-images').hidden = imaging.images.length > 0;
+    renderUsbImages();
+    renderImagingOverview();
     if (admin) loadNetwork().catch(() => {});
     clearTimeout(imagingTimer);
     if (imaging.images.some((i) => i.status === 'building' || i.status === 'inspecting'))
@@ -3558,7 +3706,8 @@
   async function loadSetupRuns() {
     const runs = await api('imaging/setup-runs');
     const admin = isFullAdmin();
-    $('setup-card').hidden = runs.length === 0;
+    $('no-setup-runs').hidden = runs.length > 0;
+    imagingRuns = runs;
     const mark = { done: '✓', failed: '✗', skipped: '–', running: '›', waiting: '·' };
     $('setup-runs').replaceChildren(...runs.map((r) => {
       const done = r.steps.filter((s) => s.status === 'done' || s.status === 'skipped' || s.status === 'failed').length;
@@ -3580,6 +3729,7 @@
         el('td', {}, ago(r.updatedAt)),
         el('td', { class: 'actions-cell' }, actions.length ? moreMenu(actions, `Actions for ${r.hostname}`) : null));
     }));
+    renderImagingOverview();
     clearTimeout(setupTimer);
     if (runs.some((r) => r.status === 'running')) setupTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadSetupRuns().catch(() => {}); }, 5000);
   }
@@ -3764,6 +3914,11 @@
         el('ul', { class: 'small plain-list' }, ...a.files.map((f) => el('li', {},
           el('code', {}, f.name || '(refused)'), ` ${f.outcome}${f.size ? ` (${(f.size / 1024).toLocaleString(undefined, { maximumFractionDigits: 0 })} KB)` : ''}`))))))));
     $('net-attempts-none').hidden = attempts.length > 0;
+    imagingNet = n;
+    const waitingNow = n.sessions.filter((x) => x.status === 'waiting').length;
+    $('nav-netwait').textContent = waitingNow;
+    $('nav-netwait').hidden = !waitingNow;
+    renderImagingOverview();
     clearTimeout(netTimer);
     if (n.settings.enabled || n.bootSources.some((b) => b.status.state === 'preparing')) netTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadNetwork().catch(() => {}); }, 4000);
   }
@@ -6352,9 +6507,9 @@
   async function openReimage(d) {
     if (!imaging) imaging = await api('imaging');
     const images = imaging.images.filter((i) => i.builtVersion > 0);
-    if (!images.length) { showNotice('Build an image first on the Imaging page.'); return; }
+    if (!images.length) { showNotice('Build an image first, under Imaging, Images.'); return; }
     const net = await api('imaging/network').catch(() => null);
-    if (!net?.settings.enabled) { showNotice('Turn on Network installs on the Imaging page first: the PC installs the image from the network.'); return; }
+    if (!net?.settings.enabled) { showNotice('Turn on network boot first, under Imaging, Network boot: the PC installs the image from the network.'); return; }
     const pick = el('select', {}, ...images.map((i) => el('option', { value: i.id }, i.name)));
     const warn = el('select', {}, ...[[0, 'None: restart now'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']]
       .map(([v, t]) => el('option', { value: v, selected: v === 5 }, t)));
@@ -6363,7 +6518,7 @@
       'It keeps its name and group, and replaces this entry in the console when it enrols again. It must be plugged in by cable on a network that starts PCs from this server, and start in UEFI mode.',
     ], 'Erase and install', async (confirm) => {
       await api(`devices/${d.id}/reimage`, { method: 'POST', body: JSON.stringify({ imageId: pick.value, confirm, warningMinutes: Number(warn.value) }) });
-      toast(`${d.hostname} restarts from the network ${isOnline(d) ? 'shortly' : 'when it next checks in'} and installs ${pick.selectedOptions[0].textContent}. Follow it under Network installs on the Imaging page.`, 'ok');
+      toast(`${d.hostname} restarts from the network ${isOnline(d) ? 'shortly' : 'when it next checks in'} and installs ${pick.selectedOptions[0].textContent}. Follow it under Imaging, Network boot.`, 'ok');
     }, el('div', {}, el('label', {}, 'Image', pick), el('label', {}, 'Warning for the person using it', warn)));
   }
 
@@ -6377,7 +6532,7 @@
       'Turn BitLocker off first. If the PC doesn\'t turn off, Sysprep stopped: C:\\Windows\\System32\\Sysprep\\Panther\\setuperr.log says why (often an app installed for one user only).',
     ], 'Prepare and capture', async (confirm) => {
       await api(`devices/${d.id}/capture`, { method: 'POST', body: JSON.stringify({ sourceId: pick.value, confirm }) });
-      toast(`${d.hostname} is being prepared. Follow it under Captures on the Imaging page.`, 'ok');
+      toast(`${d.hostname} is being prepared. Follow it under Imaging, Reference PCs.`, 'ok');
     }, el('label', {}, 'Start-up files from this ISO (same Windows version)', pick));
   }
 
