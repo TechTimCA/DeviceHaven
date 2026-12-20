@@ -26,7 +26,7 @@ public sealed record AnswerFileCheckRequest(string? Xml, Guid? SourceId = null, 
 
 /// <summary>Imaging: Windows ISOs, driver packs, images, builds on a PC, and USB media.</summary>
 public sealed record NetworkBootRequest(bool Enabled, Guid? BootSourceId = null, Guid? BootImageId = null);
-public sealed record NetworkApproveRequest(Guid ImageId, int DiskNumber);
+public sealed record NetworkApproveRequest(Guid ImageId, int DiskNumber, string? Name = null, long? GroupId = null);
 
 public static partial class ImagingEndpoints
 {
@@ -573,6 +573,7 @@ public static partial class ImagingEndpoints
         admin.MapGet("/imaging/network", (NetworkBoot boot, WindowsPe pe) => new
         {
             settings = new { boot.Settings.Enabled, bootSourceId = boot.BootSourceId() },
+            rules = boot.Rules,
             running = boot.TftpRunning,
             problem = boot.TftpProblem,
             port = boot.TftpPort,
@@ -598,14 +599,39 @@ public static partial class ImagingEndpoints
                 if (pe.Status(id) is { State: PeStatus.Unavailable or PeStatus.Failed } status)
                     return AgentEndpoints.Error(409, "pe", status.Message ?? "Windows PE isn't ready.");
             }
-            await boot.SaveSettingsAsync(new NetworkBootSettings(request.Enabled, BootSourceId: sourceId));
+            await boot.SaveSettingsAsync(boot.Settings with { Enabled = request.Enabled, BootSourceId = sourceId, BootImageId = null });
             pe.Kick();
             store.Audit(AdminEndpoints.Actor, request.Enabled ? "imaging.network_on" : "imaging.network_off", null);
             return Results.Ok(new { settings = new { boot.Settings.Enabled, bootSourceId = boot.BootSourceId() }, running = boot.TftpRunning, problem = boot.TftpProblem });
         });
 
+        // What happens to each kind of PC that starts from the network.
+        admin.MapPut("/imaging/network/rules", (NetworkBootRules rules, NetworkBoot boot, Store store) =>
+        {
+            if (rules.KnownPcs is not (NetworkBootRules.Offer or NetworkBootRules.Disk)) return AgentEndpoints.Error(400, "known", "Choose what happens to PCs DeviceHaven already knows.");
+            if (rules.OtherPcs is not (NetworkBootRules.Wait or NetworkBootRules.Default)) return AgentEndpoints.Error(400, "other", "Choose what happens to any other PC.");
+            if (rules.WaitMinutes is not 0 and (< 5 or > 1440)) return AgentEndpoints.Error(400, "wait", "Waiting PCs give up after 5 to 1440 minutes (or 0 to wait until you answer).");
+            if (rules.DefaultImageId is { } imageId && store.GetImage(imageId) is null) return AgentEndpoints.Error(400, "image", "Choose one of your images.");
+            if (rules.OtherPcs == NetworkBootRules.Default && (rules.DefaultImageId is not { } d || store.GetImage(d) is not { BuiltVersion: > 0 }))
+                return AgentEndpoints.Error(400, "image", "Choose a built default image to install on other PCs without asking.");
+            var before = boot.Rules;
+            boot.SaveRules(rules);
+            if (before != rules)
+                store.Audit(AdminEndpoints.Actor, "imaging.network_rules", null,
+                    $"pre-staged: {(rules.PrestagedInstall ? "install straight away" : "wait")}; known PCs: {(rules.KnownPcs == NetworkBootRules.Disk ? "start from disk" : "offer reinstall")}; " +
+                    $"other PCs: {(rules.OtherPcs == NetworkBootRules.Default ? "install the default image without asking" : "wait")}; " +
+                    $"after installing: {(rules.AfterInstallToDisk ? "start from disk" : "nothing")}; give up after {(rules.WaitMinutes == 0 ? "never" : $"{rules.WaitMinutes} min")}");
+            return Results.Ok(boot.Rules);
+        });
+
         admin.MapPost("/imaging/network/{id:guid}/approve", (Guid id, NetworkApproveRequest request, NetworkBoot boot) =>
-            boot.Approve(id, request.ImageId, request.DiskNumber, AdminEndpoints.Actor) is { } problem ? AgentEndpoints.Error(409, "cant", problem) : Results.NoContent());
+        {
+            var name = request.Name?.Trim() is { Length: > 0 } n ? n.ToUpperInvariant() : null;
+            if (name is not null && (!ComputerName().IsMatch(name) || name.All(char.IsDigit)))
+                return AgentEndpoints.Error(400, "name", "A PC name is 1 to 15 letters, digits or dashes.");
+            return boot.Approve(id, request.ImageId, request.DiskNumber, AdminEndpoints.Actor, name, request.GroupId) is { } problem
+                ? AgentEndpoints.Error(409, "cant", problem) : Results.NoContent();
+        });
 
         admin.MapPost("/imaging/network/{id:guid}/reject", (Guid id, NetworkBoot boot) =>
             boot.Reject(id, AdminEndpoints.Actor) ? Results.NoContent() : Results.NotFound());

@@ -1140,6 +1140,126 @@ public sealed class ImagingTests : IDisposable
     }
 
     [Fact]
+    public async Task Network_boot_rules_decide_what_happens_to_each_kind_of_pc()
+    {
+        var (imageId, _, _, _) = await BuiltWithNetworkBootAsync();
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = true, bootImageId = imageId });
+        var rules = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network")).GetProperty("rules");
+        // Safe defaults: pre-staged PCs install, every other PC waits for you, and nothing gives up for an hour.
+        Assert.True(rules.GetProperty("prestagedInstall").GetBoolean());
+        Assert.Equal("offer", rules.GetProperty("knownPcs").GetString());
+        Assert.Equal("wait", rules.GetProperty("otherPcs").GetString());
+        Assert.True(rules.GetProperty("afterInstallToDisk").GetBoolean());
+        Assert.Equal(60, rules.GetProperty("waitMinutes").GetInt32());
+
+        object Rules(bool prestaged = false, string known = "disk", string other = "wait", Guid? image = null, int wait = 30) =>
+            new { prestagedInstall = prestaged, knownPcs = known, otherPcs = other, defaultImageId = image, afterInstallToDisk = true, waitMinutes = wait };
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PutAsJsonAsync("/api/admin/imaging/network/rules", Rules(known: "maybe"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PutAsJsonAsync("/api/admin/imaging/network/rules", Rules(wait: 2))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PutAsJsonAsync("/api/admin/imaging/network/rules", Rules(other: "default"))).StatusCode);   // no default image
+        using (var viewer = _factory.CreateAdminClient(Security.Roles.Viewer))
+            Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PutAsJsonAsync("/api/admin/imaging/network/rules", Rules(image: imageId))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync("/api/admin/imaging/network/rules", Rules(image: imageId))).StatusCode);
+        // Turning network boot off and on again keeps the rules.
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = false });
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = true, bootImageId = imageId });
+        var status = await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network");
+        Assert.Equal(30, status.GetProperty("rules").GetProperty("waitMinutes").GetInt32());
+        var port = status.GetProperty("port").GetInt32();
+
+        async Task<BootHelloResponse> Hello(string serial, string mac, int disks = 1) =>
+            (await (await _admin.PostAsJsonAsync("/api/boot/hello", new BootHello("Dell Inc.", "OptiPlex 7020", serial, [mac],
+                [.. Enumerable.Range(0, disks).Select(n => new BootDisk(n, "SSD", 512_000_000_000))])))
+                .Content.ReadFromJsonAsync(ProtocolJson.Default.BootHelloResponse))!;
+        async Task<BootPlan> Plan(BootHelloResponse h)
+        {
+            using var m = new HttpRequestMessage(HttpMethod.Get, $"/api/boot/{h.SessionId}");
+            m.Headers.Add("X-Boot-Token", h.Token);
+            return (await (await _admin.SendAsync(m)).Content.ReadFromJsonAsync(ProtocolJson.Default.BootPlan))!;
+        }
+        async Task<JsonElement> Listed(BootHelloResponse h) =>
+            (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network")).GetProperty("sessions").EnumerateArray()
+                .Single(x => x.GetProperty("id").GetGuid() == h.SessionId);
+        async Task<string> Script() => Encoding.ASCII.GetString((await TftpClient.GetAsync(port, "autoexec.ipxe"))!);
+
+        // A PC DeviceHaven already knows (by its serial), with known PCs set to start from their disk: sent back to it,
+        // and for a while that address gets the start-from-disk script instead of the installer.
+        var pc = await EnrollAsync("OLD-PC");
+        using (var m = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+        {
+            Content = JsonContent.Create(new CheckInRequest("0.9.0", DateTimeOffset.UtcNow, "h", ServerSecurityTests.SampleInventory()), ProtocolJson.Default.CheckInRequest),
+        })
+        {
+            m.Headers.Authorization = new("Bearer", pc.Token);
+            (await _admin.SendAsync(m)).EnsureSuccessStatusCode();
+        }
+        var known = await Hello("ABC1234", "11-22-33-44-55-66");
+        var sent = await Plan(known);
+        Assert.Equal(BootStatus.Rejected, sent.Status);
+        Assert.Contains("Starting it from its own disk", sent.Message, StringComparison.Ordinal);
+        Assert.Equal(NetworkBoot.LocalDiskScript, await Script());
+        var install = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/installs")).EnumerateArray().First();
+        Assert.Equal("cancelled", install.GetProperty("status").GetString());
+        _factory.Time.Advance(NetworkBoot.AfterTurnedAway + TimeSpan.FromMinutes(1));
+        Assert.Contains("wimboot", await Script(), StringComparison.Ordinal);
+
+        // With known PCs offered a reinstall (by its network address this time): it waits, shown with its name and group,
+        // and installing it keeps them unless you change them. The new install takes the old entry's place when it enrols.
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync("/api/admin/imaging/network/rules", Rules(known: "offer", image: imageId))).StatusCode);
+        known = await Hello("To be filled by O.E.M.", "A4-BB-6D-12-34-56");
+        Assert.Equal(BootStatus.Waiting, (await Plan(known)).Status);
+        var listed = await Listed(known);
+        Assert.Equal(pc.DeviceId, listed.GetProperty("known").GetProperty("deviceId").GetGuid());
+        Assert.Equal("OFFICE-PC-01", listed.GetProperty("suggestedName").GetString());
+        Assert.Equal(imageId, listed.GetProperty("suggestedImageId").GetGuid());
+        Assert.True(listed.TryGetProperty("givesUpAt", out var givesUp) && givesUp.ValueKind == JsonValueKind.String);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync($"/api/admin/imaging/network/{known.SessionId}/approve", new { imageId, diskNumber = 0, name = "bad name!" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await _admin.PostAsJsonAsync($"/api/admin/imaging/network/{known.SessionId}/approve", new { imageId, diskNumber = 0, groupId = 999 })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsJsonAsync($"/api/admin/imaging/network/{known.SessionId}/approve", new { imageId, diskNumber = 0, name = "front-desk" })).StatusCode);
+        var approved = await Plan(known);
+        Assert.Equal(BootStatus.Approved, approved.Status);
+        Assert.Contains("<ComputerName>FRONT-DESK</ComputerName>", approved.AnswerFile, StringComparison.Ordinal);
+        var store = _factory.Services.GetRequiredService<Store>();
+        Assert.Contains(store.ListPrestaged(), x => x.Replaces == pc.DeviceId && x.Mac == "A4BB6D123456" && x.Name == "FRONT-DESK" && x.ImageId is null);
+
+        // Any other PC waits with its code, and gives up after the rules' minutes, starting from its own disk.
+        var stranger = await Hello("NEW0001", "C0-3E-BA-00-00-01");
+        Assert.Equal(BootStatus.Waiting, (await Plan(stranger)).Status);
+        Assert.Equal(JsonValueKind.Null, (await Listed(stranger)).GetProperty("known").ValueKind);
+        _factory.Time.Advance(TimeSpan.FromMinutes(31));
+        var gaveUp = await Plan(stranger);
+        Assert.Equal(BootStatus.Rejected, gaveUp.Status);
+        Assert.Contains("Nobody approved this PC in 30 minutes", gaveUp.Message, StringComparison.Ordinal);
+        Assert.Equal(NetworkBoot.LocalDiskScript, await Script());
+        _factory.Time.Advance(NetworkBoot.AfterTurnedAway + TimeSpan.FromMinutes(1));
+
+        // Turned away by hand ("Not this PC"): the same, back to its own disk.
+        var other = await Hello("NEW0002", "C0-3E-BA-00-00-02");
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsync($"/api/admin/imaging/network/{other.SessionId}/reject", null)).StatusCode);
+        Assert.Equal(BootStatus.Rejected, (await Plan(other)).Status);
+        Assert.Equal(NetworkBoot.LocalDiskScript, await Script());
+        _factory.Time.Advance(NetworkBoot.AfterTurnedAway + TimeSpan.FromMinutes(1));
+
+        // On a network where every PC is yours: the default image, without asking, when there's only one disk.
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PutAsJsonAsync("/api/admin/imaging/network/rules", Rules(other: "default", image: imageId, wait: 0))).StatusCode);
+        var trusted = await Hello("NEW0003", "C0-3E-BA-00-00-03");
+        Assert.Equal(BootStatus.Approved, (await Plan(trusted)).Status);
+        var twoDisks = await Hello("NEW0004", "C0-3E-BA-00-00-04", disks: 2);
+        Assert.Equal(BootStatus.Waiting, (await Plan(twoDisks)).Status);
+        _factory.Time.Advance(TimeSpan.FromHours(3));
+        Assert.Equal(BootStatus.Waiting, (await Plan(twoDisks)).Status);   // 0: waits until you answer
+        var log = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/installs")).EnumerateArray()
+            .First(x => x.GetProperty("serial").GetString() == "NEW0003");
+        Assert.Null(log.GetProperty("approvedBy").GetString());
+
+        // Pre-staged PCs wait like any other when the rules say so.
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsJsonAsync("/api/admin/imaging/prestaged", new { serial = "PRE0001", name = "lab-01", imageId })).StatusCode);
+        var prestaged = await Hello("PRE0001", "C0-3E-BA-00-00-05");
+        Assert.Equal(BootStatus.Waiting, (await Plan(prestaged)).Status);
+        Assert.Equal("LAB-01", (await Listed(prestaged)).GetProperty("suggestedName").GetString());
+    }
+
+    [Fact]
     public void The_network_entry_is_found_in_the_pcs_start_up_list()
     {
         const string output = "Firmware Boot Manager\r\n---------------------\r\nidentifier              {fwbootmgr}\r\ndisplayorder            {bootmgr}\r\n\r\n" +

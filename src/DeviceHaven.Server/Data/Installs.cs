@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DeviceHaven.Shared;
+using DeviceHaven.Server.Imaging;
 using Microsoft.Data.Sqlite;
 
 namespace DeviceHaven.Server.Data;
@@ -195,10 +196,12 @@ public sealed partial class Store
     public void InstallApproved(Guid id, OsImage image, BootDisk? disk, int diskNumber, string? name, string? prestaged, string actor)
     {
         if (GetInstallRaw(id) is not { } i) return;
-        var by = actor == "pre-staged" ? null : actor;
+        // Pre-staged PCs, and other PCs when the rules say to install the default image, install with nobody approving.
+        var by = actor is "pre-staged" or NetworkBootRules.DefaultImageActor ? null : actor;
         var version = image.ActiveVersion > 0 ? image.ActiveVersion : image.BuiltVersion;
         var diskText = disk is null ? $"disk {diskNumber}" : DiskText(disk);
-        var title = by is null ? "Pre-staged: installing without asking" : $"Approved by {by}";
+        var title = actor == NetworkBootRules.DefaultImageActor ? "Rules: installing the default image without asking"
+            : by is null ? "Pre-staged: installing without asking" : $"Approved by {by}";
         var text = $"{image.Name}, build {version}, onto {diskText}{(name is null ? "" : $", named {name}")}.";
         SaveInstall(i with
         {
@@ -209,14 +212,16 @@ public sealed partial class Store
     }
 
     /// <summary>Not approved: the PC was told to stop.</summary>
-    public void InstallCancelled(Guid id, string actor)
+    /// <summary>The PC was turned away (by someone, or by the rules) and starts from its own disk. Nothing on it changed.</summary>
+    public void InstallCancelled(Guid id, string actor, string? title = null, string? text = null)
     {
         if (GetInstallRaw(id) is not { Status: InstallStatus.Waiting } i) return;
         var now = Time.GetUtcNow();
         SaveInstall(i with
         {
-            Status = InstallStatus.Cancelled, Detail = $"Not approved, by {actor}", FinishedAt = now,
-            Events = [.. i.Events.Select(e => e.State == "waiting" ? e with { State = "done" } : e), new InstallEvent(now, i.Stage, "Not approved", $"{actor} turned it away. Nothing on the PC was changed.", "failed")],
+            Status = InstallStatus.Cancelled, Detail = title ?? $"Not approved, by {actor}", FinishedAt = now,
+            Events = [.. i.Events.Select(e => e.State == "waiting" ? e with { State = "done" } : e),
+                new InstallEvent(now, i.Stage, title ?? "Not approved", text ?? $"{actor} turned it away. It starts from its own disk; nothing on it was changed.", "failed")],
         });
     }
 

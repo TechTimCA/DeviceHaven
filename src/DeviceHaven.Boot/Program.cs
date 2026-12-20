@@ -82,8 +82,9 @@ internal static class Program
         if (plan.Status == BootStatus.Rejected)
         {
             Line(plan.Message ?? "The install was cancelled in the console.");
-            Line("Press any key to restart.");
-            Console.ReadKey(true);
+            // Nobody may be at the PC (it gave up waiting, or the rules sent it back to its disk): restart by itself.
+            Line("Restarting in 30 seconds (or press any key).");
+            for (var i = 0; i < 300 && !KeyWaiting(); i++) await Task.Delay(100).ConfigureAwait(false);
             Reboot();
             return 0;
         }
@@ -640,6 +641,18 @@ internal static class Program
         var text = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
         await process.WaitForExitAsync().ConfigureAwait(false);
         return text;
+    }
+
+    /// <summary>A key was pressed (and is used up). False when there's no console to read.</summary>
+    private static bool KeyWaiting()
+    {
+        try
+        {
+            if (!Console.KeyAvailable) return false;
+            Console.ReadKey(true);
+            return true;
+        }
+        catch (InvalidOperationException) { return false; }
     }
 
     private static void Reboot()

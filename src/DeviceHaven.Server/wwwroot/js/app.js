@@ -3439,6 +3439,7 @@
     $('img-title').textContent = title;
     $('img-sub').textContent = sub;
     $('view-imaging').querySelectorAll('[data-img]').forEach((n) => n.classList.toggle('img-off', !n.dataset.img.split(' ').includes(view)));
+    if (view === 'netboot') drawNetPage();
   }
 
   /** The Patch Tuesday that images should include by now: this month's second Tuesday once it has passed. */
@@ -4279,66 +4280,23 @@
   }
   $('if-step-add').addEventListener('click', () => $('if-steps').append(stepRow()));
 
-  // Network installs
+  // ---------- Network boot: Set up, PCs waiting, Rules ----------
   let netTimer = null;
-  // A change not saved yet: the regular refresh mustn't put the old choice back under the user.
-  let netEdited = false;
-  $('net-on').addEventListener('change', () => { netEdited = true; });
-  $('net-image').addEventListener('change', () => { netEdited = true; });
+  let netTab = 'setup';
+  // Unsaved rules, so the regular refresh doesn't put the old ones back under you.
+  let netRules = null;
+  // What you picked for each waiting PC (image, disk, name, group), kept across refreshes.
+  const netPicks = {};
+  const NET_TABS = [['setup', 'Set up'], ['waiting', 'PCs waiting'], ['rules', 'Rules']];
 
   async function loadNetwork() {
     const n = await api('imaging/network');
-    if (!netEdited) $('net-on').checked = n.settings.enabled;
-    const picked = $('net-image').value;
-    // Each Windows ISO's Windows PE, made on the server as soon as the ISO is added.
-    const label = (b) => b.status.state === 'ready' ? b.name
-      : b.status.state === 'preparing' ? `${b.name} (getting ready…)` : `${b.name} (${b.status.state === 'failed' ? 'failed' : 'unavailable'})`;
-    $('net-image').replaceChildren(...(n.bootSources.length
-      ? n.bootSources.map((b) => el('option', { value: b.id }, label(b)))
-      : [el('option', { value: '' }, 'Upload a Windows ISO first')]));
-    if (netEdited && n.bootSources.some((b) => b.id === picked)) $('net-image').value = picked;
-    else if (n.bootSources.some((b) => b.id === n.settings.bootSourceId)) $('net-image').value = n.settings.bootSourceId;
-    else if (n.bootSources.length) $('net-image').value = n.bootSources[0].id;
-    $('net-image').disabled = n.bootSources.length === 0;
-    const chosen = n.bootSources.find((b) => b.id === $('net-image').value);
-    const peNote = n.bootProblem ?? (chosen && chosen.status.state !== 'ready'
-      ? `Windows PE from ${chosen.name}: ${chosen.status.state === 'preparing' ? 'getting ready, usually a minute or two.' : (chosen.status.message ?? '').replace(/ \[[0-9a-f]{8}\]$/, '')}` : null);
-    $('net-ip').textContent = n.addresses.join(' or ') || 'this server\'s address';
-    if (n.routerFile) $('net-file').textContent = n.routerFile;
-    if (n.httpPort) $('net-http-port').textContent = n.httpPort;
-    $('net-state').textContent = n.problem ? `Not running: ${n.problem}`
-      : n.running ? `Running: answering on UDP port ${n.port}${n.httpPort ? ` and TCP port ${n.httpPort}` : ''}. Your router's boot file name: ${n.routerFile}.`
-      : !n.bootSources.length ? 'Upload a Windows ISO first: network installs start PCs with its Windows PE.' : 'Off.';
-    if (peNote && !n.problem) $('net-state').textContent += ` ${peNote}`;
-    $('net-state').className = `small ${n.problem || (peNote && chosen?.status.state !== 'preparing') ? 'warn' : n.running ? 'ok' : 'muted'}`;
-    const images = imaging?.images.filter((i) => i.builtVersion > 0) ?? [];
-    $('net-sessions').replaceChildren(...n.sessions.map((sess) => {
-      const h = sess.hello;
-      const imagePick = el('select', { class: 'group-select', 'aria-label': 'Image' }, ...images.map((i) => el('option', { value: i.id }, i.name)));
-      const diskPick = el('select', { class: 'group-select', 'aria-label': 'Disk' },
-        ...(h.disks.length ? h.disks : [{ number: 0, name: 'Disk 0', sizeBytes: 0 }]).map((d) => el('option', { value: d.number }, `Disk ${d.number}${d.sizeBytes ? ` (${Math.round(d.sizeBytes / 1e9)} GB)` : ''}`)));
-      const waiting = sess.status === 'waiting';
-      return el('tr', {},
-        el('td', { class: 'name' }, el('strong', {}, sess.code)),
-        el('td', {}, `${h.manufacturer ?? ''} ${h.model ?? ''}`.trim() || 'Unknown PC', el('div', { class: 'muted small' }, `Serial ${h.serial ?? '?'} · ${h.macs.join(', ')} · ${sess.ip}`),
-          sess.prestagedName ? el('div', { class: 'small ok' }, `Pre-staged as ${sess.prestagedName}`) : null),
-        el('td', {}, h.disks.map((d) => `${d.number}: ${d.name ?? ''} ${Math.round(d.sizeBytes / 1e9)} GB`).join('; ') || '–'),
-        el('td', { class: sess.failed ? 'warn' : '' }, waiting ? 'Waiting for you' : sess.status === 'rejected' ? 'Cancelled'
-          : el('div', {}, `${sess.imageName}: ${sess.step ?? 'starting'} ${sess.percent}%`, el('progress', { class: 'bar', max: 100, value: sess.percent }))),
-        el('td', {}, waiting ? el('div', { class: 'row-actions' },
-          imagePick, diskPick,
-          el('button', { type: 'button', class: 'btn small danger', onclick: async () => {
-            if (!imagePick.value) { showNotice('Build an image first.'); return; }
-            if (!await ask(`Erase disk ${diskPick.value} and install ${imagePick.selectedOptions[0].textContent}?`, `On the PC showing code ${sess.code}. Everything on that disk is deleted.`, { ok: 'Erase and install', danger: true })) return;
-            await api(`imaging/network/${sess.id}/approve`, { method: 'POST', body: JSON.stringify({ imageId: imagePick.value, diskNumber: Number(diskPick.value) }) });
-            loadNetwork();
-          } }, 'Erase and install'),
-          el('button', { type: 'button', class: 'btn small', onclick: async () => {
-            await api(`imaging/network/${sess.id}/reject`, { method: 'POST' });
-            loadNetwork();
-          } }, 'Cancel')) : ''));
-    }));
-    $('net-none').hidden = n.sessions.length > 0;
+    // A PC keeps a group this page may not have heard of yet.
+    if (n.sessions.some((x) => x.suggestedGroupId && !state.groups.some((g) => g.id === x.suggestedGroupId))) state.groups = await api('groups').catch(() => state.groups);
+    imagingNet = n;
+    const waitingNow = n.sessions.filter((x) => x.status === 'waiting').length;
+    $('nav-netwait').textContent = waitingNow;
+    $('nav-netwait').hidden = !waitingNow;
     // Every PC that asked for boot files, how far it got, and each file it asked for.
     const attempts = n.attempts ?? [];
     $('net-attempts').replaceChildren(...attempts.map((a) => el('tr', {},
@@ -4350,13 +4308,231 @@
         el('ul', { class: 'small plain-list' }, ...a.files.map((f) => el('li', {},
           el('code', {}, f.name || '(refused)'), ` ${f.outcome}${f.size ? ` (${(f.size / 1024).toLocaleString(undefined, { maximumFractionDigits: 0 })} KB)` : ''}`))))))));
     $('net-attempts-none').hidden = attempts.length > 0;
-    imagingNet = n;
-    const waitingNow = n.sessions.filter((x) => x.status === 'waiting').length;
-    $('nav-netwait').textContent = waitingNow;
-    $('nav-netwait').hidden = !waitingNow;
+    drawNetPage(false);
     renderImagingOverview();
     clearTimeout(netTimer);
     if (n.settings.enabled || n.bootSources.some((b) => b.status.state === 'preparing')) netTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadNetwork().catch(() => {}); }, 4000);
+  }
+
+  /** The Network boot page. A refresh leaves alone what you're typing in, and Rules you haven't saved. */
+  function drawNetPage(force = true) {
+    const n = imagingNet;
+    if (!n || $('net-page').classList.contains('img-off') && !force) return;
+    const waiting = n.sessions.filter((x) => x.status === 'waiting');
+    $('net-tabs').replaceChildren(...NET_TABS.map(([k, label]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(k === netTab), class: k === netTab ? 'active' : null,
+      onclick: () => { netTab = k; if (k === 'rules') netRules = null; drawNetPage(); } },
+      k === 'waiting' ? `${label} (${waiting.length})` : label)));
+    const pane = $('net-pane');
+    if (!force && (pane.contains(document.activeElement) && document.activeElement !== document.body || (netTab === 'rules' && netRules))) return;
+    pane.replaceChildren(netTab === 'setup' ? netSetupPane(n) : netTab === 'waiting' ? netWaitingPane(n) : netRulesPane(n));
+  }
+
+  const netImages = () => imaging?.images.filter((i) => i.builtVersion > 0) ?? [];
+
+  function copyBox(label, value) {
+    return el('div', { class: 'copy-box' }, el('span', { class: 'muted' }, label), el('code', {}, value),
+      el('button', { type: 'button', class: 'btn small ghost', 'aria-label': `Copy ${label}`, title: 'Copy', onclick: () => copyText(value, label) }, icon('copy')));
+  }
+
+  function netSetupPane(n) {
+    const admin = isFullAdmin();
+    const peLabel = (b) => b.status.state === 'ready' ? b.name
+      : b.status.state === 'preparing' ? `${b.name} (getting ready…)` : `${b.name} (${b.status.state === 'failed' ? 'failed' : 'unavailable'})`;
+    const chosen = n.bootSources.find((b) => b.id === n.settings.bootSourceId) ?? n.bootSources[0];
+    const pick = el('select', { 'aria-label': 'Windows PE from', disabled: !admin || !n.bootSources.length ? '' : null },
+      ...(n.bootSources.length ? n.bootSources.map((b) => el('option', { value: b.id, selected: b.id === chosen?.id ? '' : null }, peLabel(b)))
+        : [el('option', { value: '' }, 'Upload a Windows ISO first')]));
+    const on = el('input', { type: 'checkbox', class: 'switch', 'aria-label': 'Answer PCs starting from the network', checked: n.settings.enabled ? '' : null, disabled: admin ? null : '' });
+    const save = async (enabled) => {
+      try {
+        const r = await api('imaging/network', { method: 'PUT', body: JSON.stringify({ enabled, bootSourceId: pick.value || null }) });
+        const name = pick.selectedOptions[0]?.textContent ?? '';
+        toast(!enabled ? 'Network boot is off.' : r.running ? `Network boot is on. PCs get Windows PE from ${name}.`
+          : `Saved, but network boot isn't running: ${r.problem ?? 'see Set up.'}`, enabled && !r.running ? 'error' : 'ok');
+      } catch { on.checked = n.settings.enabled; }
+      loadNetwork();
+    };
+    on.addEventListener('change', () => save(on.checked));
+    pick.addEventListener('change', () => { if (n.settings.enabled) save(true); });
+    const addr = n.addresses[0] ?? 'this server\'s address';
+    const peNote = n.bootProblem ?? (chosen && chosen.status.state !== 'ready'
+      ? (chosen.status.state === 'preparing' ? 'Getting ready, usually a minute or two after the ISO is added.' : (chosen.status.message ?? '').replace(/ \[[0-9a-f]{8}\]$/, '')) : null);
+    const onText = n.problem ? `Not running: ${n.problem}`
+      : n.settings.enabled ? `This server answers PCs that start from the network (usually F12 at power-on) on ${n.addresses.join(' or ') || addr}.`
+      : !n.bootSources.length ? 'Upload a Windows ISO first: PCs start with its Windows PE.' : 'PCs that start from the network get no answer from this server.';
+
+    // Is it working? From the last PC that asked for boot files.
+    const last = (n.attempts ?? [])[0];
+    const working = !last
+      ? readyItem('wait', 'No PC has tried yet', 'Start a PC from the network (usually F12 at power-on). It shows here as soon as it asks for its boot files.', ['Network starts', '#netstarts'])
+      : last.state === 'ok' ? readyItem('ok', `Yes: ${last.ip} got all its boot files ${ago(last.lastSeen)}`, 'Every step from the router to Windows PE worked.', ['Network starts', '#netstarts'])
+      : last.state === 'stopped' ? readyItem('bad', `${last.ip} stopped ${ago(last.lastSeen)}: ${last.stage}`, last.advice, ['Network starts', '#netstarts'])
+      : readyItem('wait', `${last.ip} is starting now: ${last.stage}`, null, ['Network starts', '#netstarts']);
+
+    const rules = n.rules;
+    const def = netImages().find((i) => i.id === rules.defaultImageId);
+    return el('div', { class: 'net-setup' },
+      ringSec('power', '1. Turn it on', null,
+        ringRow('Answer PCs starting from the network', null,
+          el('label', { class: 'switch-label' }, on, el('strong', {}, n.settings.enabled ? 'On' : 'Off')),
+          el('span', { class: `small ${n.problem ? 'warn' : 'muted'}` }, onText)),
+        ringRow('Windows PE from', 'The small Windows that starts the install', pick,
+          el('span', { class: `small ${peNote && chosen?.status.state !== 'preparing' ? 'warn' : 'muted'}` },
+            peNote ?? 'Made from your ISO on this server. It has the network and storage drivers for most PCs; add more under Drivers.'))),
+      ringSec('network', '2. Tell your router where to send PCs', null,
+        ringRow('DHCP network boot', 'Option 66 and 67',
+          copyBox('Server (option 66)', addr),
+          copyBox('File (option 67)', n.routerFile),
+          el('span', { class: 'small muted' }, el('strong', {}, 'UniFi: '), 'Settings › Networks › your network › DHCP › Network Boot. ',
+            `Other routers: the same two values, often called "next server" (or "TFTP server") and "boot file name". Let PCs reach this server on UDP port 69${n.httpPort ? ` and TCP port ${n.httpPort}` : ''}.`)),
+        ringRow('Is it working?', null, el('ul', { class: 'ready-list flush' }, working))),
+      ringSec('shield-check', '3. Before your first PC', null,
+        el('ul', { class: 'ready-list' },
+          readyItem('ok', 'PCs start in UEFI mode', 'Legacy (BIOS) start isn\'t supported. Secure Boot can stay on: the start-up file is signed by Microsoft (the PC must allow Microsoft\'s third-party UEFI certificate, as most do).'),
+          def ? readyItem('ok', 'A default image is set', `${def.name}. You can pick another for each PC when you install it.`, null)
+            : readyItem('warn', 'No default image yet', netImages().length ? 'Pick one under Rules: it is offered first for each PC.' : 'Build an image first: PCs install an image you built.', null),
+          readyItem('warn', 'Only your networks', 'PCs on networks that aren\'t allowed to reach the console (Settings › Console networks) are ignored. A guest network usually isn\'t, and that\'s what you want.'))),
+    );
+  }
+
+  const netMaker = (m) => (m ?? '?').replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase() || '?';
+  const netGb = (bytes) => bytes ? `${Math.round(bytes / 1e9)} GB` : '';
+  const netDisk = (d) => [netGb(d.sizeBytes), d.name].filter(Boolean).join(' ') || `Disk ${d.number}`;
+
+  function netWaitingPane(n) {
+    const waiting = n.sessions.filter((x) => x.status === 'waiting');
+    const answered = n.sessions.filter((x) => x.status !== 'waiting');
+    return el('div', {},
+      el('p', { class: 'muted net-intro' }, 'PCs that start from the network wait here with a code on their screen. Nothing happens to a PC until you press ', el('strong', {}, 'Install'),
+        '. A PC that was enrolled before is recognised and keeps its name and group.'),
+      waiting.length ? el('div', { class: 'net-cards' }, ...waiting.map((s) => netWaitingCard(s)))
+        : el('div', { class: 'empty-state' }, icon('network'), el('strong', {}, 'No PC is waiting'),
+          el('span', {}, n.settings.enabled ? 'Start a PC from the network (usually F12 at power-on). It shows here with the code on its screen.' : 'Turn network boot on under Set up first.')),
+      answered.length ? el('div', { class: 'card net-answered' },
+        el('div', { class: 'card-head' }, el('h3', {}, 'Answered in the last few hours')),
+        el('div', { class: 'table-wrap' }, el('table', {},
+          el('thead', {}, el('tr', {}, el('th', {}, 'Code'), el('th', {}, 'PC'), el('th', {}, 'What happened'))),
+          el('tbody', {}, ...answered.map((s) => el('tr', {},
+            el('td', { class: 'name' }, s.code),
+            el('td', {}, pcModel(s.hello) || 'Unknown PC', el('span', { class: 'sub-line' }, `Serial ${s.hello.serial ?? '?'} · ${s.ip}`)),
+            el('td', { class: s.failed ? 'warn' : '' }, s.status === 'rejected' ? (s.message ?? 'Turned away')
+              : s.status === 'capture' ? `Capturing: ${s.step ?? 'starting'} ${s.percent}%`
+              : el('div', {}, `${s.imageName}: ${s.step ?? 'starting'} ${s.percent}%`, el('progress', { class: 'bar', max: 100, value: s.percent }))))))))) : null);
+  }
+
+  function netWaitingCard(s) {
+    const h = s.hello;
+    const admin = isFullAdmin();
+    const images = netImages();
+    const p = netPicks[s.id] ??= { imageId: s.suggestedImageId ?? images[0]?.id ?? '', disk: h.disks.find((d) => d.sizeBytes === 0 || d.sizeBytes >= 20e9)?.number ?? h.disks[0]?.number ?? 0,
+      name: s.suggestedName ?? '', groupId: s.suggestedGroupId ?? '', nameEdited: false };
+    const imagePick = el('select', { 'aria-label': 'Image', disabled: admin ? null : '' },
+      ...(images.length ? images.map((i) => el('option', { value: i.id, selected: i.id === p.imageId ? '' : null }, i.name)) : [el('option', { value: '' }, 'Build an image first')]));
+    imagePick.addEventListener('change', () => { p.imageId = imagePick.value; });
+    const diskPick = h.disks.length > 1 ? el('select', { 'aria-label': 'Disk', disabled: admin ? null : '' },
+      ...h.disks.map((d) => el('option', { value: d.number, selected: d.number === p.disk ? '' : null }, `Disk ${d.number}: ${netDisk(d)}`))) : null;
+    diskPick?.addEventListener('change', () => { p.disk = Number(diskPick.value); });
+    // The name comes from pre-staging or the PC's entry; a name pattern is filled in at Install for the image chosen.
+    const fixedName = !!(s.prestagedName || s.known);
+    const name = el('input', { 'aria-label': 'Name', value: p.name, maxlength: 15, spellcheck: 'false', placeholder: 'Windows picks one', disabled: admin ? null : '' });
+    name.addEventListener('input', () => { p.name = name.value; p.nameEdited = true; });
+    const groupPick = el('select', { 'aria-label': 'Group', disabled: admin ? null : '' }, el('option', { value: '' }, 'The image\'s group'),
+      ...state.groups.map((g) => el('option', { value: g.id, selected: String(g.id) === String(p.groupId) ? '' : null }, g.name)));
+    groupPick.addEventListener('change', () => { p.groupId = groupPick.value; });
+    const disk = h.disks.find((d) => d.number === p.disk);
+    const k = s.known;
+    const thisPc = k
+      ? el('span', {}, 'Was ', el('a', { href: `#device/${k.deviceId}` }, k.displayName ?? k.hostname), k.groupName ? ` (${k.groupName})` : '',
+        k.lastSeen ? `, last seen ${monthDay(k.lastSeen)}` : '', '. Reinstalling keeps its name and group.')
+      : s.prestagedName ? el('span', {}, `Pre-staged as ${s.prestagedName}.`)
+      : el('span', {}, 'New: not pre-staged, never enrolled.');
+    const install = async () => {
+      if (!imagePick.value) { showNotice('Build an image first.'); return; }
+      const d = h.disks.find((x) => x.number === p.disk);
+      if (!await ask(`Erase ${d ? `disk ${d.number} (${netDisk(d)})` : `disk ${p.disk}`} and install ${imagePick.selectedOptions[0].textContent}?`,
+        `On the PC showing code ${s.code}${k ? `, ${k.displayName ?? k.hostname}` : ''}. Everything on that disk is deleted.`, { ok: 'Erase and install', danger: true })) return;
+      const body = { imageId: imagePick.value, diskNumber: p.disk, name: fixedName || p.nameEdited ? (p.name.trim() || null) : null, groupId: p.groupId ? Number(p.groupId) : null };
+      await api(`imaging/network/${s.id}/approve`, { method: 'POST', body: JSON.stringify(body) });
+      delete netPicks[s.id];
+      toast(`Installing on the PC showing ${s.code}. Follow it on Installs.`, 'ok');
+      loadNetwork();
+    };
+    const reject = async () => {
+      await api(`imaging/network/${s.id}/reject`, { method: 'POST' });
+      delete netPicks[s.id];
+      toast(`The PC showing ${s.code} starts from its own disk.`, 'ok');
+      loadNetwork();
+    };
+    return el('div', { class: `card net-pc${k ? ' known' : ''}` },
+      el('div', { class: 'net-code' }, el('strong', {}, s.code), el('span', { class: 'muted small' }, 'on the PC\'s screen')),
+      el('div', { class: 'net-facts' },
+        el('div', { class: 'net-model' }, el('span', { class: 'maker' }, netMaker(h.manufacturer)), el('strong', {}, pcModel(h) || 'Unknown PC')),
+        el('div', { class: 'kv-list' },
+          el('span', {}, 'Serial'), el('span', {}, h.serial || '–'),
+          el('span', {}, 'Network'), el('span', {}, [h.macs[0], s.ip].filter(Boolean).join(' · ')),
+          el('span', {}, 'Disk'), el('span', {}, h.disks.length ? `${disk ? netDisk(disk) : netDisk(h.disks[0])} · ${plural(h.disks.length, 'disk')}` : 'None found'),
+          el('span', {}, 'This PC'), thisPc,
+          s.givesUpAt ? el('span', {}, 'Waits until') : null,
+          s.givesUpAt ? el('span', { class: 'muted' }, `${new Date(s.givesUpAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, then starts from its own disk`) : null)),
+      el('div', { class: 'net-form' },
+        el('label', {}, el('span', {}, 'Image'), imagePick),
+        diskPick ? el('label', {}, el('span', {}, 'Disk'), diskPick) : null,
+        el('label', {}, el('span', {}, 'Name'), name),
+        el('label', {}, el('span', {}, 'Group'), groupPick),
+        el('div', { class: 'callout warn net-erase' }, icon('triangle-alert', 'sm'), el('span', {}, 'Everything on the disk is erased.')),
+        admin ? el('div', { class: 'row-actions' },
+          el('button', { type: 'button', class: 'btn primary', onclick: install }, 'Install'),
+          el('button', { type: 'button', class: 'btn', onclick: reject }, 'Not this PC')) : null));
+  }
+
+  function netRulesPane(n) {
+    const admin = isFullAdmin();
+    const r = netRules ?? { ...n.rules };
+    const edit = (change) => { Object.assign(r, change); netRules = r; };
+    const radios = (name, options, value, onpick) => el('div', { class: 'radio-list' }, ...options.map(([key, title, text]) => el('label', { class: 'radio' },
+      el('input', { type: 'radio', name, value: key, checked: key === value ? '' : null, disabled: admin ? null : '', onchange: () => onpick(key) }),
+      el('span', {}, el('span', {}, title), text ? el('span', { class: 'muted small' }, text) : null))));
+    const images = netImages();
+    const imagePick = el('select', { 'aria-label': 'Default image', disabled: admin ? null : '' }, el('option', { value: '' }, 'None'),
+      ...images.map((i) => el('option', { value: i.id, selected: i.id === r.defaultImageId ? '' : null }, i.name)));
+    imagePick.addEventListener('change', () => edit({ defaultImageId: imagePick.value || null }));
+    const toDisk = el('input', { type: 'checkbox', class: 'switch', checked: r.afterInstallToDisk ? '' : null, disabled: admin ? null : '', 'aria-label': 'Start from the disk after installing' });
+    toDisk.addEventListener('change', () => edit({ afterInstallToDisk: toDisk.checked }));
+    const wait = el('input', { type: 'number', class: 'num', min: 0, max: 1440, value: r.waitMinutes, disabled: admin ? null : '', 'aria-label': 'Minutes' });
+    wait.addEventListener('input', () => edit({ waitMinutes: Math.round(Number(wait.value)) }));
+    const save = async () => {
+      if (r.otherPcs === 'default' && n.rules.otherPcs !== 'default'
+        && !await ask('Install the default image on any PC without asking?', 'Any PC that starts from this network and isn\'t enrolled or pre-staged is erased. Only do this where you trust every PC that can start up.', { ok: 'Save', danger: true })) return;
+      try {
+        imagingNet.rules = await api('imaging/network/rules', { method: 'PUT', body: JSON.stringify(r) });
+        netRules = null;
+        toast('Rules saved.', 'ok');
+        drawNetPage();
+      } catch { /* message shown */ }
+    };
+    return el('div', {},
+      ringSec('list-checks', 'When a PC starts from the network', null,
+        ringRow('Pre-staged PCs with an image', 'Matched by serial number or network address',
+          radios('nr-pre', [[true, 'Install straight away', 'Nobody needs to press anything. Its name, group and image come from Pre-staged PCs.'], [false, 'Wait for me like any other PC']],
+            r.prestagedInstall, (v) => edit({ prestagedInstall: v }))),
+        ringRow('PCs DeviceHaven already knows', 'Enrolled before',
+          radios('nr-known', [['offer', 'Wait for me, and offer to reinstall with the same name and group'],
+            ['disk', 'Start from the disk instead', 'Stops a PC set to start from the network every time from being offered a reinstall.']], r.knownPcs, (v) => edit({ knownPcs: v }))),
+        ringRow('Any other PC', null,
+          radios('nr-other', [['wait', 'Wait for me to approve it (shows a code)'],
+            ['default', 'Install the default image without asking', 'Only on networks where you trust every PC that can start up. Laptops brought from home would be erased.']],
+            r.otherPcs, (v) => { edit({ otherPcs: v }); drawNetPage(); })),
+        ringRow('Default image', 'Offered first when you install a PC', imagePick,
+          r.otherPcs === 'default' && !r.defaultImageId ? el('span', { class: 'small warn' }, 'Choose one: other PCs install it without asking.') : null),
+        ringRow('After installing', null,
+          el('label', { class: 'switch-label' }, toDisk, el('span', {}, el('strong', {}, 'Start from the disk if the PC tries the network again'),
+            el('span', { class: 'muted small block' }, 'PCs often keep the network first in their start order. This stops them reinstalling in a loop (for 2 hours after each install).')))),
+        ringRow('Waiting PCs give up after', null,
+          el('div', { class: 'inline' }, wait, el('span', {}, 'minutes, then start from the disk')),
+          el('span', { class: 'small muted' }, '0 waits until you answer. A PC turned away, or that gave up, starts from its own disk if it tries the network again in the next 15 minutes.'))),
+      admin ? el('div', { class: 'row-actions net-save' },
+        el('button', { type: 'button', class: 'btn primary', onclick: save }, 'Save rules'),
+        el('button', { type: 'button', class: 'btn', onclick: () => { netRules = null; drawNetPage(); } }, 'Undo changes')) : null);
   }
 
   // The small USB boot stick: Windows PE that connects to this server, like network boot.
@@ -4370,17 +4546,6 @@
     }
     location.href = `/api/admin/imaging/boot-stick?sourceId=${chosen.id}`;
     toast('Downloading the boot stick files (under 1 GB). Copy them onto a FAT32 USB drive; the README inside says what to do.', 'ok');
-  });
-
-  $('net-save').addEventListener('click', async () => {
-    const on = $('net-on').checked;
-    const name = $('net-image').selectedOptions[0]?.textContent ?? '';
-    const r = await api('imaging/network', { method: 'PUT', body: JSON.stringify({ enabled: on, bootSourceId: $('net-image').value || null }) });
-    netEdited = false;
-    toast(!on ? 'Saved. Network installs are off.'
-      : r.running ? `Saved. PCs starting from the network get Windows PE from ${name}.`
-      : `Saved, but network installs aren't running: ${r.problem ?? 'see the card.'}`, on && !r.running ? 'error' : 'ok');
-    loadNetwork();
   });
 
   // Uploads

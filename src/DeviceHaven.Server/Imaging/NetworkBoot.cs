@@ -14,11 +14,31 @@ namespace DeviceHaven.Server.Imaging;
 
 /// <summary>Network installs: on or off, and which ISO's Windows PE starts PCs. BootImageId is from before
 /// Windows PE was made on the server; it still points at that image's ISO.</summary>
-public sealed record NetworkBootSettings(bool Enabled = false, Guid? BootImageId = null, Guid? BootSourceId = null);
+public sealed record NetworkBootSettings(bool Enabled = false, Guid? BootImageId = null, Guid? BootSourceId = null, NetworkBootRules? Rules = null);
 
-/// <summary>A PC that started from the network, as shown in the console.</summary>
+/// <summary>
+/// What happens to each kind of PC that starts from the network. The defaults erase nothing new without you:
+/// pre-staged PCs with an image install straight away, every other PC waits with a code.
+/// </summary>
+/// <param name="PrestagedInstall">Pre-staged PCs with an image install without anyone approving them.</param>
+/// <param name="KnownPcs">PCs already enrolled: "offer" (wait, and reinstall keeping their name and group) or "disk" (start from their own disk).</param>
+/// <param name="OtherPcs">Any other PC: "wait" (for you to approve it) or "default" (install the default image without asking).</param>
+/// <param name="DefaultImageId">The image offered first when you approve a PC, and installed by "default".</param>
+/// <param name="AfterInstallToDisk">A PC that tries the network again after its install starts from its own disk instead.</param>
+/// <param name="WaitMinutes">How long a PC waits for you before it gives up and starts from its own disk (0: it waits until you answer).</param>
+public sealed record NetworkBootRules(bool PrestagedInstall = true, string KnownPcs = "offer", string OtherPcs = "wait", Guid? DefaultImageId = null,
+    bool AfterInstallToDisk = true, int WaitMinutes = 60)
+{
+    /// <summary>Who approved an install the rules started: the default image, for a PC nobody pre-staged.</summary>
+    public const string DefaultImageActor = "rules: default image";
+    public const string Offer = "offer", Disk = "disk", Wait = "wait", Default = "default";
+}
+
+/// <summary>A PC that started from the network, as shown in the console. Known: the enrolled PC it is; Suggested*: what Install uses unless you change it.</summary>
 public sealed record BootSessionView(Guid Id, string Code, string Ip, BootHello Hello, DateTimeOffset StartedAt, string Status,
-    string? ImageName, int DiskNumber, string? Step, int Percent, bool Failed, DateTimeOffset LastSeen, string? PrestagedName = null);
+    string? ImageName, int DiskNumber, string? Step, int Percent, bool Failed, DateTimeOffset LastSeen, string? PrestagedName = null,
+    KnownPc? Known = null, string? SuggestedName = null, long? SuggestedGroupId = null, Guid? SuggestedImageId = null, string? Message = null,
+    DateTimeOffset? GivesUpAt = null);
 
 /// <summary>
 /// Network installs. When switched on, the server answers TFTP on port 69 and HTTP on the boot port. A PC
@@ -70,6 +90,9 @@ public sealed class NetworkBoot(
         public string? WifiProfile { get; set; }
         public List<BootDriverPack> Drivers { get; set; } = [];
         public PrestagedPc? Prestaged { get; set; }
+        public KnownPc? Known { get; set; }
+        /// <summary>Until then, the PC at this address starts from its own disk if it tries the network again.</summary>
+        public DateTimeOffset? ToDiskUntil { get; set; }
         public Guid? CaptureId { get; set; }
         public Guid? InstallId { get; set; }
         public string? Message { get; set; }
@@ -83,6 +106,11 @@ public sealed class NetworkBoot(
 
     public NetworkBootSettings Settings =>
         store.GetSettingJson(SettingsKey) is { } json ? JsonSerializer.Deserialize<NetworkBootSettings>(json) ?? new() : new();
+
+    public NetworkBootRules Rules => Settings.Rules ?? new();
+
+    public void SaveRules(NetworkBootRules rules) =>
+        store.SetSettingJson(SettingsKey, JsonSerializer.Serialize(Settings with { Rules = rules }));
 
     public async Task SaveSettingsAsync(NetworkBootSettings settings)
     {
@@ -187,7 +215,7 @@ public sealed class NetworkBoot(
                 return File.OpenRead(helper.ShimPath);
             case IpxeName or "ipxe.efi" when helper.HasIpxe:
                 return File.OpenRead(helper.IpxePath);
-            case ScriptName when helper.HasIpxe && JustInstalled(client):
+            case ScriptName when helper.HasIpxe && StartsFromDisk(client):
                 return new MemoryStream(System.Text.Encoding.ASCII.GetBytes(LocalDiskScript));
             case ScriptName when helper.HasIpxe && _http is not null && pe.ReadyPath(sourceId) is not null:
                 return new MemoryStream(System.Text.Encoding.ASCII.GetBytes(IpxeScript(ServerAddressFor(client), _http.Port)));
@@ -249,14 +277,23 @@ public sealed class NetworkBoot(
     /// (the disk with the new Windows). Without this, a PC whose firmware puts the network first loops back
     /// into the installer instead of finishing Windows setup.
     /// </summary>
-    internal const string LocalDiskScript = "#!ipxe\necho\necho DeviceHaven: Windows was just installed on this PC. Starting it from its own disk...\nsleep 2\nexit 1\n";
+    internal const string LocalDiskScript = "#!ipxe\necho\necho DeviceHaven: starting this PC from its own disk...\nsleep 2\nexit 1\n";
 
-    /// <summary>A PC at this address finished a network install in the last two hours.</summary>
-    internal bool JustInstalled(IPAddress client)
+    /// <summary>How long a PC that was turned away (or gave up waiting) starts from its own disk if it tries the network again.</summary>
+    public static readonly TimeSpan AfterTurnedAway = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// The PC at this address goes to its own disk: it finished a network install in the last two hours (unless the
+    /// rules say otherwise), or it was just turned away. Otherwise a PC whose firmware puts the network first loops.
+    /// </summary>
+    internal bool StartsFromDisk(IPAddress client)
     {
         var ip = client.ToString();
-        var since = time.GetUtcNow() - AfterInstall;
-        return _sessions.Values.Any(s => s.Ip == ip && s.Status == BootStatus.Approved && s.Percent == 100 && !s.Failed && s.LastSeen >= since);
+        var now = time.GetUtcNow();
+        var since = now - AfterInstall;
+        var afterInstall = Rules.AfterInstallToDisk;
+        return _sessions.Values.Any(s => s.Ip == ip &&
+            ((afterInstall && s.Status == BootStatus.Approved && s.Percent == 100 && !s.Failed && s.LastSeen >= since) || s.ToDiskUntil > now));
     }
 
     /// <summary>The address of this server that a PC on that network reaches it at.</summary>
@@ -346,12 +383,28 @@ public sealed class NetworkBoot(
 
         session.InstallId = store.StartNetworkInstall(session.Hello, ip, session.Code, IPAddress.TryParse(ip, out var address) ? attempts.StartedAt(address, time.GetUtcNow() - TimeSpan.FromMinutes(20)) : null);
 
-        // A PC you pre-staged with an image installs without waiting, when there's no doubt which disk.
         session.Prestaged = store.FindPrestaged(session.Hello.Serial, session.Hello.Macs);
-        if (session.Prestaged is { ImageId: { } imageId } && session.Hello.Disks.Where(d => d.SizeBytes is 0 or >= 20_000_000_000).ToList() is [var only])
+        session.Known = store.FindKnownPc(session.Hello.Serial, session.Hello.Macs);
+        var rules = Rules;
+        var onlyDisk = session.Hello.Disks.Where(d => d.SizeBytes is 0 or >= 20_000_000_000).ToList() is [var one] ? one : null;
+        if (session.Prestaged is { ImageId: { } imageId })
         {
-            if (Approve(session.Id, imageId, only.Number, "pre-staged") is { } problem)
+            // A PC you pre-staged with an image installs without waiting, when there's no doubt which disk.
+            if (rules.PrestagedInstall && onlyDisk is not null && Approve(session.Id, imageId, onlyDisk.Number, "pre-staged") is { } problem)
                 store.Audit("pre-staged", "imaging.network_not_approved", session.Prestaged.Serial ?? session.Prestaged.Mac, problem);
+        }
+        else if (session.Prestaged is null && session.Known is { } known)
+        {
+            // A PC that's already enrolled, set to start from the network every time: back to its own Windows.
+            if (rules.KnownPcs == NetworkBootRules.Disk)
+                ToDisk(session, $"This PC is {known.DisplayName ?? known.Hostname} in DeviceHaven. Starting it from its own disk.", "rules",
+                    "Known PC: started from its disk", $"DeviceHaven knows it as {known.DisplayName ?? known.Hostname}, and the rules start known PCs from their own disk.");
+        }
+        else if (session.Prestaged is null && rules.OtherPcs == NetworkBootRules.Default && rules.DefaultImageId is { } defaultImage && onlyDisk is not null)
+        {
+            // Only on networks where every PC that can start is yours: the default image, without asking.
+            if (Approve(session.Id, defaultImage, onlyDisk.Number, NetworkBootRules.DefaultImageActor) is { } problem)
+                store.Audit("rules", "imaging.network_not_approved", $"code {session.Code}", problem);
         }
         return new BootHelloResponse(session.Id, session.Code, token);
     }
@@ -374,6 +427,7 @@ public sealed class NetworkBoot(
     public BootPlan? Plan(Guid id, string? token)
     {
         if (Find(id, token) is not { } s) return null;
+        GiveUp(s, Rules);
         if (s.Status == BootStatus.Capture) return new BootPlan(s.Status, s.ImageName, 0, 0, null, null, "Capture this PC's Windows");
         if (s.Status != BootStatus.Approved || s.ImageId is not { } imageId || store.GetImage(imageId) is not { } image)
             return new BootPlan(s.Status, null, 0, 0, null, null, s.Message);
@@ -468,25 +522,65 @@ public sealed class NetworkBoot(
     public IReadOnlyList<BootSessionView> Sessions()
     {
         Tidy();
+        var rules = Rules;
+        foreach (var s in _sessions.Values) GiveUp(s, rules);
         return _sessions.Values.OrderByDescending(s => s.StartedAt)
-            .Select(s => new BootSessionView(s.Id, s.Code, s.Ip, s.Hello, s.StartedAt, s.Status, s.ImageName, s.DiskNumber, s.Step, s.Percent, s.Failed, s.LastSeen,
-                s.Prestaged is { } p ? p.Name ?? "pre-staged" : null))
+            .Select(s =>
+            {
+                var image = s.Prestaged?.ImageId ?? rules.DefaultImageId;
+                return new BootSessionView(s.Id, s.Code, s.Ip, s.Hello, s.StartedAt, s.Status, s.ImageName, s.DiskNumber, s.Step, s.Percent, s.Failed, s.LastSeen,
+                    s.Prestaged is { } p ? p.Name ?? "pre-staged" : null, s.Known,
+                    s.Status == BootStatus.Waiting ? SuggestedName(s, image is { } i ? store.GetImage(i) : null) : null,
+                    s.Prestaged?.GroupId ?? s.Known?.GroupId, image, s.Message,
+                    s.Status == BootStatus.Waiting && rules.WaitMinutes > 0 ? s.StartedAt.AddMinutes(rules.WaitMinutes) : null);
+            })
             .ToList();
     }
 
+    /// <summary>The name the PC gets unless you type another: pre-staged, its name in DeviceHaven, or the image's pattern.</summary>
+    private static string? SuggestedName(Session s, OsImage? image) =>
+        s.Prestaged?.Name ?? s.Known?.Hostname ?? (image is not null && ComputerNames.IsPattern(image.Settings.Setup.ComputerName)
+            ? ComputerNames.Resolve(image.Settings.Setup.ComputerName!, s.Hello.Serial, s.Hello.Macs) : null);
+
+    /// <summary>A PC that waited longer than the rules allow gives up and starts from its own disk.</summary>
+    private void GiveUp(Session s, NetworkBootRules rules)
+    {
+        if (s.Status != BootStatus.Waiting || rules.WaitMinutes <= 0 || time.GetUtcNow() - s.StartedAt < TimeSpan.FromMinutes(rules.WaitMinutes)) return;
+        ToDisk(s, $"Nobody approved this PC in {plural(rules.WaitMinutes, "minute")}. Starting it from its own disk.", "rules",
+            "Gave up waiting", $"Nobody approved it in {plural(rules.WaitMinutes, "minute")}, so it started from its own disk. Nothing on it was changed.");
+    }
+
+    private static string plural(int n, string word) => $"{n} {word}{(n == 1 ? "" : "s")}";
+
+    /// <summary>Turns the PC away: the installer restarts it, and for a while it starts from its own disk instead of the network.</summary>
+    private void ToDisk(Session s, string message, string actor, string? title = null, string? text = null)
+    {
+        s.Status = BootStatus.Rejected;
+        s.Message = message;
+        s.ToDiskUntil = time.GetUtcNow() + AfterTurnedAway;
+        if (s.InstallId is { } installId) store.InstallCancelled(installId, actor, title, text);
+    }
+
     /// <summary>Lets the PC install the image onto the disk. The answer file gets a fresh enrolment code into the image's group.</summary>
-    public string? Approve(Guid id, Guid imageId, int disk, string actor)
+    public string? Approve(Guid id, Guid imageId, int disk, string actor, string? nameOverride = null, long? groupOverride = null)
     {
         if (!_sessions.TryGetValue(id, out var s)) return "That PC is no longer waiting.";
         if (s.Status != BootStatus.Waiting) return "That PC has already been answered.";
         if (store.GetImage(imageId) is not { BuiltVersion: > 0 } image || !image.Files.Any(f => f.Name == "install.wim")) return "Build the image first.";
         if (store.GetSource(image.SourceId) is not { } source) return "Its Windows ISO has been deleted.";
         if (s.Hello.Disks.Count > 0 && s.Hello.Disks.All(d => d.Number != disk)) return "Choose one of the PC's disks.";
-        // A pre-staged PC's name and group; otherwise a name pattern (FAM-{serial}) filled in from what the PC said.
+        if (groupOverride is { } g && store.ListGroups().All(x => x.Id != g)) return "Choose one of your groups.";
+        // The name and group chosen when approving; else a pre-staged PC's, or the name and group it has in DeviceHaven;
+        // else a name pattern (FAM-{serial}) filled in from what the PC said, and the image's group.
         var prestaged = s.Prestaged ?? store.FindPrestaged(s.Hello.Serial, s.Hello.Macs);
-        var name = prestaged?.Name ?? (ComputerNames.IsPattern(image.Settings.Setup.ComputerName)
-            ? ComputerNames.Resolve(image.Settings.Setup.ComputerName!, s.Hello.Serial, s.Hello.Macs) : null);
-        var (answer, note) = Endpoints.ImagingEndpoints.AnswerFile(image, source, store, dp, certs, addresses, name, prestaged?.GroupId);
+        s.Prestaged = prestaged;
+        var name = nameOverride ?? SuggestedName(s, image);
+        var groupId = groupOverride ?? prestaged?.GroupId ?? s.Known?.GroupId;
+        var (answer, note) = Endpoints.ImagingEndpoints.AnswerFile(image, source, store, dp, certs, addresses, name, groupId);
+        // A PC that's already enrolled: once the new install enrols, it takes the old entry's place (and keeps its shown name).
+        if (prestaged is null && s.Known is { } known)
+            store.SavePrestaged(new PrestagedPc(Guid.NewGuid(), Store.RealSerial(s.Hello.Serial), s.Hello.Macs.Select(Store.CleanMac).FirstOrDefault(m => m is not null),
+                name, groupId, null, $"Reinstall of {known.DisplayName ?? known.Hostname}", time.GetUtcNow(), null, null, Replaces: known.DeviceId));
         s.Drivers = image.Settings.ModelDrivers
             ? store.ListDriverPacks().Where(d => ImageRules.ModelMatches(s.Hello.Model, d.Models) && File.Exists(files.DriverPath(d.Id)))
                 .Select(d => new BootDriverPack(d.Id, d.Name, d.SizeBytes, d.Sha256)).ToList()
@@ -507,9 +601,7 @@ public sealed class NetworkBoot(
     public bool Reject(Guid id, string actor)
     {
         if (!_sessions.TryGetValue(id, out var s) || s.Status != BootStatus.Waiting) return false;
-        s.Status = BootStatus.Rejected;
-        s.Message = "The install was cancelled in the DeviceHaven console.";
-        if (s.InstallId is { } installId) store.InstallCancelled(installId, actor);
+        ToDisk(s, "Turned away in the DeviceHaven console. Starting this PC from its own disk.", actor);
         store.Audit(actor, "imaging.network_rejected", $"code {s.Code}");
         return true;
     }
