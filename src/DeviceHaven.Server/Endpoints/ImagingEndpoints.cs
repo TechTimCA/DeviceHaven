@@ -17,7 +17,13 @@ public sealed record DriverPackRequest(string? Name, IReadOnlyList<string>? Mode
 
 public sealed record CaptureRequest(Guid SourceId, string? Confirm);
 
-public sealed record ReimageRequest(Guid ImageId, string? Confirm, int WarningMinutes = 5);
+/// <summary>
+/// Reinstall a PC: the image, its name and group afterwards (blank keeps them), when ("now": it restarts into the
+/// install after a warning; "next": nothing happens until it next starts from the network), and a message for the
+/// person at it, shown in the restart warning.
+/// </summary>
+public sealed record ReimageRequest(Guid ImageId, string? Confirm, int WarningMinutes = 5, string? Name = null, long? GroupId = null,
+    string? When = null, string? Message = null);
 public sealed record PrestageRequest(string? Serial, string? Mac, string? Name, long? GroupId, Guid? ImageId, string? Note);
 public sealed record ImageBuildRequest(Guid DeviceId, bool Inspect = false);
 
@@ -546,23 +552,34 @@ public static partial class ImagingEndpoints
     public static void MapNetworkBootAdmin(RouteGroupBuilder admin)
     {
         // Install an image on a PC that's already here: it starts from the network once and installs with nobody
-        // at it, keeping its name and group. The new install replaces the old entry when it enrols.
+        // at it, keeping its name and group unless you change them. The new install replaces the old entry when it
+        // enrols. "now" asks the agent to restart it into network boot; "next" only leaves the one-off entry, so it
+        // installs the next time someone starts it from the network (a PC that's off or away).
         admin.MapPost("/devices/{id:guid}/reimage", (Guid id, ReimageRequest request, Store store, NetworkBoot boot, WindowsPe pe, ImagingFiles files) =>
         {
             if (store.GetDevice(id) is not { Device: { Revoked: false } device } detail) return Results.NotFound();
             if (!string.Equals(request.Confirm?.Trim(), device.Hostname, StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(request.Confirm?.Trim(), device.DisplayName, StringComparison.OrdinalIgnoreCase))
                 return AgentEndpoints.Error(400, "confirm", $"Type the PC's name, {device.DisplayName ?? device.Hostname}, to confirm.");
+            var when = request.When?.Trim().ToLowerInvariant() is { Length: > 0 } w ? w : "now";
+            if (when is not ("now" or "next")) return AgentEndpoints.Error(400, "when", "Choose now, or the next time it starts from the network.");
+            var now = when == "now";
             if (!device.OsName.Contains("Windows", StringComparison.OrdinalIgnoreCase)) return AgentEndpoints.Error(409, "windows", "Only Windows PCs can be reinstalled this way.");
-            if (device.ScriptsAllowed == false)
-                return AgentEndpoints.Error(409, "scripts_off", "This PC was installed with remote scripts turned off, so it won't reinstall itself remotely.");
+            var name = request.Name?.Trim() is { Length: > 0 } typed ? typed.ToUpperInvariant() : null;
+            if (name is not null && (!ComputerName().IsMatch(name) || name.All(char.IsDigit)))
+                return AgentEndpoints.Error(400, "name", "A PC name is 1 to 15 letters, digits or dashes, and not only digits.");
+            if (request.GroupId is { } g && store.ListGroups().All(x => x.Id != g)) return AgentEndpoints.Error(400, "group", "Choose one of your groups.");
+            var message = request.Message?.Trim() is { Length: > 0 } said ? said : null;
+            if (message is { Length: > 500 }) return AgentEndpoints.Error(400, "message", "Keep the message to 500 characters.");
+            if (now && device.ScriptsAllowed == false)
+                return AgentEndpoints.Error(409, "scripts_off", "This PC was installed with remote scripts turned off, so it won't restart itself into the install. Choose the next time it starts from the network instead.");
             if (request.WarningMinutes is < 0 or > 60) return AgentEndpoints.Error(400, "warning", "The warning must be between 0 and 60 minutes.");
             if (store.GetImage(request.ImageId) is not { } image) return AgentEndpoints.Error(400, "image", "Choose an image.");
             if (image.BuiltVersion == 0 || !File.Exists(Path.Combine(files.BuiltDir(image.Id), "install.wim")))
                 return AgentEndpoints.Error(409, "not_built", $"Build {image.Name} first.");
-            if (!boot.Settings.Enabled || boot.BootSourceId() is null)
+            if (now && (!boot.Settings.Enabled || boot.BootSourceId() is null))
                 return AgentEndpoints.Error(409, "network_off", "Turn on Network installs on the Imaging page first: the PC installs the image from the network.");
-            if (pe.ReadyPath(boot.BootSourceId()!.Value) is null)
+            if (now && pe.ReadyPath(boot.BootSourceId()!.Value) is null)
                 return AgentEndpoints.Error(409, "pe", "Windows PE for network installs isn't ready yet. See Network installs on the Imaging page.");
             // Placeholder serials ("To be filled by O.E.M.") are shared by many PCs: match those by network address only.
             var serial = Store.CleanSerial(detail.Inventory?.SerialNumber) is { } sn && !Regex.IsMatch(sn, "OEM|DEFAULT|TOBEFILLED|SERIALNUMBER|^0+$|^NONE$") ? sn : null;
@@ -570,15 +587,28 @@ public static partial class ImagingEndpoints
             if (serial is null && mac is null)
                 return AgentEndpoints.Error(409, "unknown_pc", "The PC hasn't reported its serial number or network address yet. Scan it, then try again.");
 
-            // One entry per PC: a pushed reinstall takes the place of any pre-staged entry for it.
+            // One entry per PC: a reinstall takes the place of any pre-staged entry for it.
             foreach (var old in store.ListPrestaged().Where(p => (serial is not null && p.Serial == serial) || (mac is not null && p.Mac == mac)))
                 store.DeletePrestaged(old.Id);
-            store.SavePrestaged(new PrestagedPc(Guid.NewGuid(), serial, mac, device.Hostname, device.GroupId, image.Id,
-                $"Reinstall of {device.DisplayName ?? device.Hostname}", store.Time.GetUtcNow(), null, null, Replaces: id));
+            var shown = device.DisplayName ?? device.Hostname;
+            var groupId = request.GroupId ?? device.GroupId;
+            store.SavePrestaged(new PrestagedPc(Guid.NewGuid(), serial, mac, name ?? device.Hostname, groupId, image.Id,
+                $"Reinstall of {shown}", store.Time.GetUtcNow(), null, null, Replaces: id));
+            var changes = string.Join("", new[]
+            {
+                name is not null && !string.Equals(name, device.Hostname, StringComparison.OrdinalIgnoreCase) ? $", renamed {name}" : null,
+                groupId != device.GroupId ? $", moving to {store.ListGroups().FirstOrDefault(x => x.Id == groupId)?.Name ?? "no group"}" : null,
+            });
+            if (!now)
+            {
+                store.Audit(AdminEndpoints.Actor, "device.reimage_next_start", device.Hostname,
+                    $"install {image.Name} the next time it starts from the network, erasing the PC{changes}");
+                return Results.NoContent();
+            }
             store.CreateCommand(id, CommandKinds.Reimage,
-                JsonSerializer.Serialize(new ReimagePayload(request.WarningMinutes, null), ProtocolJson.Default.ReimagePayload), AdminEndpoints.Actor!,
+                JsonSerializer.Serialize(new ReimagePayload(request.WarningMinutes, message), ProtocolJson.Default.ReimagePayload), AdminEndpoints.Actor!,
                 expiresAt: store.Time.GetUtcNow().AddDays(7));
-            store.Audit(AdminEndpoints.Actor, "device.reimage_requested", device.Hostname, $"install {image.Name}, erasing the PC");
+            store.Audit(AdminEndpoints.Actor, "device.reimage_requested", device.Hostname, $"install {image.Name}, erasing the PC{changes}");
             return Results.NoContent();
         });
 

@@ -468,7 +468,9 @@ public sealed partial class Store
         {
             if (GetDevice(old)?.Device is { } before)
             {
-                if (before.DisplayName is { } shown) SetDisplayName(deviceId, shown);
+                // A new name chosen for the reinstall replaces the old display name; otherwise it carries over.
+                if (before.DisplayName is { } shown && (pc.Name is null || string.Equals(pc.Name, before.Hostname, StringComparison.OrdinalIgnoreCase)))
+                    SetDisplayName(deviceId, shown);
                 RevokeDevice(old);
                 Audit("image setup", "device.reinstalled", inventory.Hostname, $"replaces the entry from {before.EnrolledAt:yyyy-MM-dd}");
             }

@@ -3825,6 +3825,7 @@
         admin && !busy && !i.inspection ? { label: 'Read its apps', icon: 'scan-search', onclick: () => pickImageBuilder(b, i, true) } : null,
         { label: 'See the answer file', icon: 'scroll-text', href: `/api/admin/imaging/images/${i.id}/autounattend.xml`, target: '_blank' },
         { label: 'Show the build log', icon: 'scroll-text', onclick: () => showImageLog(i) },
+        admin && i.builtVersion ? { label: 'Reinstall a PC with this image', icon: 'disc-3', onclick: () => pickPcThenReinstall(i.id) } : null,
         admin ? '-' : null,
         admin ? { label: 'Delete image', icon: 'trash-2', danger: true, onclick: () => deleteImage(i) } : null,
       ], `More for ${i.name}`)].filter(Boolean));
@@ -4967,6 +4968,7 @@
   }
 
   $('img-new').addEventListener('click', () => editImage(null));
+  $('img-reinstall').addEventListener('click', () => pickPcThenReinstall());
   $('if-close').addEventListener('click', () => closeDrawer());
   $('if-enroll').addEventListener('change', () => { $('if-enroll-wrap').hidden = !$('if-enroll').checked; });
 
@@ -7192,22 +7194,124 @@
     });
   }
 
-  async function openReimage(d) {
+  // ---------- Reinstall a PC ----------
+
+  /**
+   * Reinstall a PC with one of your images: opened from its page, an image's page or the Imaging Overview.
+   * "Now" restarts it into a network install after a warning; "next time" leaves a one-off entry, so it installs
+   * the next time someone starts it from the network. Its name and group stay unless you change them.
+   */
+  async function openReinstall(d, imageId = null) {
     if (!imaging) imaging = await api('imaging');
     const images = imaging.images.filter((i) => i.builtVersion > 0);
-    if (!images.length) { showNotice('Build an image first, under Imaging, Images.'); return; }
-    const net = await api('imaging/network').catch(() => null);
-    if (!net?.settings.enabled) { showNotice('Turn on network boot first, under Imaging, Network boot: the PC installs the image from the network.'); return; }
-    const pick = el('select', {}, ...images.map((i) => el('option', { value: i.id }, i.name)));
-    const warn = el('select', {}, ...[[0, 'None: restart now'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']]
-      .map(([v, t]) => el('option', { value: v, selected: v === 5 }, t)));
-    confirmByName(d, `Install an image on ${d.hostname}`, [
-      'The PC restarts from the network and installs the image with nobody at it. Everything on it is erased: files, apps and settings.',
-      'It keeps its name and group, and replaces this entry in the console when it enrols again. It must be plugged in by cable on a network that starts PCs from this server, and start in UEFI mode.',
-    ], 'Erase and install', async (confirm) => {
-      await api(`devices/${d.id}/reimage`, { method: 'POST', body: JSON.stringify({ imageId: pick.value, confirm, warningMinutes: Number(warn.value) }) });
-      toast(`${d.hostname} restarts from the network ${isOnline(d) ? 'shortly' : 'when it next checks in'} and installs ${pick.selectedOptions[0].textContent}. Follow it under Imaging, Network boot.`, 'ok');
-    }, el('div', {}, el('label', {}, 'Image', pick), el('label', {}, 'Warning for the person using it', warn)));
+    if (!images.length) { showNotice('Build an image first, under Imaging, Images: a PC is reinstalled from a built image.'); return; }
+    const [detail, net] = await Promise.all([api(`devices/${d.id}`).catch(() => null), api('imaging/network').catch(() => null)]);
+    try { state.groups = await api('groups'); } catch { /* signed out */ }
+    const dev = detail?.device ?? d;
+    const inv = detail?.inventory ?? null;
+    const shown = dev.hostname;                 // its custom name where one is set
+    const computer = dev.computerName ?? dev.hostname;
+    const netOn = !!net?.settings?.enabled;
+    const scriptsOff = dev.scriptsAllowed === false;
+
+    const pick = el('select', { id: 'ri-image' }, ...images.map((i) => el('option', { value: i.id, selected: i.id === imageId }, `${i.name} · build ${inUse(i)}`)));
+    const name = el('input', { id: 'ri-name', value: computer, maxlength: 15, autocomplete: 'off', spellcheck: 'false' });
+    const group = el('select', { id: 'ri-group' },
+      dev.groupId ? null : el('option', { value: '', selected: true }, 'Everyone (keep)'),
+      ...state.groups.map((g) => el('option', { value: g.id, selected: g.id === dev.groupId }, g.id === dev.groupId ? `${g.name} (keep)` : g.name)));
+    const radio = (value, title, text, checked) => el('label', { class: 'choice-card' },
+      el('input', { type: 'radio', name: 'ri-when', value, checked }), el('span', {}, el('strong', {}, title), el('small', {}, text)));
+    const startNow = netOn && !scriptsOff;
+    const when = el('div', { class: 'choice-cards ri-when', role: 'radiogroup', 'aria-label': 'When' },
+      radio('now', 'Now, over the network', `The PC restarts into the install after a warning${isOnline(dev) ? '' : ', once it checks in'}.`, startNow),
+      radio('next', 'Next time someone starts it from the network', "Nothing happens until then. Use this for a PC that's off or away.", !startNow));
+    const whenNow = () => when.querySelector('input:checked')?.value === 'now';
+    const nowNote = el('div', { class: 'callout warn ri-note' }, icon('triangle-alert', 'sm'), el('span', {}, scriptsOff
+      ? "This PC was installed with remote scripts turned off, so it won't restart itself into the install. Choose the next time it starts from the network."
+      : 'Network boot is off, so the PC has nothing to start from. Turn it on under ', scriptsOff ? null : el('a', { href: '#netboot' }, 'Imaging, Network boot'), scriptsOff ? null : ' first.'));
+    const warn = el('select', { id: 'ri-warn' }, ...[[0, 'None: restart straight away'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']]
+      .map(([v, t]) => el('option', { value: v, selected: v === 15 }, t)));
+    const warnRow = el('label', {}, 'Warning before it restarts', warn);
+    const msgOn = el('input', { type: 'checkbox', class: 'switch', id: 'ri-msg-on' });
+    const msg = el('textarea', { id: 'ri-msg', rows: 3, maxlength: 500, 'aria-label': 'Message to the person using it' }, 'IT is reinstalling Windows on this PC. Save your work to OneDrive.');
+    const msgRow = el('div', { class: 'ri-msg' }, el('label', { class: 'switch-label', for: 'ri-msg-on' }, msgOn, 'Send the person a message first'),
+      el('p', { class: 'muted small' }, 'Shown in the restart warning, in place of the usual words.'), msg);
+    const box = el('input', { id: 'ri-confirm', autocomplete: 'off', spellcheck: 'false', 'aria-label': `Type ${shown} to confirm` });
+    const go = el('button', { type: 'submit', class: 'btn danger', disabled: true }, icon('disc-3'), `Reinstall ${shown}`);
+    const typedOk = () => [shown, computer].some((n) => box.value.trim().toLowerCase() === n.toLowerCase());
+    const refresh = () => {
+      const now = whenNow();
+      nowNote.hidden = !now || (netOn && !scriptsOff);
+      warnRow.hidden = !now;
+      msgRow.hidden = !now;
+      msg.hidden = !msgOn.checked;
+      go.disabled = !typedOk() || (now && (!netOn || scriptsOff));
+    };
+    [box, name].forEach((n) => n.addEventListener('input', refresh));
+    when.addEventListener('change', refresh);
+    msgOn.addEventListener('change', refresh);
+
+    const facts = [inv?.model ? [inv.manufacturer, inv.model].filter(Boolean).join(' ') : null, dev.groupName ?? 'Everyone', dev.osName,
+      isOnline(dev) ? 'online' : `last seen ${ago(dev.lastSeen).toLowerCase()}`].filter(Boolean);
+    const form = el('form', { class: 'dest-form ri-form' },
+      el('p', { class: 'ri-sub muted small' }, facts.join(' · ')),
+      el('label', {}, 'Image', pick),
+      el('div', { class: 'ri-pair' }, el('label', {}, 'Name', name), el('label', {}, 'Group', group)),
+      el('p', { class: 'muted small ri-hint' }, 'It keeps its name and group unless you change them. The new install takes this PC\'s place in the console when it enrols.'),
+      el('div', { class: 'ri-field' }, el('span', { class: 'ri-label' }, 'When'), when, nowNote),
+      warnRow,
+      el('div', { class: 'callout bad ri-erase' }, icon('triangle-alert', 'sm'), el('span', {},
+        el('strong', {}, 'Everything on the PC is erased: '), 'files, apps and settings. Files in OneDrive are safe. Its old entry, with its BitLocker key and history, stays in DeviceHaven. ',
+        'It installs from the network: plugged in by cable, starting in UEFI mode.')),
+      msgRow,
+      el('label', {}, `Type ${shown} to confirm`, box),
+      el('div', { class: 'row-actions left ri-actions' }, go, el('button', { type: 'button', class: 'btn', onclick: () => closeDrawer() }, 'Cancel')));
+    refresh();
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (go.disabled) return;
+      const now = whenNow();
+      const typedName = name.value.trim().toUpperCase();
+      const body = {
+        imageId: pick.value, confirm: box.value.trim(), when: now ? 'now' : 'next', warningMinutes: Number(warn.value),
+        name: typedName && typedName !== computer.toUpperCase() ? typedName : null,
+        groupId: group.value && group.value !== String(dev.groupId ?? '') ? Number(group.value) : null,
+        message: now && msgOn.checked ? msg.value.trim() || null : null,
+      };
+      go.disabled = true;
+      try {
+        await api(`devices/${dev.id}/reimage`, { method: 'POST', body: JSON.stringify(body) });
+      } catch { refresh(); return; }
+      closeDrawer();
+      const image = pick.selectedOptions[0].textContent.split(' · ')[0];
+      toast(now
+        ? `${shown} restarts from the network ${isOnline(dev) ? 'after the warning' : 'once it checks in'} and installs ${image}. Follow it under Imaging, Installs.`
+        : `${shown} installs ${image} the next time someone starts it from the network. Until then nothing changes.`, 'ok');
+    });
+    openDrawer(form, `Reinstall ${shown}`);
+  }
+
+  /** Choose a Windows PC to reinstall, from an image's page or the Imaging Overview. */
+  async function pickPcThenReinstall(imageId = null) {
+    if (!state.devices.length) { try { state.devices = await api('devices'); } catch { return; } }
+    const pcs = state.devices.filter((x) => !x.revoked && isWindowsPc(x)).sort((a, b) => a.hostname.localeCompare(b.hostname));
+    if (!pcs.length) { showNotice('No Windows PCs are enrolled yet.'); return; }
+    const search = el('input', { type: 'search', id: 'ri-search', placeholder: 'Search by name or group', autocomplete: 'off', 'aria-label': 'Search PCs' });
+    const list = el('div', { class: 'ri-pcs', role: 'list' });
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      const shown = pcs.filter((x) => !q || [x.hostname, x.computerName, x.groupName].some((t) => t?.toLowerCase().includes(q))).slice(0, 50);
+      list.replaceChildren(...(shown.length ? shown.map((x) => el('button', { type: 'button', class: 'ri-pc', role: 'listitem', onclick: () => { closeDrawer(); openReinstall(x, imageId); } },
+        el('span', { class: `dot ${isOnline(x) ? 'ok' : ''}`, 'aria-hidden': 'true' }),
+        el('span', { class: 'grow' }, el('strong', {}, x.hostname), el('span', { class: 'sub-line' }, [x.groupName ?? 'Everyone', isOnline(x) ? 'online' : `last seen ${ago(x.lastSeen).toLowerCase()}`].join(' · '))),
+        icon('chevron-right', 'sm'))) : [el('p', { class: 'muted small' }, 'No PCs match.')]));
+    };
+    search.addEventListener('input', draw);
+    draw();
+    const image = imageId ? imaging?.images.find((i) => i.id === imageId) : null;
+    openDrawer(el('div', { class: 'dest-form' }, el('p', { class: 'muted small' }, image
+      ? `Choose the PC to reinstall with ${image.name}. You can still change the image next.`
+      : 'Choose the PC to reinstall. Next you pick the image, its name and group, and when.'), search, list), 'Reinstall a PC');
   }
 
   async function openCapture(d) {
@@ -9496,7 +9600,7 @@
           admin ? { label: 'Give admin rights for a while', icon: 'shield', onclick: () => openGrant(d, inv) } : null,
           admin ? { label: d.lostAt ? 'Lost mode is on' : 'Lost or stolen', icon: 'lock', onclick: () => openLost(d, sec) } : null,
           admin && isWindowsPc(d) ? { label: 'Reinstall Windows, keeping files', icon: 'rotate-ccw', onclick: () => openRefresh(d) } : null,
-          admin && isWindowsPc(d) ? { label: 'Install an image (erases the PC)', icon: 'disc-3', onclick: () => openReimage(d) } : null,
+          admin && isWindowsPc(d) ? { label: 'Reinstall with an image (erases the PC)', icon: 'disc-3', onclick: () => openReinstall(d) } : null,
           admin && isWindowsPc(d) ? { label: 'Capture for an image', icon: 'disc-3', onclick: () => openCapture(d) } : null,
           admin ? { label: 'Remove device', icon: 'trash-2', danger: true, onclick: () => removeDevice(d) } : null,
           !admin ? { label: 'Read-only access', disabled: true } : null,
