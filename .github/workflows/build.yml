@@ -45,10 +45,11 @@ jobs:
       - name: Publish agent (linux-musl-x64, native, built on Alpine)
         if: matrix.rid == 'linux-musl-x64'
         run: >
-          docker run --rm -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:10.0-alpine
+          docker run --rm -v "$PWD:/src" -w /src -e OWNER="$(id -u):$(id -g)" mcr.microsoft.com/dotnet/sdk:10.0-alpine
           sh -c "apk add --no-cache clang build-base zlib-dev >/dev/null &&
           dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime linux-musl-x64 -p:Version=${{ env.VERSION }} --output out/agent &&
-          out/agent/DeviceHaven.Agent --version"
+          out/agent/DeviceHaven.Agent --version &&
+          chown -R \$OWNER out src"
 
       - name: Check it runs
         run: |
