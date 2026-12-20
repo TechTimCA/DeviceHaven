@@ -29,7 +29,7 @@ public static partial class Access
     /// <summary>Pages that show the whole server, not PCs: admins only when someone is limited to some groups.</summary>
     private static readonly Regex[] WholeServer =
     [
-        new("^/api/admin/(audit|users|api-keys|backup|imaging|automations|schedules|server|enrollment-codes|sign-in)(/.*)?$"),
+        new("^/api/admin/(audit|users|api-keys|backup|imaging|automations|schedules|server|enrollment-codes|sign-in|discovery)(/.*)?$"),
     ];
 
     [GeneratedRegex("^/api/admin/devices/[0-9a-fA-F-]{36}/(admin-grant|admin-password/reveal|admin-password/rotate|asset|commands|group|lost|name|policy/refresh|recovery-keys/[^/]+/reveal|remote|shell|tools|update-agent|wake|wipe)$")]

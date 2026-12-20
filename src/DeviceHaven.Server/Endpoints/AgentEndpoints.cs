@@ -127,6 +127,7 @@ public static class AgentEndpoints
         });
 
         ImagingEndpoints.MapImagingAgent(agent);
+        DiscoveryEndpoints.MapDiscoveryAgent(agent);
 
         // The logo for the DeviceHaven app on the PC; the check-in settings say when it changed.
         agent.MapGet("/app-logo", (HttpContext http, Store store) =>

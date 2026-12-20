@@ -75,6 +75,17 @@ builder.Services.AddHttpClient(DeviceHaven.Server.Imaging.DriverCatalogs.HttpCli
     c.Timeout = TimeSpan.FromMinutes(2);
     c.DefaultRequestHeaders.UserAgent.ParseAdd("DeviceHaven");
 });
+builder.Services.AddSingleton<DeviceHaven.Server.Discovery.INetworkProbe, DeviceHaven.Server.Discovery.SystemNetworkProbe>();
+builder.Services.AddHttpClient(DeviceHaven.Server.Discovery.OuiVendors.HttpClientName, c =>
+{
+    c.Timeout = TimeSpan.FromMinutes(2);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("DeviceHaven");
+});
+builder.Services.AddSingleton(sp => new DeviceHaven.Server.Discovery.OuiVendors(Path.Combine(dataDirectory, "discovery"), sp.GetRequiredService<IHttpClientFactory>(),
+    sp.GetRequiredService<IHostEnvironment>(), sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<DeviceHaven.Server.Discovery.OuiVendors>>()));
+builder.Services.AddSingleton<DeviceHaven.Server.Discovery.UniFiSource>();
+builder.Services.AddSingleton<DeviceHaven.Server.Discovery.NetworkDiscovery>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Discovery.NetworkDiscovery>());
 builder.Services.AddSingleton<DeviceHaven.Server.Security.EscrowService>();
 builder.Services.AddSingleton<DeviceHaven.Server.Security.WifiSecrets>();
 builder.Services.AddSingleton(sp => new BackupService(dataDirectory, sp.GetRequiredService<Store>(), sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<BackupService>>()));
