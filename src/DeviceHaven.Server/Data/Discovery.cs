@@ -83,6 +83,8 @@ public sealed partial class Store
     /// Adds or updates a found device. The same network card is the same device even at a new address; without a
     /// card, the same address is. Returns its id and whether it's new.
     /// </summary>
+    private static string? ClipOrNull(string? value, int max) => string.IsNullOrWhiteSpace(value) ? null : Clip(value.Trim(), max);
+
     public (long Id, bool New) UpsertDiscovered(DiscoveryFound f, string network)
     {
         var mac = DeviceKinds.Mac(f.Mac);
@@ -122,12 +124,12 @@ public sealed partial class Store
         }
         cmd.Parameters.AddWithValue("$m", (object?)mac ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$ip", f.Ip);
-        cmd.Parameters.AddWithValue("$h", (object?)Clip(f.Hostname, 200) ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$v", (object?)Clip(f.Vendor, 100) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$h", (object?)ClipOrNull(f.Hostname, 200) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$v", (object?)ClipOrNull(f.Vendor, 100) ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$p", ports);
-        cmd.Parameters.AddWithValue("$un", (object?)Clip(f.UniFiName, 100) ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$up", (object?)Clip(f.Uplink, 100) ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$net", Clip(network, 100)!);
+        cmd.Parameters.AddWithValue("$un", (object?)ClipOrNull(f.UniFiName, 100) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$up", (object?)ClipOrNull(f.Uplink, 100) ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$net", Clip(network, 100));
         cmd.Parameters.AddWithValue("$now", now);
         var result = (long)cmd.ExecuteScalar()!;
         tx.Commit();
@@ -135,7 +137,7 @@ public sealed partial class Store
     }
 
     public bool RenameDiscovered(long id, string? name) =>
-        Execute("UPDATE discovered_devices SET name = $n WHERE id = $id", ("$id", id), ("$n", (object?)Clip(name, 100) ?? DBNull.Value)) == 1;
+        Execute("UPDATE discovered_devices SET name = $n WHERE id = $id", ("$id", id), ("$n", (object?)ClipOrNull(name, 100) ?? DBNull.Value)) == 1;
 
     public bool SetDiscoveredIgnored(long id, bool ignored) =>
         Execute("UPDATE discovered_devices SET ignored = $i WHERE id = $id", ("$id", id), ("$i", ignored ? 1 : 0)) == 1;
