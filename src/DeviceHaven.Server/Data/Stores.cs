@@ -27,7 +27,13 @@ public sealed record DeviceSummary(
     DateTimeOffset? LostAt = null,
     string? LostMessage = null,
     DateTimeOffset? WipeRequestedAt = null,
-    string? DisplayName = null);
+    string? DisplayName = null,
+    string? PlatformReported = null,
+    string? Kind = null)
+{
+    /// <summary>windows, linux or macos: as the agent said, or from the operating system's name for older agents.</summary>
+    public string Platform => AgentPlatforms.Of(PlatformReported, OsName);
+}
 
 public sealed record DeviceDetail(DeviceSummary Device, InventorySnapshot? Inventory, DateTimeOffset? InventoryAt);
 
@@ -155,11 +161,12 @@ public sealed partial class Store
         using var cmd = c.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
-            INSERT INTO devices (id, hostname, os_name, os_version, agent_version, token_hash, enrolled_at, last_seen, last_ip, group_id, image_id, image_version)
+            INSERT INTO devices (id, hostname, os_name, os_version, agent_version, token_hash, enrolled_at, last_seen, last_ip, group_id, image_id, image_version, platform)
             VALUES ($id, $host, $os, $ver, $agent, $hash, $now, $now, $ip,
                     (SELECT id FROM device_groups WHERE id = $group), $image,
-                    (SELECT COALESCE(NULLIF(active_version, 0), built_version) FROM os_images WHERE id = $image))
+                    (SELECT COALESCE(NULLIF(active_version, 0), built_version) FROM os_images WHERE id = $image), $platform)
             """;
+        cmd.Parameters.AddWithValue("$platform", AgentPlatforms.Of(null, request.OsName));
         cmd.Parameters.AddWithValue("$image", (object?)imageId?.ToString() ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$group", (object?)groupId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$id", id.ToString());
@@ -210,9 +217,11 @@ public sealed partial class Store
                 UPDATE devices SET last_seen = $now, last_ip = $ip, agent_version = $agent,
                     hostname = $host, os_name = $os, os_version = $ver,
                     inventory_json = $inv, inventory_hash = $ihash, inventory_at = $now,
-                    primary_ip = $pip
+                    primary_ip = $pip, platform = $platform, kind = $kind
                 WHERE id = $id
                 """;
+            cmd.Parameters.AddWithValue("$platform", AgentPlatforms.Of(inventory.Platform, inventory.OsName));
+            cmd.Parameters.AddWithValue("$kind", (object?)Clip(inventory.Kind, 32) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$pip", (object?)inventory.PrimaryIpv4 ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$host", Clip(inventory.Hostname, 64));
             cmd.Parameters.AddWithValue("$os", Clip(inventory.OsName, 128));
@@ -251,8 +260,8 @@ public sealed partial class Store
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;
         var summary = ReadSummary(r);
-        var inventory = r.IsDBNull(17) ? null : JsonSerializer.Deserialize(r.GetString(17), ProtocolJson.Default.InventorySnapshot);
-        return new DeviceDetail(summary, inventory, ParseDate(r, 18));
+        var inventory = r.IsDBNull(19) ? null : JsonSerializer.Deserialize(r.GetString(19), ProtocolJson.Default.InventorySnapshot);
+        return new DeviceDetail(summary, inventory, ParseDate(r, 20));
     }
 
     public bool RevokeDevice(Guid id)
@@ -267,14 +276,15 @@ public sealed partial class Store
     private const string SummaryColumns =
         "id, hostname, os_name, os_version, agent_version, enrolled_at, last_seen, last_ip, revoked, primary_ip, " +
         "COALESCE(group_id, 1), (SELECT g.name FROM device_groups g WHERE g.id = COALESCE(devices.group_id, 1)), caps_scripts, " +
-        "lost_at, lost_message, wipe_requested_at, display_name";
+        "lost_at, lost_message, wipe_requested_at, display_name, platform, kind";
 
     private static DeviceSummary ReadSummary(SqliteDataReader r) => new(
         Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4),
         ParseDate(r, 5)!.Value, ParseDate(r, 6), r.IsDBNull(7) ? null : r.GetString(7), r.GetInt64(8) != 0,
         r.IsDBNull(9) ? null : r.GetString(9), r.GetInt64(10), r.IsDBNull(11) ? null : r.GetString(11),
         r.IsDBNull(12) ? null : r.GetInt64(12) != 0, false,
-        ParseDate(r, 13), r.IsDBNull(14) ? null : r.GetString(14), ParseDate(r, 15), r.IsDBNull(16) ? null : r.GetString(16));
+        ParseDate(r, 13), r.IsDBNull(14) ? null : r.GetString(14), ParseDate(r, 15), r.IsDBNull(16) ? null : r.GetString(16),
+        r.IsDBNull(17) ? null : r.GetString(17), r.IsDBNull(18) ? null : r.GetString(18));
 
     /// <summary>Sets the friendly name shown in the console (null or blank goes back to the computer name).</summary>
     public bool SetDisplayName(Guid id, string? name)

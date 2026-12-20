@@ -200,4 +200,16 @@ public static class AgentInfo
 {
     public static string Version { get; } =
         typeof(AgentInfo).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+
+    /// <summary>
+    /// The build this is (linux-x64, linux-musl-x64, linux-arm64, win-x64), so the server offers the matching one
+    /// when the agent updates itself. Native builds know the runtime they were made for.
+    /// </summary>
+    public static string Runtime { get; } = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier;
+
+    /// <summary>
+    /// Which build of the agent this computer updates to: null for the Windows installer, else its runtime
+    /// (linux-x64 and so on). Tests that act as a Windows PC on another system set it to null.
+    /// </summary>
+    public static string? UpdateRuntime { get; set; } = OperatingSystem.IsWindows() ? null : Runtime;
 }

@@ -13,8 +13,11 @@ namespace DeviceHaven.Server;
 public sealed class AgentPackage
 {
     public const string FileName = "DeviceHaven-Agent.msi";
+    /// <summary>The Linux agent: one file per runtime, in agent/{runtime}/ (linux-x64, linux-arm64, linux-musl-x64).</summary>
+    public const string LinuxFileName = "devicehaven-agent";
     private readonly string _folder;
     private readonly Lazy<AgentUpdateOffer?> _offer;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<AgentUpdateOffer?>> _linux = new(StringComparer.Ordinal);
 
     public AgentPackage(Microsoft.Extensions.Options.IOptions<ServerOptions> options)
     {
@@ -29,15 +32,31 @@ public sealed class AgentPackage
     /// <summary>The version and fingerprint of the bundled agent, or null if there isn't one.</summary>
     public AgentUpdateOffer? Current => _offer.Value;
 
-    private AgentUpdateOffer? Load()
+    /// <summary>Where the Linux agent for this runtime is, or null for a runtime DeviceHaven doesn't build.</summary>
+    public string? LinuxFilePath(string? runtime) =>
+        AgentRuntimes.IsLinux(runtime) ? Path.Combine(_folder, runtime!, LinuxFileName) : null;
+
+    /// <summary>The Linux agent this server carries for the runtime (same version as the Windows one), or null.</summary>
+    public AgentUpdateOffer? Linux(string? runtime) =>
+        LinuxFilePath(runtime) is { } path ? _linux.GetOrAdd(runtime!, _ => new Lazy<AgentUpdateOffer?>(() => Load(path))).Value : null;
+
+    /// <summary>The Linux runtimes this server has an agent for.</summary>
+    public IReadOnlyList<string> LinuxRuntimes => AgentRuntimes.Linux.Where(r => Linux(r) is not null).ToList();
+
+    /// <summary>What a computer running <paramref name="runtime"/> (null for Windows) would install.</summary>
+    public AgentUpdateOffer? For(string? runtime) => string.IsNullOrEmpty(runtime) ? Current : Linux(runtime);
+
+    private AgentUpdateOffer? Load() => Load(FilePath);
+
+    private AgentUpdateOffer? Load(string path)
     {
         var versionFile = Path.Combine(_folder, "version.txt");
-        if (!File.Exists(FilePath) || !File.Exists(versionFile)) return null;
+        if (!File.Exists(path) || !File.Exists(versionFile)) return null;
         var version = File.ReadAllText(versionFile).Trim();
         if (!Version.TryParse(version, out _)) return null;
-        using var stream = File.OpenRead(FilePath);
+        using var stream = File.OpenRead(path);
         var hash = Convert.ToHexString(SHA256.HashData(stream));
-        return new AgentUpdateOffer(version, hash, new FileInfo(FilePath).Length);
+        return new AgentUpdateOffer(version, hash, new FileInfo(path).Length);
     }
 }
 
@@ -50,9 +69,9 @@ public static class AgentUpdateModes
 public sealed class AgentUpdateRules(Store store, AgentPackage package)
 {
     /// <summary>What to offer this PC at check-in, if anything.</summary>
-    public AgentUpdateOffer? OfferFor(Guid deviceId, string agentVersion)
+    public AgentUpdateOffer? OfferFor(Guid deviceId, string agentVersion, string? runtime = null)
     {
-        if (package.Current is not { } offer || !AgentUpdateOffer.IsNewer(offer.Version, agentVersion)) return null;
+        if (package.For(runtime) is not { } offer || !AgentUpdateOffer.IsNewer(offer.Version, agentVersion)) return null;
         return store.GetAgentUpdateMode() == AgentUpdateModes.Automatic || store.AgentUpdateRequested(deviceId) ? offer : null;
     }
 }

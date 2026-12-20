@@ -529,6 +529,10 @@ public sealed class Database
         AddColumnIfMissing(connection, "enrollment_codes", "image_id", "TEXT");
         AddColumnIfMissing(connection, "devices", "image_id", "TEXT");
         AddColumnIfMissing(connection, "devices", "image_version", "INTEGER");   // the image's build that installed it
+        // windows, linux or macos (null on rows from before: the console works it out from os_name), and the kind
+        // of computer a Linux or Mac agent says it is (server, container, vm, proxmox, raspberry-pi, laptop, desktop).
+        AddColumnIfMissing(connection, "devices", "platform", "TEXT");
+        AddColumnIfMissing(connection, "devices", "kind", "TEXT");
         using (var updates = connection.CreateCommand())
         {
             updates.CommandText = """

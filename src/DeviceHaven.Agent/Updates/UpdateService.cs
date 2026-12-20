@@ -26,6 +26,8 @@ public sealed class UpdateService(ILogger<UpdateService> log) : IUpdateService
         string? appError = null, windowsError = null;
         var reboot = false;
 
+        // Linux and Mac packages arrive in a later step; there's no winget to ask.
+        if (!OperatingSystem.IsWindows()) return new UpdateReport(apps, windows, DateTimeOffset.UtcNow, false);
         try { apps = await _winget.ListUpgradesAsync(ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

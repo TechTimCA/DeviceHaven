@@ -50,7 +50,7 @@ Today these need a second set of tools, or none at all. Nobody notices a full di
   - Your server usually has its own certificate, not one from a public authority.
   - So curl checks the server's key against the fingerprint in the command, instead of a certificate authority. That is what `-k` plus the pin means.
   - If the key doesn't match, curl stops before anything runs.
-  - The script then downloads the agent over the same pinned connection, checks its SHA-256, installs it to `/opt/devicehaven`, writes `/etc/devicehaven/` (root only), and starts the service.
+  - The script then downloads the agent over the same pinned connection, checks its SHA-256, installs it to `/opt/devicehaven/agent/` (with a link at `/usr/local/bin/devicehaven-agent`), keeps its settings in `/var/lib/devicehaven-agent/` (root only), and starts the service. `sudo devicehaven-agent uninstall` takes it all off again.
 - **Works on:**
   - Debian 12 and 13, Ubuntu 22.04 to 26.04, Proxmox VE 8 and 9
   - Fedora, RHEL, Rocky and AlmaLinux 9 and 10

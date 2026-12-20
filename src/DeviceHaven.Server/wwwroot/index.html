@@ -512,7 +512,7 @@
       <!-- Add devices -->
       <section id="view-add" class="view" hidden>
         <div class="page-head">
-          <div><h1>Add devices</h1><p>Create an enrolment code, then install the agent MSI on each PC with it.</p></div>
+          <div><h1>Add devices</h1><p>Create an enrolment code, then install the agent with it: the MSI on Windows PCs, one command on Linux computers.</p></div>
         </div>
         <div class="grid2">
           <form class="card pad" id="code-form">
@@ -536,7 +536,7 @@
           </form>
 
           <div class="card pad" id="code-wait">
-            <div><h2>2. Install the agent</h2><p class="muted small">The install command appears here once you've made a code. Run it in an admin PowerShell on each PC, or push it with your own tools.</p></div>
+            <div><h2>2. Install the agent</h2><p class="muted small">The install commands appear here once you've made a code. Run one in an admin PowerShell on each PC or a terminal on each Linux computer, or push it with your own tools.</p></div>
             <div class="empty-state"><svg class="i"><use href="#i-key-round"/></svg><span>No code yet</span></div>
           </div>
 
@@ -562,6 +562,24 @@
 
             <h3>Or install by hand</h3>
             <p class="muted small">Run <strong>DeviceHaven-Agent.msi</strong> on the PC and enter the server address, fingerprint and code when asked.</p>
+
+            <div id="r-linux" class="d-section" hidden>
+              <h3><svg class="i"><use href="#i-server"/></svg> Linux computers</h3>
+              <p class="muted small">Paste this in a terminal on the computer. It downloads the agent from this server only, checks it, and starts it as a service.</p>
+              <pre id="r-cmd-linux"></pre>
+              <div><button type="button" class="btn small" id="copy-cmd-linux"><svg class="i"><use href="#i-copy"/></svg>Copy command</button></div>
+              <div id="r-linux-net" hidden>
+                <p class="muted small">From another home, over the internet:</p>
+                <pre id="r-cmd-linux-net"></pre>
+                <div><button type="button" class="btn small" id="copy-cmd-linux-net"><svg class="i"><use href="#i-copy"/></svg>Copy command</button></div>
+              </div>
+              <ul class="muted small tight">
+                <li>Works on Ubuntu, Debian, Raspberry Pi OS, Fedora, Rocky, Alma, Arch, openSUSE, Alpine and Proxmox: 64-bit Intel, AMD and ARM, with systemd or OpenRC.</li>
+                <li>Already signed in as root (as in a Proxmox shell or a container)? Leave out <code>sudo</code>.</li>
+                <li>No curl yet? <code>sudo apt install curl</code>, <code>sudo dnf install curl</code> or <code>apk add curl</code>.</li>
+                <li>To take it off again: <code>sudo devicehaven-agent uninstall</code>.</li>
+              </ul>
+            </div>
           </div>
         </div>
         <div class="card" id="codes-card" hidden>

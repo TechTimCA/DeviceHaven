@@ -15,7 +15,61 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
 
 jobs:
+  linux-agent:
+    # The Linux agent, native for each kind of Linux computer. The server carries all three and hands them out.
+    strategy:
+      matrix:
+        include:
+          - rid: linux-x64
+            os: ubuntu-latest
+          - rid: linux-arm64
+            os: ubuntu-24.04-arm
+          - rid: linux-musl-x64   # Alpine
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        if: matrix.rid != 'linux-musl-x64'
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish agent (${{ matrix.rid }}, native)
+        if: matrix.rid != 'linux-musl-x64'
+        run: |
+          sudo apt-get install -y clang zlib1g-dev >/dev/null
+          dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime ${{ matrix.rid }} -p:Version=${{ env.VERSION }} --output out/agent
+
+      - name: Publish agent (linux-musl-x64, native, built on Alpine)
+        if: matrix.rid == 'linux-musl-x64'
+        run: >
+          docker run --rm -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:10.0-alpine
+          sh -c "apk add --no-cache clang build-base zlib-dev >/dev/null &&
+          dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime linux-musl-x64 -p:Version=${{ env.VERSION }} --output out/agent &&
+          out/agent/DeviceHaven.Agent --version"
+
+      - name: Check it runs
+        run: |
+          set -eu
+          mkdir -p out/linux-agent
+          cp out/agent/DeviceHaven.Agent out/linux-agent/devicehaven-agent
+          if [ "${{ matrix.rid }}" != linux-musl-x64 ]; then
+            OUT=$(out/linux-agent/devicehaven-agent --version)
+            echo "$OUT"
+            [ "$OUT" = "DeviceHaven agent ${{ env.VERSION }} (${{ matrix.rid }})" ] || { echo "Wrong version or runtime"; exit 1; }
+          fi
+          ls -la out/linux-agent
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-${{ matrix.rid }}
+          path: out/linux-agent/devicehaven-agent
+          if-no-files-found: error
+
   windows:
+    needs: linux-agent   # the server installer carries the Linux agents too
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -138,6 +192,11 @@ jobs:
             "Network start: $f {0:N0} KB, signed by {1}" -f ((Get-Item "$ipxe\$f").Length / 1KB), $sig.SignerCertificate.Subject
           }
 
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: agent-linux-*
+          path: out/linux-agents
+
       - name: Build installers (MSI)
         shell: pwsh
         run: |
@@ -145,6 +204,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # The server carries the matching agent installer, so PCs update themselves from it.
           New-Item -ItemType Directory -Force out/server/agent | Out-Null
+          foreach ($rid in 'linux-x64', 'linux-arm64', 'linux-musl-x64') {
+            New-Item -ItemType Directory -Force "out/server/agent/$rid" | Out-Null
+            Copy-Item "out/linux-agents/agent-$rid/devicehaven-agent" "out/server/agent/$rid/"
+          }
           Copy-Item out/msi/DeviceHaven-Agent.msi out/server/agent/
           Set-Content out/server/agent/version.txt $env:VERSION -NoNewline
           dotnet build installer/Server/DeviceHaven.Server.Installer.wixproj --configuration Release -p:Version=${{ env.VERSION }} -p:ServerPublishDir="${{ github.workspace }}\out\server" --output out/msi
@@ -757,6 +820,11 @@ jobs:
           name: boot-helper
           path: out/server-linux/boot
 
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: agent-linux-*
+          path: out/linux-agents
+
       - name: Build the .deb
         run: |
           [ -f out/server-linux/boot/DeviceHaven.Boot.exe ] || { echo "The network install program is missing"; exit 1; }
@@ -765,6 +833,9 @@ jobs:
           mkdir -p out/server-linux/agent
           cp out/msi/DeviceHaven-Agent.msi out/server-linux/agent/
           printf '%s' "${{ env.VERSION }}" > out/server-linux/agent/version.txt
+          for rid in linux-x64 linux-arm64 linux-musl-x64; do
+            install -D -m 755 "out/linux-agents/agent-$rid/devicehaven-agent" "out/server-linux/agent/$rid/devicehaven-agent"
+          done
           installer/Linux/build-deb.sh out/server-linux "${{ env.VERSION }}" amd64 out/deb
 
       - name: Install test (install, first admin with the setup code, reinstall, remove, purge)
@@ -809,6 +880,23 @@ jobs:
           FP=$(sudo devicehaven-server fingerprint)
           echo "$FP" | grep -Eq '^([0-9A-F]{2}:){31}[0-9A-F]{2}$' || { echo "Bad fingerprint: $FP"; exit 1; }
           echo "Fingerprint: $FP"
+
+          # A Linux agent, installed with the one-line command from the console, under systemd
+          PIN="sha256//$(openssl s_client -connect localhost:8443 </dev/null 2>/dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64)"
+          if curl -fsSk --noproxy '*' --pinnedpubkey "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" https://localhost:8443/api/agent/install/linux.sh >/dev/null; then echo "A wrong pin was accepted"; exit 1; fi
+          curl -fsSk --noproxy '*' --pinnedpubkey "$PIN" https://localhost:8443/api/agent/install/linux.sh | sudo sh -s -- --code CI00-TEST-CODE-0000
+          systemctl is-active devicehaven-agent || { sudo journalctl -u devicehaven-agent --no-pager | tail -30; exit 1; }
+          [ "$(devicehaven-agent --version)" = "DeviceHaven agent $VERSION (linux-x64)" ] || { echo "Wrong agent installed"; exit 1; }
+          sudo test -f /var/lib/devicehaven-agent/agent.json || { echo "Agent settings not saved"; exit 1; }
+          [ "$(sudo stat -c '%a' /var/lib/devicehaven-agent)" = 700 ] || { echo "Agent data folder not locked down"; exit 1; }
+          # The code is made up, so the server turns it away: that proves the agent reached it through the pinned certificate.
+          for i in $(seq 1 30); do sudo journalctl -u devicehaven-server --no-pager | grep -q "Rejected enrolment" && break; sleep 2; done
+          sudo journalctl -u devicehaven-server --no-pager | grep -q "Rejected enrolment" || { sudo journalctl -u devicehaven-agent --no-pager | tail -30; echo "The agent didn't reach the server"; exit 1; }
+          sudo devicehaven-agent uninstall
+          ! systemctl is-active --quiet devicehaven-agent || { echo "Agent still running after uninstall"; exit 1; }
+          [ ! -e /opt/devicehaven/agent ] && [ ! -e /usr/local/bin/devicehaven-agent ] && ! sudo test -e /var/lib/devicehaven-agent || { echo "Uninstall left files behind"; exit 1; }
+          [ -d /opt/devicehaven/server ] || { echo "Uninstall touched the server"; exit 1; }
+          echo "Linux agent: installed from the server with a pinned key, ran under systemd, uninstalled cleanly"
 
           # Reinstall keeps everything
           sudo apt-get install -y --reinstall "./$DEB"

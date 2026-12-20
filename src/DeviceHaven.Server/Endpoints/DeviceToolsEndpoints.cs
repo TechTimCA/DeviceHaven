@@ -39,7 +39,7 @@ public static class DeviceToolsEndpoints
             if (store.GetDevice(id) is not { } detail || detail.Device.Revoked) return Results.NotFound();
             if (detail.Device.ScriptsAllowed == false)
                 return AgentEndpoints.Error(StatusCodes.Status409Conflict, "scripts_off",
-                    "This PC was installed with ALLOWSCRIPTS=0, so it refuses PowerShell and file access.");
+                    "This computer was installed with scripts switched off, so it refuses the shell and file access.");
             var session = relay.Create(id, detail.Device.Hostname, AdminEndpoints.Actor, viewOnly: false, shell: true);
             var payload = System.Text.Json.JsonSerializer.Serialize(new ShellPayload(session.Id, session.Token, AdminEndpoints.Actor), ProtocolJson.Default.ShellPayload);
             store.CreateCommand(id, CommandKinds.ShellStart, payload, AdminEndpoints.Actor);

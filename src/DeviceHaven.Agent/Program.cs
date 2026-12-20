@@ -9,11 +9,36 @@ if (args.Length > 0 && args[0].Equals("configure", StringComparison.OrdinalIgnor
 {
     return Setup.Configure(args[1..], new AgentStore());
 }
+if (args.Length > 0 && args[0] is "--version" or "version")
+{
+    Console.WriteLine($"DeviceHaven agent {AgentInfo.Version} ({AgentInfo.Runtime})");
+    return 0;
+}
+// Linux: devicehaven-agent uninstall takes the agent off this computer (service, program and data).
+if (args.Length > 0 && args[0].Equals("uninstall", StringComparison.OrdinalIgnoreCase) && OperatingSystem.IsLinux())
+{
+    return DeviceHaven.Agent.Linux.LinuxSetup.Uninstall(args[1..]);
+}
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddWindowsService(o => o.ServiceName = "DeviceHavenAgent");
+builder.Services.AddSystemd();   // Linux: ready and stopping signals for systemd, and log lines the journal understands
 builder.Services.AddSingleton(new AgentStore());
 builder.Services.AddSingleton(sp => InventoryCollectorFactory.Create(sp.GetRequiredService<ILoggerFactory>()));
+if (OperatingSystem.IsLinux())
+{
+    builder.Services.AddSingleton<IRemoteTools>(sp => new DeviceHaven.Agent.Linux.LinuxRemoteTools(
+        sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<DeviceHaven.Agent.Linux.LinuxRemoteTools>>()));
+    builder.Services.AddSingleton<Func<ServerClient>>(sp =>
+    {
+        var store = sp.GetRequiredService<AgentStore>();
+        return () =>
+        {
+            var config = store.LoadConfig();
+            return new ServerClient(store.ReadState().ActiveServerUrl ?? config.ServerUrl!, config.Fingerprint!);
+        };
+    });
+}
 builder.Services.AddSingleton<IUpdateService, UpdateService>();
 builder.Services.AddSingleton<ISystemActions, SystemActions>();
 if (OperatingSystem.IsWindows())
@@ -86,7 +111,8 @@ builder.Services.AddHostedService(sp => new AgentWorker(
     runner: sp.GetRequiredService<CommandRunner>(),
     system: sp.GetRequiredService<ISystemActions>(),
     selfUpdater: new SelfUpdater(sp.GetRequiredService<AgentStore>(),
-        OperatingSystem.IsWindows() ? new MsiAgentInstaller() : null,
+        OperatingSystem.IsWindows() ? new MsiAgentInstaller()
+            : OperatingSystem.IsLinux() ? new LinuxAgentInstaller(sp.GetRequiredService<ILogger<SelfUpdater>>()) : null,
         sp.GetRequiredService<ILogger<SelfUpdater>>()),
     security: sp.GetService<IPcSecurity>(),
     monitor: sp.GetService<IMonitor>()));

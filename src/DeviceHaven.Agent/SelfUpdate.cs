@@ -26,6 +26,29 @@ public sealed class MsiAgentInstaller : IAgentInstaller
 }
 
 /// <summary>
+/// Linux: the new program replaces this one in place (a rename, so a half-written file is never run), and the agent
+/// exits. systemd (Restart=always) or OpenRC's supervisor starts the new one straight away.
+/// </summary>
+[SupportedOSPlatform("linux")]
+public sealed class LinuxAgentInstaller(ILogger log) : IAgentInstaller
+{
+    public void Start(string msiPath, string logPath)
+    {
+        var path = msiPath;   // on Linux, the downloaded program
+        var target = Environment.ProcessPath ?? throw new InvalidOperationException("Where this agent runs from isn't known.");
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+            | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        var staged = target + ".new";
+        File.Copy(path, staged, overwrite: true);
+        File.SetUnixFileMode(staged, File.GetUnixFileMode(path));
+        File.Move(staged, target, overwrite: true);
+        try { File.Delete(path); } catch (IOException) { }
+        log.LogInformation("New agent in place; restarting");
+        _ = Task.Delay(TimeSpan.FromSeconds(2)).ContinueWith(_ => Environment.Exit(0), TaskScheduler.Default);
+    }
+}
+
+/// <summary>
 /// Updates the agent when the server offers a newer one: downloads it from
 /// the server (over the pinned connection), refuses it unless the SHA-256
 /// and size match what the server said, then installs it quietly. No
@@ -55,11 +78,14 @@ public sealed class SelfUpdater(AgentStore store, IAgentInstaller? installer, IL
 
             var folder = Path.Combine(store.DataDirectory, "updates");
             Directory.CreateDirectory(folder);
-            foreach (var old in Directory.GetFiles(folder, "*.msi")) TryDelete(old);
-            msi = Path.Combine(folder, $"DeviceHaven-Agent-{offer.Version}.msi");
+            var runtime = AgentInfo.UpdateRuntime;
+            var windows = runtime is null;
+            foreach (var old in Directory.GetFiles(folder, windows ? "*.msi" : "devicehaven-agent-*")) TryDelete(old);
+            msi = Path.Combine(folder, windows ? $"DeviceHaven-Agent-{offer.Version}.msi" : $"devicehaven-agent-{offer.Version}");
 
             log.LogInformation("Downloading agent {Version} from the server", offer.Version);
-            var size = await client.DownloadAsync($"api/agent/update/{Uri.EscapeDataString(offer.Version)}", token, msi, offer.SizeBytes, ct).ConfigureAwait(false);
+            var url = $"api/agent/update/{Uri.EscapeDataString(offer.Version)}" + (windows ? "" : $"?runtime={Uri.EscapeDataString(runtime!)}");
+            var size = await client.DownloadAsync(url, token, msi, offer.SizeBytes, ct).ConfigureAwait(false);
             string hash;
             await using (var file = File.OpenRead(msi)) hash = Convert.ToHexString(await SHA256.HashDataAsync(file, ct).ConfigureAwait(false));
             if (size != offer.SizeBytes || !string.Equals(hash, offer.Sha256, StringComparison.OrdinalIgnoreCase))

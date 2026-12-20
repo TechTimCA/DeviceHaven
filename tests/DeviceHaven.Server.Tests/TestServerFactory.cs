@@ -21,6 +21,9 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
     public const string RemoteIpHeader = "X-Test-Remote-IP";
     public const string LocalPortHeader = "X-Test-Local-Port";
 
+    // The agents in these tests act as Windows PCs, whatever system runs the tests.
+    static TestServerFactory() => DeviceHaven.Agent.AgentInfo.UpdateRuntime = null;
+
     public string DataDirectory { get; }
     private readonly bool _keepData;
 

@@ -379,11 +379,11 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
 
             case CommandKinds.Shutdown:
             {
-                if (system is null) return new CommandResult(command.Id, false, "Shutting down needs Windows.", now);
+                if (system is null) return new CommandResult(command.Id, false, "Shutting down isn't available on this operating system.", now);
                 var payload = Parse(command, ProtocolJson.Default.ShutdownPayload);
                 if (payload.SkipIfSignedIn && system.SomeoneSignedIn) return new CommandResult(command.Id, true, "Left on: someone is signed in", now);
                 var minutes = Math.Clamp(payload.WarningMinutes, 0, 60);
-                system.Shutdown(TimeSpan.FromMinutes(minutes), Clip(payload.Message ?? "This PC shuts down soon. Save your work.", 500));
+                system.Shutdown(TimeSpan.FromMinutes(minutes), Clip(payload.Message ?? "This computer shuts down soon. Save your work.", 500));
                 return new CommandResult(command.Id, true, minutes == 0 ? "Shutting down" : $"Shutting down in {minutes} minutes", now);
             }
 
@@ -450,7 +450,7 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             case CommandKinds.ShellStart:
             {
                 if (Refused() is { } refused) return refused with { Id = command.Id };
-                if (!OperatingSystem.IsWindows()) return new CommandResult(command.Id, false, "PowerShell sessions need Windows.", now);
+                if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return new CommandResult(command.Id, false, "The shell isn't available on this operating system yet.", now);
                 var payload = Parse(command, ProtocolJson.Default.ShellPayload);
                 return await ShellHost.ForAgent(store, log).RunAsync(command, payload, ct).ConfigureAwait(false);
             }

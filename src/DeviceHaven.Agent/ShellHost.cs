@@ -22,8 +22,7 @@ public sealed class ShellHost(Func<ShellPayload, CancellationToken, Task<WebSock
     public const int MaxSessions = 3;
     private static int _running;
 
-    /// <summary>The real thing: connects to this agent's server, and runs Windows PowerShell.</summary>
-    [SupportedOSPlatform("windows")]
+    /// <summary>The real thing: connects to this agent's server, and runs Windows PowerShell (bash on Linux).</summary>
     public static ShellHost ForAgent(AgentStore store, ILogger log) => new(async (payload, ct) =>
     {
         var config = store.LoadConfig();
@@ -37,7 +36,9 @@ public sealed class ShellHost(Func<ShellPayload, CancellationToken, Task<WebSock
         var uri = new UriBuilder(url) { Scheme = "wss", Path = $"/api/agent/remote/{payload.SessionId}" }.Uri;
         await socket.ConnectAsync(uri, ct).ConfigureAwait(false);
         return socket;
-    }, () => new PowerShellProcess(log), log);
+    }, () => OperatingSystem.IsWindows() ? new PowerShellProcess(log) : new Linux.BashShell(log), log);
+
+    private static string ShellWord => OperatingSystem.IsWindows() ? "PowerShell" : "shell";
 
     public async Task<CommandResult> RunAsync(AgentCommand command, ShellPayload payload, CancellationToken ct)
     {
@@ -45,7 +46,7 @@ public sealed class ShellHost(Func<ShellPayload, CancellationToken, Task<WebSock
         if (Interlocked.Increment(ref _running) > MaxSessions)
         {
             Interlocked.Decrement(ref _running);
-            return new CommandResult(command.Id, false, $"This PC already has {MaxSessions} PowerShell sessions open.", DateTimeOffset.UtcNow);
+            return new CommandResult(command.Id, false, $"This computer already has {MaxSessions} {ShellWord} sessions open.", DateTimeOffset.UtcNow);
         }
         try
         {
@@ -63,7 +64,7 @@ public sealed class ShellHost(Func<ShellPayload, CancellationToken, Task<WebSock
             }
             var minutes = Math.Max(1, (int)Math.Round((DateTimeOffset.UtcNow - started).TotalMinutes));
             log.LogInformation("PowerShell session {Session} ended", payload.SessionId);
-            return new CommandResult(command.Id, true, $"PowerShell session ended after {minutes} min", DateTimeOffset.UtcNow);
+            return new CommandResult(command.Id, true, $"{(OperatingSystem.IsWindows() ? "PowerShell" : "Shell")} session ended after {minutes} min", DateTimeOffset.UtcNow);
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or HttpRequestException)
         {
@@ -124,14 +125,14 @@ public sealed class ShellHost(Func<ShellPayload, CancellationToken, Task<WebSock
             shell.Exited += () =>
             {
                 if (_end.IsCancellationRequested || !ReferenceEquals(_shell, shell)) return;
-                _output.Writer.TryWrite((Note, "PowerShell closed. Started a new one."));
+                _output.Writer.TryWrite((Note, $"{shell.Name} closed. Started a new one."));
                 StartShell();
             };
             _shell = shell;
             try { shell.Start(); }
             catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
             {
-                _output.Writer.TryWrite((Note, $"PowerShell couldn't start: {ex.Message}"));
+                _output.Writer.TryWrite((Note, $"{shell.Name} couldn't start: {ex.Message}"));
             }
         }
 
@@ -205,7 +206,7 @@ public sealed class ShellHost(Func<ShellPayload, CancellationToken, Task<WebSock
                         var old = _shell;
                         _shell = null;
                         if (old is not null) await old.DisposeAsync().ConfigureAwait(false);
-                        _output.Writer.TryWrite((Note, "Stopped. This is a new PowerShell: variables and the current folder were reset."));
+                        _output.Writer.TryWrite((Note, OperatingSystem.IsWindows() ? "Stopped. This is a new PowerShell: variables and the current folder were reset." : "Stopped. This is a new shell: variables and the current folder were reset."));
                         StartShell();
                         break;
                     case "ls":
@@ -293,6 +294,7 @@ public sealed class ShellHost(Func<ShellPayload, CancellationToken, Task<WebSock
 
         private async Task ListAsync(int id, string path)
         {
+            if (string.IsNullOrWhiteSpace(path) && !OperatingSystem.IsWindows()) path = "/";   // one tree, no drive letters
             if (string.IsNullOrWhiteSpace(path))
             {
                 var drives = DriveInfo.GetDrives().Where(d => d.IsReady && d.DriveType is DriveType.Fixed or DriveType.Removable or DriveType.Network).ToList();
@@ -455,6 +457,9 @@ public sealed class ShellHost(Func<ShellPayload, CancellationToken, Task<WebSock
 /// <summary>A shell that keeps its variables and current folder between commands.</summary>
 public interface IShellProcess : IAsyncDisposable
 {
+    /// <summary>What to call it in notes: "PowerShell", "The shell".</summary>
+    string Name => "PowerShell";
+
     /// <summary>A line of output (true for errors).</summary>
     event Action<string, bool>? Output;
 

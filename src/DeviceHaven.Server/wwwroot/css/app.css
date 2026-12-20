@@ -1851,3 +1851,7 @@ a.btn.disabled { opacity: .5; pointer-events: none; }
 .drv-get-list label.check { align-items: flex-start; padding: 5px 0; font-weight: 400; }
 .drv-get-list label.check input { margin-top: 3px; flex: none; }
 #drv-catalogs { margin: 12px 0 0; }
+
+/* Add devices: the Linux install command */
+#r-linux h3 { display: flex; align-items: center; gap: 6px; }
+#r-linux ul.tight { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }

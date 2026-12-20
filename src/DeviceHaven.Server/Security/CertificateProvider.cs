@@ -31,6 +31,12 @@ public sealed class CertificateProvider
 
     public string Fingerprint => Shared.Fingerprint.Of(Certificate);
 
+    /// <summary>The public key pin curl checks (--pinnedpubkey sha256//...): SHA-256 of the key, in base64.</summary>
+    public string PublicKeyPin => PinOf(Certificate);
+
+    public static string PinOf(X509Certificate2 certificate) =>
+        "sha256//" + Convert.ToBase64String(SHA256.HashData(certificate.PublicKey.ExportSubjectPublicKeyInfo()));
+
     private X509Certificate2 LoadOrCreate()
     {
         var certPath = Path.Combine(_directory, CertFile);

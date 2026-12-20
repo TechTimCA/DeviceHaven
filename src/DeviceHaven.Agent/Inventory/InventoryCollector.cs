@@ -11,9 +11,9 @@ public interface IInventoryCollector
 public static class InventoryCollectorFactory
 {
     public static IInventoryCollector Create(ILoggerFactory logs) =>
-        OperatingSystem.IsWindows()
-            ? new WindowsInventoryCollector(logs.CreateLogger<WindowsInventoryCollector>())
-            : new BasicInventoryCollector();
+        OperatingSystem.IsWindows() ? new WindowsInventoryCollector(logs.CreateLogger<WindowsInventoryCollector>())
+        : OperatingSystem.IsLinux() ? new Linux.LinuxInventoryCollector(logs.CreateLogger<Linux.LinuxInventoryCollector>())
+        : new BasicInventoryCollector();
 }
 
 /// <summary>

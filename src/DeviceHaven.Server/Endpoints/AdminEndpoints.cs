@@ -15,7 +15,9 @@ public sealed record EnrollmentCodeResponse(
     string Fingerprint,
     string InstallCommand,
     string? InternetUrl = null,
-    string? InternetInstallCommand = null);
+    string? InternetInstallCommand = null,
+    string? LinuxInstallCommand = null,
+    string? InternetLinuxInstallCommand = null);
 
 public sealed record DeviceCommandRequest(string Kind, string? Title, string? Message, int? DeadlineMinutes, int? ForceInMinutes = null);
 
@@ -329,7 +331,7 @@ public static class AdminEndpoints
         });
 
         admin.MapPost("/enrollment-codes", (CreateEnrollmentCodeRequest request, Store store,
-            CertificateProvider certs, IOptions<ServerOptions> options, ServerAddresses addresses) =>
+            CertificateProvider certs, IOptions<ServerOptions> options, ServerAddresses addresses, AgentPackage package) =>
         {
             var hours = Math.Clamp(request.ValidHours ?? 24, 1, 168);
             var uses = Math.Clamp(request.MaxUses ?? 1, 1, 1000);
@@ -339,9 +341,12 @@ public static class AdminEndpoints
             store.Audit(Actor, "enrollment_code.created", null, $"Valid {hours}h for {uses} PC(s){(request.Note is null ? "" : $": {request.Note}")}");
             string Command(string server) => $"msiexec /i DeviceHaven-Agent.msi /qn SERVERURL=\"{server}\" ENROLLCODE=\"{code}\" FINGERPRINT=\"{fingerprint}\"";
             var internet = addresses.InternetUrl;
+            var linux = package.LinuxRuntimes.Count > 0;
+            string Linux(string server) => LinuxInstallScript.Command(server, certs.PublicKeyPin, code);
             return Results.Ok(new EnrollmentCodeResponse(
                 code, expires, uses, url, Fingerprint.Display(fingerprint), Command(url),
-                internet, internet is null ? null : Command(internet)));
+                internet, internet is null ? null : Command(internet),
+                linux ? Linux(url) : null, linux && internet is not null ? Linux(internet) : null));
         });
 
         admin.MapGet("/devices", (Store store, LiveHub live) =>

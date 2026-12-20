@@ -51,7 +51,8 @@ public sealed record CheckInRequest(
     string? DefenderHash = null,
     DefenderReport? Defender = null,
     string? DevicePolicyHash = null,
-    DevicePolicyReport? DevicePolicyResult = null);
+    DevicePolicyReport? DevicePolicyResult = null,
+    string? Runtime = null);
 
 public sealed record CheckInResponse(
     AgentSettings Settings,
@@ -418,7 +419,9 @@ public sealed record InventorySnapshot(
     bool? DefenderRealTimeOn = null,
     IReadOnlyList<PhysicalDrive>? Drives = null,
     IReadOnlyList<BatteryInfo>? Batteries = null,
-    SecurityInfo? Security = null)
+    SecurityInfo? Security = null,
+    string? Platform = null,
+    string? Kind = null)
 {
     /// <summary>
     /// The address people think of as "the PC's IP": the IPv4 address on the
@@ -430,6 +433,45 @@ public sealed record InventorySnapshot(
 }
 
 public sealed record DiskInfo(string Name, long SizeBytes, long FreeBytes, bool? BitLockerOn);
+
+/// <summary>The operating system family an agent runs on. Older Windows agents don't say: null means Windows.</summary>
+public static class AgentPlatforms
+{
+    public const string Windows = "windows";
+    public const string Linux = "linux";
+    public const string MacOS = "macos";
+
+    /// <summary>The family from the inventory, or from the operating system's name when an older agent didn't say.</summary>
+    public static string Of(string? platform, string? osName) =>
+        platform is Windows or Linux or MacOS ? platform
+        : osName is null || osName.StartsWith("Windows", StringComparison.OrdinalIgnoreCase) || osName.StartsWith("Microsoft Windows", StringComparison.OrdinalIgnoreCase) ? Windows
+        : osName.StartsWith("macOS", StringComparison.OrdinalIgnoreCase) || osName.StartsWith("Mac OS", StringComparison.OrdinalIgnoreCase) ? MacOS
+        : Linux;
+}
+
+/// <summary>What kind of computer it is, for the console. Windows agents leave it out (their chassis says it).</summary>
+public static class DeviceKinds
+{
+    public const string Laptop = "laptop";
+    public const string Desktop = "desktop";
+    public const string Server = "server";
+    public const string VirtualMachine = "vm";
+    public const string Container = "container";
+    public const string Proxmox = "proxmox";
+    public const string RaspberryPi = "raspberry-pi";
+}
+
+/// <summary>The agent builds a server can carry for Linux, by .NET runtime identifier.</summary>
+public static class AgentRuntimes
+{
+    public const string LinuxX64 = "linux-x64";
+    public const string LinuxArm64 = "linux-arm64";
+    public const string LinuxMuslX64 = "linux-musl-x64";
+
+    public static readonly IReadOnlyList<string> Linux = [LinuxX64, LinuxArm64, LinuxMuslX64];
+
+    public static bool IsLinux(string? runtime) => runtime is not null && Linux.Contains(runtime);
+}
 
 /// <summary>
 /// A physical drive as Windows Storage sees it. Health is "Healthy", "Warning",

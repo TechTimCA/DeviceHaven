@@ -112,19 +112,40 @@ public static class AgentEndpoints
             store.EnforceAppAssignments(device.Id);
             var selfService = store.SelfServiceAppsFor(device.Id);
             var portal = store.PortalAppsFor(device.Id, library.PortalFacts);
-            var agentUpdate = updates.OfferFor(device.Id, request.AgentVersion);
+            var agentUpdate = updates.OfferFor(device.Id, request.AgentVersion, request.Runtime);
             if (agentUpdate is null && store.AgentUpdateRequested(device.Id)) store.RequestAgentUpdate(device.Id, false);   // done (or nothing newer)
             return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id) with { ServerUrls = addresses.ForAgents() }, inventoryRequested,
                 store.TakePendingCommands(device.Id), updatesRequested, selfService, agentUpdate, escrowRequested, policy, defenderRequested, devicePolicy, portal));
         }).WithMetadata(new RequestSizeLimitAttribute(MaxCheckInBytes));
 
         // The agent installer this server carries. Enrolled PCs only; same pinned connection as check-ins.
-        agent.MapGet("/update/{version}", (string version, HttpContext http, Store store, AgentPackage package) =>
+        agent.MapGet("/update/{version}", (string version, string? runtime, HttpContext http, Store store, AgentPackage package) =>
         {
             if (store.Authenticate(BearerToken(http)) is null) return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Device token not recognised.");
-            if (package.Current is not { } offer || offer.Version != version) return Results.NotFound();
-            return Results.File(package.FilePath, "application/x-msi", AgentPackage.FileName);
+            if (package.For(runtime) is not { } offer || offer.Version != version) return Results.NotFound();
+            return string.IsNullOrEmpty(runtime)
+                ? Results.File(package.FilePath, "application/x-msi", AgentPackage.FileName)
+                : Results.File(package.LinuxFilePath(runtime)!, "application/octet-stream", AgentPackage.LinuxFileName);
         });
+
+        // Linux: the install script and the agent it downloads. Open to anyone, like the Windows installer you copy
+        // around; enrolling still needs a code. curl pins this server's key, and the script checks the download.
+        agent.MapGet("/install/linux.sh", (HttpContext http, AgentPackage package, Security.CertificateProvider certs, ServerAddresses addresses) =>
+        {
+            var runtimes = package.LinuxRuntimes;
+            if (runtimes.Count == 0) return Results.Text("echo 'DeviceHaven: this server has no Linux agent yet. Update the server.' >&2; exit 1\n", "text/x-shellscript", statusCode: 404);
+            var server = LinuxInstallScript.ServerFrom(http.Request) ?? addresses.HomeUrl;
+            var script = LinuxInstallScript.Build(server, certs.Fingerprint, certs.PublicKeyPin, package.Linux(runtimes[0])!.Version,
+                runtimes.ToDictionary(r => r, r => package.Linux(r)!.Sha256));
+            if (script is null) return Results.Text("echo 'DeviceHaven: the server address looks wrong.' >&2; exit 1\n", "text/x-shellscript", statusCode: 400);
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Text(script, "text/x-shellscript");
+        });
+
+        agent.MapGet("/install/{runtime}", (string runtime, AgentPackage package) =>
+            package.Linux(runtime) is null
+                ? Results.NotFound()
+                : Results.File(package.LinuxFilePath(runtime)!, "application/octet-stream", AgentPackage.LinuxFileName));
 
         ImagingEndpoints.MapImagingAgent(agent);
 

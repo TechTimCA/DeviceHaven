@@ -203,6 +203,9 @@ public sealed class AgentStore
         _dir = directory ?? DefaultDirectory();
         Directory.CreateDirectory(_dir);
         if (OperatingSystem.IsWindows() && directory is null) LockDown(_dir);
+        // Linux and macOS: only root may open the agent's folder (the token and settings are in it).
+        if (!OperatingSystem.IsWindows() && directory is null && Environment.IsPrivilegedProcess)
+            File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
     /// <summary>
@@ -233,9 +236,22 @@ public sealed class AgentStore
         }
     }
 
-    public static string DefaultDirectory() => OperatingSystem.IsWindows()
-        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DeviceHaven", "Agent")
-        : Path.Combine(AppContext.BaseDirectory, "agent-data");
+    /// <summary>
+    /// Windows: %ProgramData%\DeviceHaven\Agent. Linux: /var/lib/devicehaven-agent (the server, if it's on the same
+    /// computer, has /var/lib/devicehaven). macOS: /Library/Application Support/DeviceHaven/Agent. A run that isn't
+    /// root (a developer's) keeps its data next to the program. DEVICEHAVEN_AGENT_DATA overrides all of these.
+    /// </summary>
+    public static string DefaultDirectory()
+    {
+        if (Environment.GetEnvironmentVariable("DEVICEHAVEN_AGENT_DATA") is { Length: > 0 } custom) return custom;
+        if (OperatingSystem.IsWindows())
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DeviceHaven", "Agent");
+        if (Environment.IsPrivilegedProcess && OperatingSystem.IsLinux()) return LinuxDataDirectory;
+        if (Environment.IsPrivilegedProcess && OperatingSystem.IsMacOS()) return "/Library/Application Support/DeviceHaven/Agent";
+        return Path.Combine(AppContext.BaseDirectory, "agent-data");
+    }
+
+    public const string LinuxDataDirectory = "/var/lib/devicehaven-agent";
 
     private string ConfigPath => Path.Combine(_dir, "agent.json");
     private string StatePath => Path.Combine(_dir, "state.json");

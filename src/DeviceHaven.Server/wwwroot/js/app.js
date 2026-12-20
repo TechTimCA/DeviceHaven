@@ -39,6 +39,22 @@
     return d;
   }
 
+  /** windows, linux or macos: what the agent said, or worked out from the system's name for older agents. */
+  function platformOf(d) {
+    if (d?.platform) return d.platform;
+    const os = d?.osName ?? '';
+    return /windows/i.test(os) || !os ? 'windows' : /mac ?os|os x|darwin/i.test(os) ? 'macos' : 'linux';
+  }
+  const kindNames2 = { laptop: 'Laptop', desktop: 'Desktop', server: 'Server', vm: 'Virtual machine', container: 'Container', proxmox: 'Proxmox host', 'raspberry-pi': 'Raspberry Pi' };
+  /** "Linux server", "Linux container", "Raspberry Pi"; Windows PCs just "Windows". */
+  function platformText(d) {
+    const p = platformOf(d);
+    const name = p === 'linux' ? 'Linux' : p === 'macos' ? 'Mac' : 'Windows';
+    if (!d?.kind || p === 'windows') return name;
+    if (d.kind === 'raspberry-pi' || d.kind === 'proxmox') return kindNames2[d.kind];
+    return `${name} ${kindNames2[d.kind]?.toLowerCase() ?? d.kind}`;
+  }
+
   function el(tag, props = {}, ...children) {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -445,7 +461,7 @@
     const pages = Object.entries(titles).filter(([k, v]) => k !== 'device' && k !== 'gpo' && k !== 'app' && k !== 'ring' && v.toLowerCase().includes(t)).slice(0, 4);
     box.replaceChildren(
       ...(devices.length ? [el('div', { class: 'pop-label' }, 'Devices'), ...devices.map((d) => el('a', { class: 'pop-item', href: `#device/${d.id}`, role: 'option' },
-        icon('monitor'), d.hostname, el('span', { class: 'sub' }, isOnline(d) ? 'Online' : `Seen ${ago(d.lastSeen).toLowerCase()}`)))] : []),
+        icon(platformOf(d) === 'linux' ? 'server' : 'monitor'), d.hostname, el('span', { class: 'sub' }, isOnline(d) ? 'Online' : `Seen ${ago(d.lastSeen).toLowerCase()}`)))] : []),
       ...(pages.length ? [el('div', { class: 'pop-label' }, 'Pages'), ...pages.map(([k, v]) => el('a', { class: 'pop-item', href: `#${k}`, role: 'option' }, icon('chevron-right'), v))] : []),
       ...(devices.length || pages.length ? [] : [el('div', { class: 'pop-label' }, `Nothing matches "${gs.value.trim()}"`)]));
     box.hidden = false;
@@ -727,7 +743,7 @@
 
   const deviceColumns = [
     { key: 'name', label: 'Name', fixed: true, text: (d) => d.hostname, sort: (d) => d.hostname,
-      cell: (d) => el('div', { class: 'dev-name' }, el('span', { class: 'os' }, icon('monitor')),
+      cell: (d) => el('div', { class: 'dev-name' }, el('span', { class: 'os', title: platformText(d) }, icon(platformOf(d) === 'linux' ? 'server' : 'monitor')),
         el('div', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname),
           ...(assetOf(d.id)?.tags ?? []).slice(0, 3).map((t) => el('span', { class: 'pill tag' }, t)),
           el('span', { class: 'sub-line' }, [d.osName, assetOf(d.id)?.assignedTo].filter(Boolean).join(', ')))) },
@@ -747,8 +763,9 @@
     { key: 'maker', label: 'Manufacturer', text: (d) => factsOf(d.id)?.manufacturer ?? '' },
     { key: 'model', label: 'Model', text: (d) => factsOf(d.id)?.model ?? '' },
     { key: 'serial', label: 'Serial number', text: (d) => factsOf(d.id)?.serial ?? '' },
-    { key: 'os', label: 'Windows edition', short: 'Windows', text: (d) => d.osName ?? '' },
-    { key: 'build', label: 'Windows build', short: 'Build', text: (d) => factsOf(d.id)?.osBuild ?? d.osVersion ?? '' },
+    { key: 'os', label: 'Operating system', short: 'System', text: (d) => d.osName ?? '' },
+    { key: 'platform', label: 'Kind of computer', short: 'Kind', text: (d) => platformText(d) },
+    { key: 'build', label: 'System version', short: 'Version', text: (d) => factsOf(d.id)?.osBuild ?? d.osVersion ?? '' },
     { key: 'cpu', label: 'Processor', text: (d) => factsOf(d.id)?.cpu ?? '' },
     { key: 'memory', label: 'Memory', text: (d) => gbText(factsOf(d.id)?.memoryGb), sort: (d) => factsOf(d.id)?.memoryGb ?? null },
     { key: 'disk', label: 'System disk free', short: 'Disk free',
@@ -9040,7 +9057,7 @@
     const out = el('div', { class: 'tools-out' });
     const blocked = d.scriptsAllowed === false;
     const note = blocked
-      ? el('div', { class: 'callout warn' }, icon('circle-alert', 'sm'), 'This PC was installed with ALLOWSCRIPTS=0, so it refuses scripts and remote tools. App installs still work.')
+      ? el('div', { class: 'callout warn' }, icon('circle-alert', 'sm'), platformOf(d) === 'linux' ? 'This computer was installed with --allow-scripts 0, so it refuses scripts and remote tools.' : 'This PC was installed with ALLOWSCRIPTS=0, so it refuses scripts and remote tools. App installs still work.')
       : el('p', { class: 'muted small' }, d.live ? 'Live connection: answers within seconds.' : `Answers at its next check-in (within ${state.settings.checkInSeconds} seconds), or within seconds once its live connection is up.`);
 
     async function run(body, label, render) {
@@ -9086,8 +9103,9 @@
       })), true));
     });
 
-    const logSelect = el('select', { class: 'group-select', 'aria-label': 'Event log' },
-      ...['System', 'Application', 'Setup', 'Microsoft-Windows-Windows Defender/Operational', 'Microsoft-Windows-WindowsUpdateClient/Operational']
+    // Linux has one log (the systemd journal, or syslog), so there's nothing to pick.
+    const logSelect = el('select', { class: 'group-select', 'aria-label': 'Event log', hidden: platformOf(d) === 'linux' ? '' : null },
+      ...(platformOf(d) === 'linux' ? ['System'] : ['System', 'Application', 'Setup', 'Microsoft-Windows-Windows Defender/Operational', 'Microsoft-Windows-WindowsUpdateClient/Operational'])
         .map((l) => el('option', { value: l }, l.replace('Microsoft-Windows-', '').replace('/Operational', ''))));
     const events = () => run({ kind: 'system.events', log: logSelect.value, hours: 72, errorsOnly: true }, 'Event log', (c) => {
       const list = JSON.parse(c.output || '[]');
@@ -9134,10 +9152,10 @@
         el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: processes }, 'Processes'),
         el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: services }, 'Services'),
         logSelect,
-        el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: events }, 'Event log')),
-      el('div', { class: 'tools-bar' }, appSelect,
+        el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: events }, platformOf(d) === 'linux' ? 'System log' : 'Event log')),
+      el('div', { class: 'tools-bar' }, ...(platformOf(d) === 'linux' ? [] : [appSelect,   // Linux packages come in a later step
         el('button', { type: 'button', class: 'btn small', onclick: () => appJob(false) }, 'Install'),
-        el('button', { type: 'button', class: 'btn small', onclick: () => appJob(true) }, 'Remove'),
+        el('button', { type: 'button', class: 'btn small', onclick: () => appJob(true) }, 'Remove')]),
         scriptSelect,
         el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: runScript }, 'Run script')),
       out,
@@ -9164,16 +9182,19 @@
   }
 
   function createLive(d) {
+    // Linux computers get bash as root, Windows PCs PowerShell as SYSTEM.
+    const lin = platformOf(d) === 'linux';
+    const sh = lin ? 'Bash' : 'PowerShell', who = lin ? 'root' : 'SYSTEM', ps = (cwd = '') => lin ? `${cwd || '~'} #` : `PS ${cwd}>`;
     const l = { id: d.id, hostname: d.hostname, ws: null, busy: false, cwd: '', nextId: 1, pending: new Map(), downloads: new Map(), history: [], at: 0, path: null, listing: null };
     const status = el('span', { class: 'conn off' }, 'Not connected');
     const connectBtn = el('button', { type: 'button', class: 'btn primary', onclick: () => connect() }, icon('square-terminal'), 'Connect');
     const endBtn = el('button', { type: 'button', class: 'btn', hidden: '', onclick: () => { try { l.ws?.close(); } catch { /* closed */ } } }, 'Disconnect');
 
-    // PowerShell
-    const out = el('div', { class: 'term-out', tabindex: '0', 'aria-live': 'polite', 'aria-label': 'PowerShell output' });
-    const prompt = el('span', { class: 'term-prompt' }, 'PS>');
-    const input = el('textarea', { rows: '1', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'PowerShell command', disabled: '', placeholder: 'Connect to type commands' });
-    const stopBtn = el('button', { type: 'button', class: 'btn small', disabled: '', title: 'Stop the running command (Ctrl+C). Starts a fresh PowerShell.', onclick: () => stop() }, icon('x'), 'Stop');
+    // The shell
+    const out = el('div', { class: 'term-out', tabindex: '0', 'aria-live': 'polite', 'aria-label': `${sh} output` });
+    const prompt = el('span', { class: 'term-prompt' }, ps());
+    const input = el('textarea', { rows: '1', spellcheck: 'false', autocomplete: 'off', 'aria-label': `${sh} command`, disabled: '', placeholder: 'Connect to type commands' });
+    const stopBtn = el('button', { type: 'button', class: 'btn small', disabled: '', title: `Stop the running command (Ctrl+C). Starts a fresh ${sh}.`, onclick: () => stop() }, icon('x'), 'Stop');
     const term = el('div', { class: 'term' }, out, el('form', { class: 'term-in', onsubmit: (e) => { e.preventDefault(); run(); } }, prompt, input));
     const termPane = el('div', { class: 'live-pane' },
       el('div', { class: 'live-tools' }, el('span', { class: 'muted small' }, 'Enter runs it. Shift+Enter adds a line. Up and down go through earlier commands.'), el('span', { class: 'grow' }), stopBtn,
@@ -9181,7 +9202,7 @@
       term);
 
     // Files
-    const pathBox = el('input', { type: 'text', spellcheck: 'false', 'aria-label': 'Folder', placeholder: 'C:\\Users' });
+    const pathBox = el('input', { type: 'text', spellcheck: 'false', 'aria-label': 'Folder', placeholder: lin ? '/home' : 'C:\\Users' });
     const fileRows = el('tbody');
     const fileTable = el('div', { class: 'table-wrap bordered files' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Name'), el('th', {}, 'Size'), el('th', {}, 'Modified'), el('th', {}, ''))), fileRows));
     const transfers = el('div', { class: 'transfers' });
@@ -9189,7 +9210,7 @@
     const filesNote = el('p', { class: 'muted small' });
     const filesPane = el('div', { class: 'live-pane', hidden: '' },
       el('div', { class: 'live-tools' },
-        el('button', { type: 'button', class: 'btn small icon', title: 'Drives', 'aria-label': 'Drives', onclick: () => list('') }, icon('hard-drive')),
+        el('button', { type: 'button', class: 'btn small icon', title: lin ? 'Top folder (/)' : 'Drives', 'aria-label': lin ? 'Top folder' : 'Drives', onclick: () => list('') }, icon('hard-drive')),
         el('button', { type: 'button', class: 'btn small icon', title: 'Up a folder', 'aria-label': 'Up a folder', onclick: () => list(l.listing?.parent ?? '') }, icon('arrow-left')),
         el('form', { class: 'grow path-form', onsubmit: (e) => { e.preventDefault(); list(pathBox.value.trim()); } }, pathBox),
         el('button', { type: 'button', class: 'btn small icon', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => list(l.path ?? '') }, icon('refresh-cw')),
@@ -9203,7 +9224,7 @@
     filesPane.addEventListener('drop', (e) => { e.preventDefault(); filesPane.classList.remove('drop'); if (l.path) sendFiles([...e.dataTransfer.files]); });
 
     const tabs = el('div', { class: 'tabs', role: 'tablist' },
-      el('button', { type: 'button', role: 'tab', 'aria-selected': 'true', 'data-pane': 'term', onclick: () => pick('term') }, icon('square-terminal', 'sm'), 'PowerShell'),
+      el('button', { type: 'button', role: 'tab', 'aria-selected': 'true', 'data-pane': 'term', onclick: () => pick('term') }, icon('square-terminal', 'sm'), sh),
       el('button', { type: 'button', role: 'tab', 'aria-selected': 'false', 'data-pane': 'files', onclick: () => pick('files') }, icon('hard-drive', 'sm'), 'Files'));
     function pick(pane) {
       tabs.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.pane === pane)));
@@ -9215,16 +9236,17 @@
 
     const blocked = d.scriptsAllowed === false;
     const intro = el('div', { class: 'empty-state live-intro' }, icon('square-terminal'),
-      el('strong', {}, blocked ? 'Switched off on this PC' : `PowerShell and files on ${d.hostname}`),
-      el('span', {}, blocked ? 'It was installed with ALLOWSCRIPTS=0, so it refuses PowerShell and file access.'
-        : 'Runs as SYSTEM, like scripts. Nobody at the PC is asked, and every command and file is recorded in the audit log.'),
+      el('strong', {}, blocked ? `Switched off on this ${lin ? 'computer' : 'PC'}` : `${sh} and files on ${d.hostname}`),
+      el('span', {}, blocked ? (lin ? 'It was installed with --allow-scripts 0, so it refuses the shell and file access.' : 'It was installed with ALLOWSCRIPTS=0, so it refuses PowerShell and file access.')
+        : `Runs as ${who}, like scripts. Nobody at the ${lin ? 'computer' : 'PC'} is asked, and every command and file is recorded in the audit log.`),
       blocked ? null : connectBtn);
     const body = el('div', { class: 'live-body', hidden: '' }, tabs, termPane, filesPane);
     l.node = el('div', { class: 'card live' },
-      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'PowerShell and files'), el('p', { class: 'muted small' }, 'A live session through this server. The PC opens no ports.')),
+      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, `${sh} and files`), el('p', { class: 'muted small' }, `A live session through this server. The ${lin ? 'computer' : 'PC'} opens no ports.`)),
         el('div', { class: 'row-actions' }, status, endBtn)),
       intro, body);
     l.pick = pick;
+    l.ps = ps;
     l.connect = () => { if (!l.ws || l.ws.readyState > WebSocket.OPEN) { if (intro.isConnected) connect(); else reconnect(); } };
 
     function setStatus(text, cls) { status.textContent = text; status.className = `conn ${cls}`; }
@@ -9237,7 +9259,7 @@
     function setBusy(busy) {
       l.busy = busy;
       stopBtn.disabled = !busy;
-      prompt.textContent = busy ? 'Running…' : `PS ${l.cwd}>`;
+      prompt.textContent = busy ? 'Running…' : ps(l.cwd);
       prompt.classList.toggle('busy', busy);
     }
     function send(m) { if (l.ws?.readyState === WebSocket.OPEN) l.ws.send(JSON.stringify(m)); }
@@ -9259,9 +9281,9 @@
         if (typeof e.data !== 'string') { gotChunk(e.data); return; }
         const m = JSON.parse(e.data);
         switch (m.t) {
-          case 'status': setStatus(m.s === 'Connected' ? 'Starting PowerShell…' : m.s, 'wait'); break;
+          case 'status': setStatus(m.s === 'Connected' ? `Starting ${sh}…` : m.s, 'wait'); break;
           case 'ready':
-            if (intro.isConnected) { intro.remove(); body.hidden = false; endBtn.hidden = false; line(`Connected to ${d.hostname} as SYSTEM.`, 'note'); }
+            if (intro.isConnected) { intro.remove(); body.hidden = false; endBtn.hidden = false; line(`Connected to ${d.hostname} as ${who}.`, 'note'); }
             setStatus('Connected', 'on');
             l.cwd = m.cwd;
             input.disabled = false;
@@ -9290,7 +9312,7 @@
         for (const id of [...l.downloads.keys()]) finishDownload(id, 'The session ended.');
         input.disabled = true;
         setBusy(false);
-        prompt.textContent = 'PS>';
+        prompt.textContent = ps();
         endBtn.hidden = true;
         setStatus('Not connected', 'off');
         if (intro.isConnected) { connectBtn.disabled = false; toast(e.reason || 'The PC didn\'t connect.', 'error'); return; }
@@ -9307,7 +9329,7 @@
       const text = input.value.replace(/\s+$/, '');
       if (!text || input.disabled) return;
       if (l.busy) { toast('Wait for the running command to finish, or choose Stop.'); return; }
-      line(`PS ${l.cwd}> ${text}`, 'echo');
+      line(`${l.ps(l.cwd)} ${text}`, 'echo');
       if (l.history[l.history.length - 1] !== text) l.history.push(text);
       l.at = l.history.length;
       input.value = '';
@@ -9876,7 +9898,10 @@
 
     // Header
     const probs = problemsFor(d.id);
-    const remoteBtn = admin ? el('div', { class: 'btn-group' },
+    // Linux computers have no remote screen yet: their main button opens the shell.
+    const remoteBtn = admin && platformOf(d) === 'linux'
+      ? el('button', { type: 'button', class: 'btn primary', onclick: () => openLive(d, 'term') }, icon('square-terminal'), 'Open Bash')
+      : admin ? el('div', { class: 'btn-group' },
       el('button', { type: 'button', class: 'btn primary', onclick: () => openRemote(d, false) }, icon('screen-share'), 'Remote screen'),
       el('button', { type: 'button', class: 'btn primary', 'aria-label': 'More ways to connect', onclick: (e) => openMenu(e.currentTarget, [
         { label: 'View only (no control)', icon: 'eye', onclick: () => openRemote(d, true) }]) }, icon('chevron-down'))) : null;
@@ -9893,7 +9918,8 @@
           ...(warrantyState(assetOf(d.id))?.cls === 'ok' || !warrantyState(assetOf(d.id)) ? [] : [el('span', { class: `pill ${warrantyState(assetOf(d.id)).cls}` }, warrantyState(assetOf(d.id)).text)]),
           ...probs.map((p) => el('span', { class: 'pill warn', title: p.message }, kindNames[p.kind] ?? p.title))),
         el('div', { class: 'dev-meta' },
-          el('span', {}, icon('monitor'), inv ? `${inv.osName}${inv.osBuild ? ` (${inv.osBuild})` : ''}` : d.osName),
+          el('span', {}, icon(platformOf(d) === 'linux' ? 'server' : 'monitor'), inv ? `${inv.osName}${inv.osBuild ? ` (${inv.osBuild})` : ''}` : d.osName),
+          platformOf(d) !== 'windows' ? el('span', { class: 'pill', title: 'Kind of computer' }, platformText(d)) : null,
           inv?.manufacturer || inv?.model ? el('span', {}, icon('cpu'), [inv.manufacturer, inv.model].filter(Boolean).join(' ')) : null,
           assetOf(d.id)?.assignedTo ? el('span', { title: 'Assigned to' }, icon('user'), assetOf(d.id).assignedTo) : inv?.loggedOnUser ? el('span', { title: 'Signed in' }, icon('user'), inv.loggedOnUser) : null,
           assetOf(d.id)?.location ? el('span', { title: 'Location' }, icon('layout-dashboard'), assetOf(d.id).location) : null,
@@ -9906,7 +9932,7 @@
           admin ? { label: 'Send message', icon: 'message-square', onclick: () => openMessage([d.id]) } : null,
           admin ? { label: 'Restart', icon: 'rotate-ccw', onclick: () => openRestart([d.id]) } : null,
           admin ? { label: 'Install an app', icon: 'download', onclick: () => openAppJob([d.id]) } : null,
-          admin ? { label: 'Open PowerShell', icon: 'square-terminal', onclick: () => openLive(d, 'term') } : null,
+          admin ? { label: platformOf(d) === 'linux' ? 'Open Bash' : 'Open PowerShell', icon: 'square-terminal', onclick: () => openLive(d, 'term') } : null,
           admin ? { label: 'Browse files', icon: 'hard-drive', onclick: () => openLive(d, 'files') } : null,
           admin ? { label: 'Run a saved script', icon: 'play', onclick: () => openScript(null, [d.id]) } : null,
           admin && !on ? { label: 'Wake up', icon: 'power', onclick: () => wakeDevices([d.id]) } : null,
@@ -10187,6 +10213,10 @@
     $('r-cmd').textContent = r.installCommand;
     $('r-cmd-net').textContent = r.internetInstallCommand ?? '';
     $('r-internet').hidden = !r.internetInstallCommand;
+    $('r-linux').hidden = !r.linuxInstallCommand;
+    $('r-cmd-linux').textContent = r.linuxInstallCommand ?? '';
+    $('r-linux-net').hidden = !r.internetLinuxInstallCommand;
+    $('r-cmd-linux-net').textContent = r.internetLinuxInstallCommand ?? '';
     $('r-no-internet').hidden = !!r.internetInstallCommand;
     $('code-result').hidden = false;
     $('code-wait').hidden = true;
@@ -10288,6 +10318,8 @@
   });
 
   $('copy-cmd').addEventListener('click', () => copyText($('r-cmd').textContent, 'Install command'));
+  $('copy-cmd-linux').addEventListener('click', () => copyText($('r-cmd-linux').textContent, 'Linux install command'));
+  $('copy-cmd-linux-net').addEventListener('click', () => copyText($('r-cmd-linux-net').textContent, 'Linux install command'));
 
   // ---------- Settings ----------
 

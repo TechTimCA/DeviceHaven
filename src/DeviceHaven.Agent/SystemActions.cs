@@ -25,7 +25,10 @@ public sealed class SystemActions(ILogger<SystemActions> log) : ISystemActions
 {
     public DateTimeOffset BootTime => DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
 
-    public bool SomeoneSignedIn => OperatingSystem.IsWindows() && TrayLauncher.AnyoneSignedIn();
+    public bool SomeoneSignedIn => OperatingSystem.IsWindows() ? TrayLauncher.AnyoneSignedIn() : OperatingSystem.IsLinux() && LinuxSignedIn();
+
+    private static bool LinuxSignedIn() =>
+        Linux.LinuxFacts.Which("who") is { } who && Linux.LinuxFacts.Run(who, [], 5_000) is { Code: 0 } r && r.Output.Trim().Length > 0;
 
     public void Shutdown(TimeSpan delay, string message) => Run("/s", delay, message, "p:0:0");   // planned: other
 
@@ -33,9 +36,14 @@ public sealed class SystemActions(ILogger<SystemActions> log) : ISystemActions
 
     private void Run(string what, TimeSpan delay, string message, string reason)
     {
+        if (OperatingSystem.IsLinux())
+        {
+            RunLinux(what == "/r", delay, message);
+            return;
+        }
         if (!OperatingSystem.IsWindows())
         {
-            log.LogWarning("Restart or shutdown requested, but they're only supported on Windows.");
+            log.LogWarning("Restart or shutdown requested, but they aren't supported on this operating system.");
             return;
         }
         var seconds = (int)Math.Clamp(delay.TotalSeconds, 0, 3600);
@@ -49,6 +57,34 @@ public sealed class SystemActions(ILogger<SystemActions> log) : ISystemActions
         psi.ArgumentList.Add(reason);
         using var p = Process.Start(psi);
         log.LogInformation("{What} scheduled in {Seconds} seconds", what == "/s" ? "Shutdown" : "Restart", seconds);
+    }
+
+    /// <summary>
+    /// Linux: <c>shutdown -r +minutes "message"</c> warns anyone signed in and does it on time. Where there's no
+    /// shutdown command (some containers, Alpine's BusyBox), the agent waits itself, then runs reboot or poweroff.
+    /// </summary>
+    private void RunLinux(bool restart, TimeSpan delay, string message)
+    {
+        var minutes = (int)Math.Clamp(Math.Ceiling(delay.TotalMinutes), 0, 60);
+        message = message.Length > 500 ? message[..500] : message;
+        if (Linux.LinuxFacts.Which("shutdown") is { } shutdown)
+        {
+            var (code, _, error) = Linux.LinuxFacts.Run(shutdown, [restart ? "-r" : "-h", minutes == 0 ? "now" : "+" + minutes.ToString(System.Globalization.CultureInfo.InvariantCulture), message], 15_000);
+            if (code == 0)
+            {
+                log.LogInformation("{What} scheduled in {Minutes} minutes", restart ? "Restart" : "Shutdown", minutes);
+                return;
+            }
+            log.LogWarning("shutdown failed ({Error}); trying {Command}", error.Trim(), restart ? "reboot" : "poweroff");
+        }
+        var command = Linux.LinuxFacts.Which(restart ? "reboot" : "poweroff");
+        if (command is null)
+        {
+            log.LogWarning("Neither shutdown nor {Command} is available here", restart ? "reboot" : "poweroff");
+            return;
+        }
+        _ = Task.Delay(TimeSpan.FromMinutes(minutes)).ContinueWith(_ => Linux.LinuxFacts.Run(command, [], 30_000), TaskScheduler.Default);
+        log.LogInformation("{What} in {Minutes} minutes", restart ? "Restart" : "Shutdown", minutes);
     }
 
     public string? StartFromNetworkOnce()
