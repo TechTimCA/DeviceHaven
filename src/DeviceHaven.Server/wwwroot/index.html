@@ -1270,13 +1270,15 @@
               <tbody id="isos"></tbody>
             </table></div>
           </div>
-          <div class="card" data-img="drivers">
-            <div class="card-head"><div><h2>Driver packs</h2><p class="muted small">ZIPs of driver folders (.inf files), as PC makers publish them.</p></div>
-              <button type="button" class="btn small admin-only" id="drv-open"><svg class="i"><use href="#i-upload"/></svg>Upload drivers</button></div>
-            <div class="table-wrap"><table>
-              <thead><tr><th>Drivers</th><th>Size</th><th></th></tr></thead>
+          <div class="card drv-page" data-img="drivers" id="drv-page">
+            <div class="cmdbar" id="drv-cmds"></div>
+            <p class="drv-intro">Driver packs by PC model. DeviceHaven sees the models of your PCs and can fetch the official pack from <strong>Dell, HP and Lenovo</strong> for each one, so a new model just works. Each PC gets only the pack for its model while it installs. Packs for every PC (like network drivers Windows PE needs) go into the image.</p>
+            <div id="drv-jobs"></div>
+            <div class="table-wrap"><table class="drv-table">
+              <thead><tr><th class="check-col"><input type="checkbox" id="drv-all" aria-label="Select every pack"></th><th>Model</th><th>Your PCs</th><th>Pack</th><th>Status</th><th>Added</th><th></th></tr></thead>
               <tbody id="driver-packs"></tbody>
             </table></div>
+            <p class="muted small" id="drv-catalogs"></p>
           </div>
           <div class="card" data-img="winupdates">
             <div class="card-head"><div><h2>Windows updates</h2><p class="muted small">Update files (.msu or .cab) from the Microsoft Update Catalog, to add to images.</p></div>
@@ -1311,8 +1313,16 @@
           <progress id="iso-progress" max="1" value="0" hidden></progress>
           <div class="row-actions left"><button type="button" class="btn primary" id="iso-upload">Upload ISO</button></div>
         </div>
+        <form class="dest-form admin-only" id="drv-get-form" hidden>
+          <p class="muted small">A Windows PC with the agent downloads each pack from the PC maker, checks it against the SHA-256 in the maker's catalog, unpacks it with the maker's own tool and sends the drivers here. A pack is 1 to 3 GB; the PC needs about 12 GB free while it works.</p>
+          <label>PC that fetches the packs <select id="drv-get-pc" required></select></label>
+          <fieldset class="drv-get-list"><legend>Packs to get</legend><div id="drv-get-list"></div></fieldset>
+          <div class="row-actions left"><button type="submit" class="btn primary">Get packs</button><button type="button" class="btn ghost" id="drv-get-cancel">Cancel</button></div>
+        </form>
         <div class="dest-form admin-only" id="drv-form" hidden>
+          <p class="muted small">A ZIP of driver folders with .inf files in them, as PC makers and chip makers publish them.</p>
           <label>Driver ZIP <input type="file" id="drv-file" accept=".zip"></label>
+          <label>For these PC models <span class="muted small">(one per line, as Windows names them; leave empty for every PC)</span><textarea id="drv-models" rows="3" spellcheck="false"></textarea></label>
           <progress id="drv-progress" max="1" value="0" hidden></progress>
           <div class="row-actions left"><button type="button" class="btn primary" id="drv-upload">Upload drivers</button></div>
         </div>

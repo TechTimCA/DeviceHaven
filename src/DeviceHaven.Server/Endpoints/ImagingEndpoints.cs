@@ -14,6 +14,11 @@ public sealed record ImageRequest(string? Name, Guid SourceId, int EditionIndex,
     string? WifiPassword = null, Dictionary<string, string>? AccountPasswords = null, string? DomainPassword = null);
 
 public sealed record DriverPackRequest(string? Name, IReadOnlyList<string>? Models);
+public sealed record DriverFetchRequest(Guid DeviceId, IReadOnlyList<string>? Models);
+
+/// <summary>One PC model in use, its driver pack (if any) and what the maker's catalog offers.</summary>
+public sealed record DriverModelRow(string Key, string? Manufacturer, string? Vendor, string Model, int Pcs, IReadOnlyList<Guid> PackIds,
+    VendorPack? Available, string Status);
 
 public sealed record CaptureRequest(Guid SourceId, string? Confirm);
 
@@ -193,7 +198,9 @@ public static partial class ImagingEndpoints
                 return AgentEndpoints.Error(400, "no_drivers", "That ZIP has no drivers in it (no .inf files).");
             }
             var name = Clip(http.Request.Query["name"].ToString().Trim(), 100) is { Length: > 0 } n ? n : Path.GetFileNameWithoutExtension(fileName);
-            store.AddDriverPack(new DriverPack(id, name, fileName, size, sha!, DateTimeOffset.UtcNow, AdminEndpoints.Actor));
+            var models = http.Request.Query["models"].ToString().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Where(m => m.Length is >= 2 and <= 100).Distinct(StringComparer.OrdinalIgnoreCase).Take(50).ToList();
+            store.AddDriverPack(new DriverPack(id, name, fileName, size, sha!, store.Time.GetUtcNow(), AdminEndpoints.Actor, models));
             store.Audit(AdminEndpoints.Actor, "imaging.drivers_added", name, $"{fileName}, SHA-256 {sha}");
             return Results.Ok(store.ListDriverPacks().First(d => d.Id == id));
         });
@@ -282,6 +289,41 @@ public static partial class ImagingEndpoints
             store.UpdateDriverPack(id, name, models);
             store.Audit(AdminEndpoints.Actor, "imaging.drivers_updated", name, models.Count > 0 ? $"for {string.Join(", ", models)}" : "for every PC");
             return Results.Ok(store.ListDriverPacks().First(d => d.Id == id));
+        });
+
+        // Drivers by model: the models of your PCs, the pack each has, and what Dell, HP and Lenovo offer.
+        admin.MapGet("/imaging/drivers/models", (Store store, DriverCatalogs catalogs, DriverFetches fetches) =>
+        {
+            if (catalogs.Stale) _ = Task.Run(() => catalogs.RefreshAsync(false, CancellationToken.None));
+            return Results.Ok(DriverModels(store, catalogs, fetches, []));
+        });
+
+        admin.MapPost("/imaging/drivers/check", async (HttpContext http, Store store, DriverCatalogs catalogs, DriverFetches fetches) =>
+        {
+            var problems = await catalogs.RefreshAsync(true, http.RequestAborted);
+            store.Audit(AdminEndpoints.Actor, "imaging.drivers_checked", "Dell, HP and Lenovo catalogs", problems.Count > 0 ? string.Join(" ", problems) : null);
+            return Results.Ok(DriverModels(store, catalogs, fetches, problems));
+        });
+
+        // Get the makers' packs for the models given (or every model that has none, or has a newer one out), on one Windows PC.
+        admin.MapPost("/imaging/drivers/fetch", (DriverFetchRequest r, Store store, DriverCatalogs catalogs, DriverFetches fetches) =>
+        {
+            var rows = ModelRows(store, catalogs);
+            var wanted = r.Models is { Count: > 0 }
+                ? rows.Where(x => r.Models.Contains(x.Key, StringComparer.OrdinalIgnoreCase)).ToList()
+                : rows.Where(x => x.Status is "available" or "newer").ToList();
+            var picks = wanted.Where(x => x.Available is not null).Select(x => x.Available!).DistinctBy(p => p.Url).ToList();
+            if (picks.Count == 0)
+                return AgentEndpoints.Error(400, "nothing", wanted.Count == 0 ? "Every model already has its maker's latest pack." : "Dell, HP and Lenovo have no pack for those models.");
+            if (picks.Count > 20) return AgentEndpoints.Error(400, "too_many", "Get up to 20 packs at a time.");
+            var started = new List<DriverFetchView>();
+            foreach (var pick in picks)
+            {
+                var (job, error) = fetches.Start(r.DeviceId, pick, AdminEndpoints.Actor);
+                if (error is not null) return AgentEndpoints.Error(400, "device", error);
+                started.Add(job!);
+            }
+            return Results.Ok(started);
         });
 
         // Pre-staged PCs: known by serial number or network address before they arrive.
@@ -1270,6 +1312,39 @@ public static partial class ImagingEndpoints
         return null;
     }
 
+    /// <summary>Each PC model in use (from inventories), matched to the packs you have and the makers' catalogs.</summary>
+    internal static IReadOnlyList<DriverModelRow> ModelRows(Store store, DriverCatalogs catalogs)
+    {
+        var packs = store.ListDriverPacks();
+        return store.ModelCounts()
+            .GroupBy(m => (Maker: DriverCatalogs.VendorOf(m.Manufacturer, m.Model) ?? m.Manufacturer ?? "", Model: m.Model), x => x)
+            .Select(g =>
+            {
+                var first = g.First();
+                var vendor = DriverCatalogs.VendorOf(first.Manufacturer, first.Model);
+                var mine = packs.Where(d => ImageRules.ModelMatches(first.Model, d.Models)).ToList();
+                var available = catalogs.Find(first.Manufacturer, first.Model);
+                var fromVendor = mine.Where(d => d.Source is not null).MaxBy(d => d.Source!.Released);
+                var status = vendor == "virtual" && mine.Count == 0 ? "virtual"
+                    : fromVendor is not null && available is not null && (fromVendor.Source!.Url != available.Url && available.Released > fromVendor.Source.Released) ? "newer"
+                    : fromVendor is not null ? "current"
+                    : mine.Count > 0 ? "own"
+                    : available is not null ? "available"
+                    : "none";
+                return new DriverModelRow($"{first.Manufacturer}|{first.Model}", first.Manufacturer, vendor, first.Model, g.Sum(x => x.Pcs), mine.Select(d => d.Id).ToList(), available, status);
+            })
+            .OrderByDescending(r => r.Pcs).ThenBy(r => r.Model, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static object DriverModels(Store store, DriverCatalogs catalogs, DriverFetches fetches, IReadOnlyList<string> problems) => new
+    {
+        catalogs = catalogs.Status().Select(c => new { vendor = c.Vendor, checkedAt = c.CheckedAt, problem = c.Problem }),
+        models = ModelRows(store, catalogs),
+        jobs = fetches.List(),
+        problems,
+    };
+
     private static void AllowBigBody(HttpContext http, long max)
     {
         if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = max + 1;
@@ -1348,6 +1423,19 @@ public static partial class ImagingEndpoints
             Builder(id, http, store) is not null && package.Current is not null
                 ? Results.File(package.FilePath, "application/x-msi", AgentPackage.FileName)
                 : Results.NotFound());
+
+        // A PC fetching a maker's driver pack: how it's going, then the ZIP. The job's own token is the only key.
+        agent.MapPost("/imaging/driver-jobs/{id:guid}/progress", (Guid id, DriverFetchProgress p, HttpContext http, DriverFetches fetches) =>
+            fetches.Progress(id, http.Request.Headers["X-Job-Token"], p) ? Results.NoContent() : Results.NotFound());
+
+        agent.MapPut("/imaging/driver-jobs/{id:guid}/pack", async (Guid id, HttpContext http, ImagingFiles files, DriverFetches fetches) =>
+        {
+            if (http.Request.ContentLength is { } length && length + (1L << 30) > files.FreeBytes())
+                return AgentEndpoints.Error(507, "disk_full", "The server is out of space.");
+            AllowBigBody(http, DriverFetches.MaxBytes);
+            var (pack, status, error) = await fetches.ReceiveAsync(id, http.Request.Headers["X-Job-Token"], http.Request.Body, http.RequestAborted);
+            return pack is not null ? Results.Ok(new { pack.Id, pack.Name }) : status == 404 ? Results.NotFound() : AgentEndpoints.Error(status, "bad_file", error ?? "Not kept.");
+        });
 
         agent.MapPost("/imaging/{id:guid}/progress", (Guid id, ImageProgress progress, HttpContext http, Store store) =>
         {

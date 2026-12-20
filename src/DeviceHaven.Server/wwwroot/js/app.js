@@ -3440,6 +3440,7 @@
     $('img-sub').textContent = sub;
     $('view-imaging').querySelectorAll('[data-img]').forEach((n) => n.classList.toggle('img-off', !n.dataset.img.split(' ').includes(view)));
     if (view === 'netboot') drawNetPage();
+    if (view === 'drivers') loadDrivers();
   }
 
   /** The Patch Tuesday that images should include by now: this month's second Tuesday once it has passed. */
@@ -3598,14 +3599,7 @@
         await api(`imaging/sources/${s.id}`, { method: 'DELETE' });
         loadImaging();
       } }], `Actions for ${s.name}`) : null))));
-    $('driver-packs').replaceChildren(...imaging.drivers.map((d) => el('tr', {},
-      el('td', { class: 'name' }, d.name, el('div', { class: 'muted small' }, d.models?.length ? `For ${d.models.join(', ')}` : d.fileName)),
-      el('td', {}, bytes(d.sizeBytes)),
-      el('td', { class: 'actions-cell' }, admin ? moreMenu([{ label: 'Set models', icon: 'pencil', onclick: () => editDriverModels(d) }, { label: 'Delete drivers', icon: 'trash-2', danger: true, onclick: async () => {
-        if (!await ask(`Delete ${d.name}?`, '', { ok: 'Delete', danger: true })) return;
-        await api(`imaging/drivers/${d.id}`, { method: 'DELETE' });
-        loadImaging();
-      } }], `Actions for ${d.name}`) : null))));
+    drawDriversPage();
     $('update-packs').replaceChildren(...imaging.updates.map((u) => el('tr', {},
       el('td', { class: 'name', title: `SHA-256 ${u.sha256}` }, u.name, el('div', { class: 'muted small' }, u.fileName)),
       el('td', {}, bytes(u.sizeBytes)),
@@ -4352,7 +4346,8 @@
       e.preventDefault();
       await api(`imaging/drivers/${d.id}`, { method: 'PUT', body: JSON.stringify({ name: d.name, models: box.value.split('\n').map((m) => m.trim()).filter(Boolean) }) });
       closeDrawer();
-      loadImaging();
+      await loadImaging();
+      loadDrivers();
     });
     openDrawer(form, `Models for ${d.name}`);
   }
@@ -4520,6 +4515,196 @@
     if (!force && (pane.contains(document.activeElement) && document.activeElement !== document.body || (netTab === 'rules' && netRules))) return;
     pane.replaceChildren(netTab === 'setup' ? netSetupPane(n) : netTab === 'waiting' ? netWaitingPane(n) : netRulesPane(n));
   }
+
+  // ---------- Drivers by model ----------
+  let drvData = null, drvTimer = null, drvDoneCount = -1;
+  const DRV_MARK = { Dell: ['DE', '#0076CE'], HP: ['HP', '#0096D6'], Lenovo: ['LE', '#D52B1E'], Microsoft: ['MS', '#6B6B6B'], virtual: ['VM', '#5C2D91'] };
+  const DRV_STEP = { sent: 'Waiting for the PC', downloading: 'Downloading', checking: 'Checking the download', extracting: 'Unpacking', zipping: 'Zipping', uploading: 'Sending to DeviceHaven', done: 'Added', failed: 'Failed' };
+  const drvRunning = (j) => j.step !== 'done' && j.step !== 'failed';
+  const monthYear = (iso) => iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : '';
+
+  async function loadDrivers() {
+    clearTimeout(drvTimer);
+    try { drvData = await api('imaging/drivers/models'); } catch { return; }
+    const done = drvData.jobs.filter((j) => j.step === 'done').length;
+    if (drvDoneCount >= 0 && done !== drvDoneCount && imaging) { imaging = await api('imaging'); }
+    drvDoneCount = done;
+    drawDriversPage();
+    if (drvData.jobs.some(drvRunning) && !$('drv-page').classList.contains('img-off')) drvTimer = setTimeout(loadDrivers, 4000);
+  }
+
+  function drvMark(vendor, label) {
+    const [text, color] = DRV_MARK[vendor] ?? [(label || '?').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?', '#8A8886'];
+    return el('span', { class: 'app-icon drv-mark', style: `background:${color}`, 'aria-hidden': 'true' }, text);
+  }
+
+  /** Where a pack goes: into images that include it, or onto PCs of its models as they install. */
+  function drvAdded(d) {
+    const images = imaging?.images ?? [];
+    const inImages = images.filter((i) => i.settings.driverIds.includes(d.id)).map((i) => i.name);
+    if (inImages.length) return `In the image${inImages.length > 1 ? 's' : ''} ${inImages.join(', ')}`;
+    if (!d.models?.length) return 'Not in an image yet';
+    return images.some((i) => i.settings.modelDrivers) ? 'At install' : 'At install, once an image adds each PC\'s model pack';
+  }
+
+  function drvPackText(d) {
+    if (!d) return '—';
+    return d.source ? `${d.source.vendor}, ${monthYear(d.source.released)}${d.source.version && !/^\d{4}-/.test(d.source.version) ? ` (${d.source.version})` : ''}`
+      : `Uploaded by ${d.addedBy}, ${monthYear(d.addedAt)}`;
+  }
+
+  function drvStatus(row, job) {
+    const admin = isFullAdmin();
+    const get = (label, cls, ico) => admin && row.available
+      ? el('button', { type: 'button', class: `pill pill-button ${cls}`, title: `Get ${row.available.vendor}'s pack (${row.available.os}, ${bytes(row.available.sizeBytes)})`, onclick: () => openGetPacks([row.key]) }, icon(ico, 'sm'), label)
+      : el('span', { class: `pill ${cls}` }, icon(ico, 'sm'), label);
+    if (job && drvRunning(job)) return el('span', { class: 'pill live' }, icon('download', 'sm'), `${DRV_STEP[job.step]}${job.percent != null ? ` ${job.percent}%` : '…'}`);
+    switch (row.status) {
+      case 'current': return el('span', { class: 'pill ok' }, icon('check', 'sm'), 'Up to date');
+      case 'newer': return get(`Newer from ${row.available.vendor} · ${monthYear(row.available.released)}`, 'info', 'download');
+      case 'own': return el('span', { class: 'pill' }, icon('info', 'sm'), 'Your own pack');
+      case 'available': return get(`Get it from ${row.available.vendor} · ${monthYear(row.available.released)}`, 'info', 'download');
+      case 'virtual': return el('span', { class: 'pill' }, icon('info', 'sm'), 'Virtual machine: Windows has its drivers');
+      default: return el('span', { class: 'pill warn' }, icon('triangle-alert', 'sm'),
+        row.vendor === 'Microsoft' ? 'No pack: get it from Microsoft' : row.vendor ? `No pack in ${row.vendor}'s catalog` : 'No pack');
+    }
+  }
+
+  function drvRowMenu(packs, row) {
+    if (!isFullAdmin()) return null;
+    const items = [];
+    if (row?.available) items.push({ label: `Get ${row.available.vendor}'s pack`, icon: 'download', onclick: () => openGetPacks([row.key]) });
+    for (const d of packs) {
+      if (!d.source) items.push({ label: packs.length > 1 ? `Set models: ${d.name}` : 'Set models', icon: 'pencil', onclick: () => editDriverModels(d) });
+      items.push({ label: packs.length > 1 ? `Delete ${d.name}` : 'Delete pack', icon: 'trash-2', danger: true, onclick: () => deleteDriverPacks([d]) });
+    }
+    return items.length ? moreMenu(items, `Actions for ${row?.model ?? packs[0]?.name}`) : null;
+  }
+
+  function drawDriversPage() {
+    if (!$('drv-page') || !imaging) return;
+    const admin = isFullAdmin();
+    const data = drvData ?? { models: [], jobs: [], catalogs: [] };
+    const packs = imaging.drivers;
+    const byId = new Map(packs.map((d) => [d.id, d]));
+    const used = new Set(data.models.flatMap((m) => m.packIds));
+    const picked = () => [...$('driver-packs').querySelectorAll('input[type=checkbox]:checked')].flatMap((b) => b.value.split(',')).map((id) => byId.get(id)).filter(Boolean);
+    const box = (ids, label) => ids.length && admin ? el('input', { type: 'checkbox', value: ids.join(','), 'aria-label': `Select ${label}`, onchange: () => drawCmds() }) : null;
+    const needing = data.models.filter((m) => m.status === 'available' || m.status === 'newer');
+
+    const drawCmds = () => $('drv-cmds').replaceChildren(...[
+      admin ? updateCmd('Get packs for my models', 'download', () => openGetPacks(), !data.models.some((m) => m.available)) : null,
+      admin ? updateCmd('Upload a pack', 'upload', () => openDrawer($('drv-form'), 'Upload a driver pack')) : null,
+      el('span', { class: 'sep' }),
+      admin ? updateCmd('Check for newer', 'refresh-cw', checkDriverCatalogs) : null,
+      admin ? updateCmd('Delete', 'trash-2', () => deleteDriverPacks(picked()), picked().length === 0) : null,
+    ].filter(Boolean));
+
+    const rows = data.models.map((m) => {
+      const mine = m.packIds.map((id) => byId.get(id)).filter(Boolean);
+      const job = data.jobs.find((j) => m.available && j.url === m.available.url && drvRunning(j));
+      const maker = m.vendor && m.vendor !== 'virtual' ? m.vendor : (m.manufacturer || '');
+      const title = m.vendor === 'Lenovo' && m.available ? `Lenovo ${m.available.model}` : maker && !m.model.toLowerCase().startsWith(maker.toLowerCase()) ? `${maker} ${m.model}` : m.model;
+      return el('tr', {},
+        el('td', { class: 'check-col' }, box(mine.map((d) => d.id), title)),
+        el('td', {}, el('div', { class: 'app-cell' }, drvMark(m.vendor, maker), el('div', {}, el('span', { class: 'name drv-name' }, title),
+          m.vendor === 'Lenovo' && m.available ? el('div', { class: 'muted small' }, m.model) : null))),
+        el('td', {}, plural(m.pcs, 'PC')),
+        el('td', {}, mine.length ? mine.map((d, i) => el('div', { class: i ? 'muted small' : null }, drvPackText(d))) : '—'),
+        el('td', { class: 'status-cell' }, drvStatus(m, job)),
+        el('td', {}, mine.length ? drvAdded(mine[0]) : '—'),
+        el('td', { class: 'actions-cell' }, drvRowMenu(mine, m)));
+    });
+    // Packs for every PC, and packs for models no PC has now.
+    for (const d of packs.filter((p) => !used.has(p.id))) {
+      rows.push(el('tr', {},
+        el('td', { class: 'check-col' }, box([d.id], d.name)),
+        el('td', {}, el('div', { class: 'app-cell' }, drvMark(d.source?.vendor, d.name), el('div', {}, el('span', { class: 'name drv-name' }, d.models?.length ? d.name : `${d.name} (every PC)`),
+          d.models?.length ? el('div', { class: 'muted small' }, `For ${d.models.slice(0, 3).join(', ')}${d.models.length > 3 ? ` and ${d.models.length - 3} more` : ''}`) : null))),
+        el('td', {}, d.models?.length ? 'None now' : 'All'),
+        el('td', {}, drvPackText(d)),
+        el('td', { class: 'status-cell' }, d.source ? el('span', { class: 'pill' }, icon('info', 'sm'), 'No PC of this model now') : el('span', { class: 'pill' }, icon('info', 'sm'), 'Your own pack')),
+        el('td', {}, drvAdded(d)),
+        el('td', { class: 'actions-cell' }, drvRowMenu([d], null))));
+    }
+    if (!rows.length) rows.push(el('tr', {}, el('td', { colspan: 7, class: 'muted empty-cell' },
+      'No PC has sent its model yet. Models show here as PCs report in; you can also upload a pack.')));
+    $('driver-packs').replaceChildren(...rows);
+    $('drv-all').hidden = !admin;
+    $('drv-all').checked = false;
+    $('drv-all').onchange = () => { $('driver-packs').querySelectorAll('input[type=checkbox]').forEach((b) => { b.checked = $('drv-all').checked; }); drawCmds(); };
+    drawCmds();
+
+    // Packs being fetched, and ones that failed lately.
+    const jobs = data.jobs.filter((j) => drvRunning(j) || (j.step === 'failed' && Date.now() - new Date(j.finishedAt) < 86400000));
+    $('drv-jobs').replaceChildren(...jobs.map((j) => el('div', { class: `drv-job ${j.step === 'failed' ? 'failed' : ''}` },
+      icon(j.step === 'failed' ? 'triangle-alert' : 'download', 'sm'),
+      el('div', { class: 'grow' }, el('strong', {}, `${j.vendor} ${j.model}`), ` on ${j.hostname}: ${DRV_STEP[j.step]}${j.percent != null ? ` ${j.percent}%` : ''}`,
+        j.message && j.step !== 'downloading' ? el('div', { class: 'muted small' }, j.message) : null),
+      j.percent != null && drvRunning(j) ? el('progress', { max: 100, value: j.percent }) : null,
+      el('span', { class: 'muted small' }, `Started ${ago(j.startedAt).toLowerCase()}`))));
+
+    const checked = data.catalogs.filter((c) => c.checkedAt);
+    const problems = data.catalogs.filter((c) => c.problem).map((c) => c.problem);
+    $('drv-catalogs').replaceChildren(
+      checked.length ? `Dell, HP and Lenovo catalogs checked ${ago(checked.map((c) => c.checkedAt).sort()[0]).toLowerCase()}.` : 'DeviceHaven hasn\'t read the Dell, HP and Lenovo catalogs yet; they\'re fetched once a day.',
+      needing.length ? ` ${plural(needing.length, 'model')} can get a pack from the maker.` : '',
+      ...problems.map((p) => el('div', { class: 'warn-text' }, p)));
+  }
+
+  async function checkDriverCatalogs() {
+    toast('Checking Dell, HP and Lenovo for newer packs…');
+    try { drvData = await api('imaging/drivers/check', { method: 'POST' }); } catch { return; }
+    drawDriversPage();
+    const newer = drvData.models.filter((m) => m.status === 'newer').length;
+    if (drvData.problems.length) showNotice(drvData.problems.join(' '));
+    else toast(newer ? `${plural(newer, 'model')} ${newer === 1 ? 'has' : 'have'} a newer pack.` : 'Every pack is the latest from its maker.', 'ok');
+  }
+
+  async function deleteDriverPacks(list) {
+    if (!list.length) return;
+    const images = imaging.images.filter((i) => list.some((d) => i.settings.driverIds.includes(d.id))).map((i) => i.name);
+    if (!await ask(list.length === 1 ? `Delete ${list[0].name}?` : `Delete ${plural(list.length, 'driver pack')}?`,
+      images.length ? `Images built with ${list.length === 1 ? 'it' : 'them'} keep their drivers, but ${images.join(', ')} can't be built again until you take ${list.length === 1 ? 'it' : 'them'} out.` : 'PCs of those models then install with Windows\' own drivers until you add a pack again.',
+      { ok: 'Delete', danger: true })) return;
+    for (const d of list) { try { await api(`imaging/drivers/${d.id}`, { method: 'DELETE' }); } catch { break; } }
+    imaging = await api('imaging');
+    loadDrivers();
+  }
+
+  function openGetPacks(keys = null) {
+    const data = drvData;
+    if (!data) return;
+    const fetchers = state.devices.filter((d) => !d.revoked && /windows/i.test(d.osName) && d.scriptsAllowed !== false)
+      .sort((a, b) => (isOnline(b) - isOnline(a)) || a.hostname.localeCompare(b.hostname));
+    const pick = $('drv-get-pc');
+    pick.replaceChildren(...(fetchers.length ? fetchers.map((d) => el('option', { value: d.id }, `${d.displayName || d.hostname}${isOnline(d) ? '' : ` (seen ${ago(d.lastSeen).toLowerCase()})`}`))
+      : [el('option', { value: '' }, 'No Windows PC with scripts allowed')]));
+    const remembered = localStorage.getItem('dh.driverFetcher');
+    if (remembered && fetchers.some((d) => d.id === remembered)) pick.value = remembered;
+    const choices = data.models.filter((m) => m.available);
+    $('drv-get-list').replaceChildren(...choices.map((m) => {
+      const on = keys ? keys.includes(m.key) : m.status === 'available' || m.status === 'newer';
+      return el('label', { class: 'check-line' }, el('input', { type: 'checkbox', value: m.key, checked: on ? '' : null }),
+        el('span', {}, `${m.available.vendor} ${m.available.model}`, el('span', { class: 'muted small' },
+          ` · ${m.available.os}, ${monthYear(m.available.released)}${m.available.sizeBytes ? `, ${bytes(m.available.sizeBytes)}` : ''}${m.status === 'current' ? ' · you have it' : m.status === 'newer' ? ' · newer than yours' : ''}`)));
+    }));
+    openDrawer($('drv-get-form'), keys?.length === 1 ? 'Get the maker\'s pack' : 'Get packs for my models');
+  }
+  $('drv-get-cancel').addEventListener('click', () => closeDrawer());
+  $('drv-get-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const models = [...$('drv-get-list').querySelectorAll('input:checked')].map((b) => b.value);
+    if (!models.length) { showNotice('Choose at least one pack.'); return; }
+    if (!$('drv-get-pc').value) { showNotice('Choose the PC that fetches the packs.'); return; }
+    localStorage.setItem('dh.driverFetcher', $('drv-get-pc').value);
+    try {
+      const jobs = await api('imaging/drivers/fetch', { method: 'POST', body: JSON.stringify({ deviceId: $('drv-get-pc').value, models }) });
+      toast(`Sent ${plural(jobs.length, 'pack')} to ${jobs[0].hostname} to fetch.`, 'ok');
+      closeDrawer();
+      loadDrivers();
+    } catch { /* message shown */ }
+  });
 
   const netImages = () => imaging?.images.filter((i) => i.builtVersion > 0) ?? [];
 
@@ -4743,13 +4928,13 @@
   });
 
   // Uploads
-  async function imagingUpload(fileInput, bar, path, what) {
+  async function imagingUpload(fileInput, bar, path, what, extra = {}) {
     const file = $(fileInput).files[0];
     if (!file) { showNotice(`Choose the ${what} first.`); return; }
     $(bar).hidden = false;
     $(bar).value = 0;
     try {
-      await upload(`${path}?${new URLSearchParams({ fileName: file.name })}`, file, (f) => { $(bar).value = f; });
+      await upload(`${path}?${new URLSearchParams({ fileName: file.name, ...extra })}`, file, (f) => { $(bar).value = f; });
       toast(`${file.name} uploaded.`, 'ok');
       $(fileInput).value = '';
       closeDrawer();
@@ -4757,9 +4942,11 @@
     } catch { /* message shown */ } finally { $(bar).hidden = true; }
   }
   $('iso-upload').addEventListener('click', () => imagingUpload('iso-file', 'iso-progress', 'imaging/sources', 'Windows ISO'));
-  $('drv-upload').addEventListener('click', () => imagingUpload('drv-file', 'drv-progress', 'imaging/drivers', 'driver ZIP'));
+  $('drv-upload').addEventListener('click', async () => {
+    await imagingUpload('drv-file', 'drv-progress', 'imaging/drivers', 'driver ZIP', { models: $('drv-models').value.trim() });
+    if (!$('drv-file').value) { $('drv-models').value = ''; loadDrivers(); }
+  });
   $('iso-open').addEventListener('click', () => openDrawer($('iso-form'), 'Upload a Windows ISO'));
-  $('drv-open').addEventListener('click', () => openDrawer($('drv-form'), 'Upload a driver pack'));
   $('upd-upload').addEventListener('click', () => imagingUpload('upd-file', 'upd-progress', 'imaging/updates', 'update file'));
   $('upd-open').addEventListener('click', () => openDrawer($('upd-form'), 'Upload a Windows update'));
   $('fil-upload').addEventListener('click', () => imagingUpload('fil-file', 'fil-progress', 'imaging/files', 'file'));
@@ -10144,7 +10331,7 @@
     'device.wake': ['Sent a wake-up', 'power'], 'enroll.rejected': ['Refused a PC\'s enrolment', 'circle-alert'], 'enrollment_code.created': ['Created an enrolment code', 'key-round'],
     'group.created': ['Created a group', 'layers'], 'group.deleted': ['Deleted a group', 'trash-2'], 'group.policy_changed': ['Changed a group\'s rules', 'layers'],
     'imaging.build_failed': ['An image build failed', 'circle-alert'], 'imaging.build_sent': ['Started an image build', 'disc-3'], 'imaging.built': ['Built an image', 'disc-3'],
-    'imaging.drivers_added': ['Uploaded drivers', 'upload'], 'imaging.drivers_deleted': ['Deleted drivers', 'trash-2'], 'imaging.image_created': ['Made an image', 'disc-3'],
+    'imaging.drivers_added': ['Added drivers', 'upload'], 'imaging.drivers_fetch': ['Asked a PC to get a driver pack', 'download'], 'imaging.drivers_checked': ['Checked for newer driver packs', 'refresh-cw'], 'imaging.drivers_deleted': ['Deleted drivers', 'trash-2'], 'imaging.image_created': ['Made an image', 'disc-3'],
     'imaging.image_deleted': ['Deleted an image', 'trash-2'], 'imaging.image_updated': ['Changed an image', 'disc-3'], 'imaging.inspect_sent': ['Asked a PC to read an image\'s apps', 'scan-search'],
     'imaging.network_approved': ['Approved a network install', 'disc-3'], 'imaging.network_failed': ['A network install failed', 'circle-alert'],
     'imaging.network_hello': ['A PC started from the network', 'disc-3'], 'imaging.network_installed': ['Finished a network install', 'circle-check'],

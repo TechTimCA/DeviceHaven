@@ -64,7 +64,11 @@ public sealed record DesktopLink(string Name, string Url);
 
 /// <summary>A ZIP of driver folders (.inf files) to add to images.</summary>
 public sealed record DriverPack(Guid Id, string Name, string FileName, long SizeBytes, string Sha256, DateTimeOffset AddedAt, string AddedBy,
-    IReadOnlyList<string>? Models = null);   // PC models it's for: added at install time to matching PCs only
+    IReadOnlyList<string>? Models = null,   // PC models it's for: added at install time to matching PCs only
+    DriverSource? Source = null);           // null: uploaded by someone
+
+/// <summary>The PC maker's pack DeviceHaven fetched: which one, so a newer one can be spotted.</summary>
+public sealed record DriverSource(string Vendor, string Model, string Version, DateTimeOffset Released, string Url, string? Os);
 
 /// <summary>How a PC installed from the image sets itself up, with nobody pressing anything.</summary>
 public sealed record ImageSetup(
@@ -175,6 +179,7 @@ public static class ImageFeatures
 [JsonSerializable(typeof(ImageInspection))]
 [JsonSerializable(typeof(ImageSecrets))]
 [JsonSerializable(typeof(List<string>))]
+[JsonSerializable(typeof(DriverSource))]
 internal sealed partial class ImagingJson : JsonSerializerContext;
 
 public sealed partial class Store
@@ -216,25 +221,44 @@ public sealed partial class Store
     // ---------- Driver packs ----------
 
     public void AddDriverPack(DriverPack d) =>
-        Execute("INSERT INTO imaging_drivers (id, name, file_name, size, sha256, added_at, added_by) VALUES ($id, $name, $file, $size, $sha, $now, $by)",
-            ("$id", d.Id.ToString()), ("$name", Clip(d.Name, 100)), ("$file", Clip(d.FileName, 260)), ("$size", d.SizeBytes), ("$sha", d.Sha256), ("$now", Now), ("$by", Clip(d.AddedBy, 128)));
+        Execute("INSERT INTO imaging_drivers (id, name, file_name, size, sha256, added_at, added_by, models, source) VALUES ($id, $name, $file, $size, $sha, $now, $by, $m, $src)",
+            ("$id", d.Id.ToString()), ("$name", Clip(d.Name, 100)), ("$file", Clip(d.FileName, 260)), ("$size", d.SizeBytes), ("$sha", d.Sha256), ("$now", Now), ("$by", Clip(d.AddedBy, 128)),
+            ("$m", d.Models is { Count: > 0 } ? JsonSerializer.Serialize(d.Models.ToList(), ImagingJson.Default.ListString) : DBNull.Value),
+            ("$src", d.Source is null ? DBNull.Value : JsonSerializer.Serialize(d.Source, ImagingJson.Default.DriverSource)));
 
     public IReadOnlyList<DriverPack> ListDriverPacks()
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, name, file_name, size, sha256, added_at, added_by, models FROM imaging_drivers ORDER BY name COLLATE NOCASE";
+        cmd.CommandText = "SELECT id, name, file_name, size, sha256, added_at, added_by, models, source FROM imaging_drivers ORDER BY name COLLATE NOCASE";
         using var r = cmd.ExecuteReader();
         var list = new List<DriverPack>();
         while (r.Read())
             list.Add(new DriverPack(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetInt64(3), r.GetString(4), ParseDate(r, 5)!.Value, r.GetString(6),
-                r.IsDBNull(7) ? null : JsonSerializer.Deserialize(r.GetString(7), ImagingJson.Default.ListString)));
+                r.IsDBNull(7) ? null : JsonSerializer.Deserialize(r.GetString(7), ImagingJson.Default.ListString),
+                r.IsDBNull(8) ? null : JsonSerializer.Deserialize(r.GetString(8), ImagingJson.Default.DriverSource)));
         return list;
     }
 
     public bool UpdateDriverPack(Guid id, string name, IReadOnlyList<string>? models) =>
         Execute("UPDATE imaging_drivers SET name = $n, models = $m WHERE id = $id", ("$id", id.ToString()), ("$n", Clip(name, 100)),
             ("$m", models is { Count: > 0 } ? JsonSerializer.Serialize(models.ToList(), ImagingJson.Default.ListString) : DBNull.Value)) == 1;
+
+    /// <summary>The PC models in use (from each PC's last inventory), with how many PCs have each.</summary>
+    public IReadOnlyList<(string? Manufacturer, string Model, int Pcs)> ModelCounts()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT json_extract(inventory_json, '$.manufacturer') AS maker, TRIM(json_extract(inventory_json, '$.model')) AS model, COUNT(*)
+            FROM devices WHERE revoked = 0 AND inventory_json IS NOT NULL AND TRIM(COALESCE(json_extract(inventory_json, '$.model'), '')) <> ''
+            GROUP BY maker, model ORDER BY COUNT(*) DESC, model COLLATE NOCASE
+            """;
+        using var r = cmd.ExecuteReader();
+        var list = new List<(string?, string, int)>();
+        while (r.Read()) list.Add((r.IsDBNull(0) ? null : r.GetString(0).Trim(), r.GetString(1), r.GetInt32(2)));
+        return list;
+    }
 
     public bool DeleteDriverPack(Guid id) => Execute("DELETE FROM imaging_drivers WHERE id = $id", ("$id", id.ToString())) == 1;
 

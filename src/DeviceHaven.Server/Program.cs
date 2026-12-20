@@ -68,6 +68,13 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server
 builder.Services.AddSingleton<DeviceHaven.Server.Imaging.NetworkBoot>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceHaven.Server.Imaging.NetworkBoot>());
 builder.Services.AddSingleton(new DeviceHaven.Server.Imaging.ImagingFiles(Path.Combine(dataDirectory, "imaging")));
+builder.Services.AddSingleton<DeviceHaven.Server.Imaging.DriverCatalogs>();
+builder.Services.AddSingleton<DeviceHaven.Server.Imaging.DriverFetches>();
+builder.Services.AddHttpClient(DeviceHaven.Server.Imaging.DriverCatalogs.HttpClientName, c =>
+{
+    c.Timeout = TimeSpan.FromMinutes(2);
+    c.DefaultRequestHeaders.UserAgent.ParseAdd("DeviceHaven");
+});
 builder.Services.AddSingleton<DeviceHaven.Server.Security.EscrowService>();
 builder.Services.AddSingleton<DeviceHaven.Server.Security.WifiSecrets>();
 builder.Services.AddSingleton(sp => new BackupService(dataDirectory, sp.GetRequiredService<Store>(), sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<BackupService>>()));

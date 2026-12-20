@@ -523,6 +523,7 @@ public sealed class Database
         AddColumnIfMissing(connection, "os_images", "secrets", "BLOB");
         AddColumnIfMissing(connection, "os_images", "built_features", "INTEGER");
         AddColumnIfMissing(connection, "imaging_drivers", "models", "TEXT");
+        AddColumnIfMissing(connection, "imaging_drivers", "source", "TEXT");   // where DeviceHaven fetched it from (Dell, HP, Lenovo)
         AddColumnIfMissing(connection, "os_images", "active_version", "INTEGER");
         AddColumnIfMissing(connection, "os_images", "rebuild_tried_at", "TEXT");
         AddColumnIfMissing(connection, "enrollment_codes", "image_id", "TEXT");

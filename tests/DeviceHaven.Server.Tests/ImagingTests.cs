@@ -1759,6 +1759,215 @@ public sealed class ImagingTests : IDisposable
         onAgentPort.Headers.Add(TestServerFactory.LocalPortHeader, "8444");
         Assert.Equal(HttpStatusCode.NotFound, (await _admin.SendAsync(onAgentPort)).StatusCode);
     }
+
+    // ---------- Drivers by model ----------
+
+    private static string Hex(char c) => new(c, 64);
+
+    private static string DellCatalog(string version, string date, string path, char sha) => $$"""
+        <DriverPackManifest xmlns="openmanage/cm/dm" baseLocation="downloads.dell.com" version="2026.12.02">
+          <DriverPackage format="exe" size="1511892320" dateTime="{{date}}" dellVersion="{{version}}" path="{{path}}" releaseID="7GMJT">
+            <SupportedOperatingSystems><OperatingSystem osCode="Windows11" osArch="x64" /></SupportedOperatingSystems>
+            <SupportedSystems><Brand key="1" prefix="LAT"><Model systemID="0CC1" name="Latitude 7450" /><Model systemID="0CC2" name="Latitude 7450" /></Brand></SupportedSystems>
+            <Cryptography><Hash algorithm="MD5">00</Hash><Hash algorithm="SHA256">{{Hex(sha)}}</Hash></Cryptography>
+          </DriverPackage>
+          <DriverPackage format="cab" size="900" dateTime="2021-01-01T00:00:00" dellVersion="A01" path="old/7450-win10.CAB">
+            <SupportedOperatingSystems><OperatingSystem osCode="Windows10" osArch="x64" /></SupportedOperatingSystems>
+            <SupportedSystems><Brand key="1" prefix="LAT"><Model systemID="0CC1" name="Latitude 7450" /></Brand></SupportedSystems>
+            <Cryptography><Hash algorithm="SHA256">{{Hex('9')}}</Hash></Cryptography>
+          </DriverPackage>
+        </DriverPackManifest>
+        """;
+
+    private const string HpCatalog = """
+        <NewDataSet><HPClientDriverPackCatalog>
+          <SoftPaqList><SoftPaq><Id>sp150001</Id><Name>HP Elite Mini 800 G9 Windows 11 Driver Pack</Name><Version>1.00 A 1</Version>
+            <DateReleased>10/15/2026 12:00:00 AM</DateReleased><Url>https://ftp.hp.com/pub/softpaq/sp150001-150500/sp150001.exe</Url><Size>1200000000</Size>
+            <SHA256>BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB</SHA256></SoftPaq></SoftPaqList>
+          <ProductOSDriverPackList><ProductOSDriverPack><Architecture>64-bit</Architecture><SystemId>8a0d</SystemId>
+            <SystemName>HP Elite Mini 800 G9 Desktop PC</SystemName><OSName>Windows 11 64-bit, 24H2</OSName><SoftPaqId>sp150001</SoftPaqId></ProductOSDriverPack></ProductOSDriverPackList>
+        </HPClientDriverPackCatalog></NewDataSet>
+        """;
+
+    private const string LenovoCatalog = """
+        <ModelList><Model name="ThinkPad T14 Gen 5"><Types><Type>21ML</Type><Type>21MM</Type></Types>
+          <SCCM os="win10" version="22H2" date="2025-03-01" crc="CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC">https://download.lenovo.com/pccbbs/mobiles/tp_t14_gen5_w10.exe</SCCM>
+          <SCCM os="win11" version="24H2" date="2026-09-30" crc="DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD">https://download.lenovo.com/pccbbs/mobiles/tp_t14_gen5_w11_24h2.exe</SCCM>
+        </Model></ModelList>
+        """;
+
+    [Fact]
+    public async Task Driver_packs_are_listed_by_the_models_pcs_have_fetched_from_the_maker_by_a_pc_and_replaced_when_newer()
+    {
+        var catalogs = _factory.Services.GetRequiredService<DriverCatalogs>();
+        Directory.CreateDirectory(catalogs.Folder);
+        File.WriteAllText(catalogs.PathOf("Dell"), DellCatalog("A11", "2026-11-06T00:05:09", "FOLDER1/1/Latitude-7450-7GMJT_Win11_1.0_A11.exe", 'a'));
+        File.WriteAllText(catalogs.PathOf("HP"), HpCatalog);
+        File.WriteAllText(catalogs.PathOf("Lenovo"), LenovoCatalog);
+
+        async Task<Pc> Pc(string host, string maker, string model)
+        {
+            var pc = await EnrollAsync(host);
+            using var m = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+            {
+                Content = JsonContent.Create(new CheckInRequest("0.9.0", DateTimeOffset.UtcNow, Guid.NewGuid().ToString("N"),
+                    ServerSecurityTests.SampleInventory() with { Hostname = host, Manufacturer = maker, Model = model }), ProtocolJson.Default.CheckInRequest),
+            };
+            m.Headers.Authorization = new("Bearer", pc.Token);
+            Assert.Equal(HttpStatusCode.OK, (await _admin.SendAsync(m)).StatusCode);
+            return pc;
+        }
+        var fetcher = await Pc("FETCHER", "Dell Inc.", "Latitude 7450");
+        await Pc("LAT-2", "Dell Inc.", "Latitude 7450");
+        await Pc("MINI-1", "HP", "HP Elite Mini 800 G9 Desktop PC");
+        await Pc("T14-1", "LENOVO", "21MLS0A100");
+        await Pc("SURFACE-1", "Microsoft Corporation", "Surface Laptop 6");
+        await Pc("VM-1", "VMware, Inc.", "VMware20,1");
+
+        async Task<JsonElement> Models() => await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/drivers/models");
+        JsonElement Row(JsonElement view, string model) => view.GetProperty("models").EnumerateArray().Single(r => r.GetProperty("model").GetString() == model);
+        var view = await Models();
+        Assert.Equal(5, view.GetProperty("models").GetArrayLength());
+        var dell = Row(view, "Latitude 7450");
+        Assert.Equal(2, dell.GetProperty("pcs").GetInt32());
+        Assert.Equal("available", dell.GetProperty("status").GetString());
+        Assert.Equal("A11", dell.GetProperty("available").GetProperty("version").GetString());   // Windows 11 before the older Windows 10 pack
+        Assert.Equal("https://downloads.dell.com/FOLDER1/1/Latitude-7450-7GMJT_Win11_1.0_A11.exe", dell.GetProperty("available").GetProperty("url").GetString());
+        Assert.Equal("available", Row(view, "HP Elite Mini 800 G9 Desktop PC").GetProperty("status").GetString());
+        var lenovo = Row(view, "21MLS0A100");
+        Assert.Equal("available", lenovo.GetProperty("status").GetString());
+        Assert.Equal("ThinkPad T14 Gen 5", lenovo.GetProperty("available").GetProperty("model").GetString());
+        Assert.Equal("Windows 11", lenovo.GetProperty("available").GetProperty("os").GetString());
+        Assert.Equal("none", Row(view, "Surface Laptop 6").GetProperty("status").GetString());
+        Assert.Equal("virtual", Row(view, "VMware20,1").GetProperty("status").GetString());
+
+        // A pack you upload yourself, for the Surface.
+        Assert.Equal(HttpStatusCode.OK, (await UploadAsync("/api/admin/imaging/drivers?fileName=surface.zip&models=Surface%20Laptop%206", ZipOf("surface.inf"))).StatusCode);
+        Assert.Equal("own", Row(await Models(), "Surface Laptop 6").GetProperty("status").GetString());
+
+        // A viewer can look, not fetch.
+        using (var viewer = _factory.CreateAdminClient(DeviceHaven.Server.Security.Roles.Viewer))
+        {
+            Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync("/api/admin/imaging/drivers/models")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync("/api/admin/imaging/drivers/fetch", new { deviceId = fetcher.DeviceId })).StatusCode);
+        }
+
+        // One PC fetches the Dell pack: a script with the maker's URL, the catalog's SHA-256 and a token for this job only.
+        var started = await _admin.PostAsJsonAsync("/api/admin/imaging/drivers/fetch", new { deviceId = fetcher.DeviceId, models = new[] { "Dell Inc.|Latitude 7450" } });
+        Assert.Equal(HttpStatusCode.OK, started.StatusCode);
+        var job = Assert.Single((await started.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+        var jobId = job.GetProperty("id").GetGuid();
+        Assert.Equal("sent", job.GetProperty("step").GetString());
+        var script = JsonSerializer.Deserialize(Assert.Single(await TakeCommandsAsync(fetcher), c => c.Kind == CommandKinds.RunScript).PayloadJson!, ProtocolJson.Default.ScriptPayload)!;
+        Assert.Equal(3600, script.TimeoutSeconds);
+        Assert.Contains("Latitude-7450-7GMJT_Win11_1.0_A11.exe", script.Body);
+        Assert.Contains($"$sha = '{Hex('A')}'", script.Body);
+        Assert.Contains($"$job = '{jobId}'", script.Body);
+        Assert.Contains("/s /e=", script.Body);
+        Assert.DoesNotContain("param(", script.Body, StringComparison.OrdinalIgnoreCase);
+        var token = System.Text.RegularExpressions.Regex.Match(script.Body, @"\$token = '([0-9A-F]{64})'").Groups[1].Value;
+        Assert.Equal(64, token.Length);
+
+        async Task<HttpResponseMessage> Send(HttpMethod method, string path, HttpContent content, string withToken)
+        {
+            using var m = new HttpRequestMessage(method, $"/api/agent/imaging/driver-jobs/{jobId}/{path}") { Content = content };
+            m.Headers.Add("X-Job-Token", withToken);
+            return await _admin.SendAsync(m);
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(HttpMethod.Post, "progress", JsonContent.Create(new { step = "downloading", percent = 40 }), Hex('0'))).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(HttpMethod.Post, "progress", JsonContent.Create(new { step = "downloading", message = "Downloading from Dell", percent = 40 }), token)).StatusCode);
+        var running = (await Models()).GetProperty("jobs").EnumerateArray().Single();
+        Assert.Equal("downloading", running.GetProperty("step").GetString());
+        Assert.Equal(40, running.GetProperty("percent").GetInt32());
+
+        // A ZIP with no drivers isn't kept... (a fresh job, since that ends the job)
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(HttpMethod.Put, "pack", new ByteArrayContent(ZipOf("readme.txt")), token)).StatusCode);
+        Assert.Equal("failed", (await Models()).GetProperty("jobs").EnumerateArray().Single().GetProperty("step").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(HttpMethod.Post, "progress", JsonContent.Create(new { step = "zipping" }), token)).StatusCode);
+
+        // ...the real one is, for the model, with where it came from.
+        started = await _admin.PostAsJsonAsync("/api/admin/imaging/drivers/fetch", new { deviceId = fetcher.DeviceId, models = new[] { "Dell Inc.|Latitude 7450" } });
+        jobId = (await started.Content.ReadFromJsonAsync<JsonElement>())[0].GetProperty("id").GetGuid();
+        script = JsonSerializer.Deserialize(Assert.Single(await TakeCommandsAsync(fetcher), c => c.Kind == CommandKinds.RunScript).PayloadJson!, ProtocolJson.Default.ScriptPayload)!;
+        token = System.Text.RegularExpressions.Regex.Match(script.Body, @"\$token = '([0-9A-F]{64})'").Groups[1].Value;
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Put, "pack", new ByteArrayContent(ZipOf("e1d.inf")), token)).StatusCode);
+        view = await Models();
+        dell = Row(view, "Latitude 7450");
+        Assert.Equal("current", dell.GetProperty("status").GetString());
+        var store = _factory.Services.GetRequiredService<Store>();
+        var pack = store.ListDriverPacks().Single(d => d.Source is not null);
+        Assert.Equal(pack.Id, Assert.Single(dell.GetProperty("packIds").EnumerateArray()).GetGuid());
+        Assert.Equal(("Dell", "A11", "Windows 11"), (pack.Source!.Vendor, pack.Source.Version, pack.Source.Os));
+        Assert.Equal(["Latitude 7450"], pack.Models);
+        Assert.Equal("done", view.GetProperty("jobs").EnumerateArray().First(j => j.GetProperty("id").GetGuid() == jobId).GetProperty("step").GetString());
+        Assert.True(ImageRules.ModelMatches("Latitude 7450", pack.Models));   // so PCs of that model get it as they install
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(HttpMethod.Put, "pack", new ByteArrayContent(ZipOf("again.inf")), token)).StatusCode);
+
+        // Dell puts out a newer pack: it shows, and fetching it replaces the old one.
+        File.WriteAllText(catalogs.PathOf("Dell"), DellCatalog("A12", "2026-12-10T00:00:00", "FOLDER2/1/Latitude-7450-ABCDE_Win11_1.0_A12.exe", 'e'));
+        File.SetLastWriteTimeUtc(catalogs.PathOf("Dell"), DateTime.UtcNow.AddSeconds(5));
+        view = await Models();
+        Assert.Equal("newer", Row(view, "Latitude 7450").GetProperty("status").GetString());
+        started = await _admin.PostAsJsonAsync("/api/admin/imaging/drivers/fetch", new { deviceId = fetcher.DeviceId });   // every model that needs one
+        var jobs = (await started.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().ToList();
+        Assert.Equal(["Dell", "HP", "Lenovo"], jobs.Select(j => j.GetProperty("vendor").GetString()).Order());
+        var scripts = (await TakeCommandsAsync(fetcher)).Where(c => c.Kind == CommandKinds.RunScript)
+            .Select(c => JsonSerializer.Deserialize(c.PayloadJson!, ProtocolJson.Default.ScriptPayload)!.Body).ToList();
+        Assert.Contains(scripts, b => b.Contains("/VERYSILENT", StringComparison.Ordinal) && b.Contains("tp_t14_gen5_w11_24h2.exe", StringComparison.Ordinal));
+        Assert.Contains(scripts, b => b.Contains("/s /e /f", StringComparison.Ordinal) && b.Contains("sp150001.exe", StringComparison.Ordinal));
+        var dellScript = scripts.Single(b => b.Contains("A12", StringComparison.Ordinal));
+        jobId = jobs.Single(j => j.GetProperty("vendor").GetString() == "Dell").GetProperty("id").GetGuid();
+        token = System.Text.RegularExpressions.Regex.Match(dellScript, @"\$token = '([0-9A-F]{64})'").Groups[1].Value;
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Put, "pack", new ByteArrayContent(ZipOf("e1d2.inf")), token)).StatusCode);
+        var dellPacks = store.ListDriverPacks().Where(d => d.Source?.Vendor == "Dell").ToList();
+        Assert.Equal("A12", Assert.Single(dellPacks).Source!.Version);
+        Assert.False(File.Exists(_factory.Services.GetRequiredService<ImagingFiles>().DriverPath(pack.Id)));
+        Assert.Equal("current", Row(await Models(), "Latitude 7450").GetProperty("status").GetString());
+
+        // A PC that can't get one says why.
+        jobId = jobs.Single(j => j.GetProperty("vendor").GetString() == "HP").GetProperty("id").GetGuid();
+        token = System.Text.RegularExpressions.Regex.Match(scripts.Single(b => b.Contains("sp150001", StringComparison.Ordinal)), @"\$token = '([0-9A-F]{64})'").Groups[1].Value;
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(HttpMethod.Post, "progress", JsonContent.Create(new { step = "failed", message = "Only 4 GB free on C:" }), token)).StatusCode);
+        var failed = (await Models()).GetProperty("jobs").EnumerateArray().Single(j => j.GetProperty("id").GetGuid() == jobId);
+        Assert.Equal(("failed", "Only 4 GB free on C:"), (failed.GetProperty("step").GetString(), failed.GetProperty("message").GetString()));
+
+        // Nothing left to fetch on a PC that isn't Windows, or with nothing chosen.
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/drivers/fetch", new { deviceId = Guid.NewGuid(), models = new[] { "LENOVO|21MLS0A100" } })).StatusCode);
+    }
+
+    [Fact]
+    public void A_cabinet_file_is_read_whether_stored_or_compressed_across_blocks()
+    {
+        var text = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 4000).Select(i => $"<Model name=\"Latitude {i % 97}\" />\n")));
+        foreach (var compressed in new[] { false, true })
+        {
+            var blocks = new List<(byte[] Data, int Plain)>();
+            for (var at = 0; at < text.Length; at += 32768)
+            {
+                var chunk = text.AsSpan(at, Math.Min(32768, text.Length - at)).ToArray();
+                if (!compressed) { blocks.Add((chunk, chunk.Length)); continue; }
+                var packed = new MemoryStream();
+                packed.Write("CK"u8);
+                using (var deflate = new DeflateStream(packed, CompressionLevel.Optimal, leaveOpen: true)) deflate.Write(chunk);
+                blocks.Add((packed.ToArray(), chunk.Length));
+            }
+            var name = "Catalog.xml"u8.ToArray();
+            var filesAt = 36 + 8;
+            var dataAt = filesAt + 16 + name.Length + 1;
+            var cab = new MemoryStream();
+            var w = new BinaryWriter(cab);
+            w.Write("MSCF"u8); w.Write(0u); w.Write(0u); w.Write(0u); w.Write((uint)filesAt); w.Write(0u);
+            w.Write((byte)3); w.Write((byte)1); w.Write((ushort)1); w.Write((ushort)1); w.Write((ushort)0); w.Write((ushort)0); w.Write((ushort)0);
+            w.Write((uint)dataAt); w.Write((ushort)blocks.Count); w.Write((ushort)(compressed ? 1 : 0));
+            w.Write((uint)text.Length); w.Write(0u); w.Write((ushort)0); w.Write((ushort)0); w.Write((ushort)0); w.Write((ushort)0x20); w.Write(name); w.Write((byte)0);
+            foreach (var (data, plain) in blocks) { w.Write(0u); w.Write((ushort)data.Length); w.Write((ushort)plain); w.Write(data); }
+            w.Flush();
+            Assert.Equal(text, Cab.Extract(cab.ToArray(), "catalog.XML"));
+            Assert.Equal(text, Cab.Extract(cab.ToArray()));
+            Assert.Throws<InvalidDataException>(() => Cab.Extract(cab.ToArray(), "other.xml"));
+        }
+        Assert.Throws<InvalidDataException>(() => Cab.Extract("PK\u0003\u0004 not a cab"u8.ToArray()));
+    }
 }
 
 /// <summary>Just enough of a TFTP client to fetch a file the way a PC's firmware and Windows' boot manager do.</summary>
