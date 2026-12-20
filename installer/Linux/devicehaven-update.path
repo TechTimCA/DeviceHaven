@@ -1,0 +1,11 @@
+[Unit]
+Description=DeviceHaven Server: watch for an update asked for in the console
+
+[Path]
+# The server (running as the devicehaven account) asks for an update by writing the version it wants here.
+# The helper it starts runs as root, checks everything itself, and installs only an official release.
+PathExists=/var/lib/devicehaven/update/request
+Unit=devicehaven-update.service
+
+[Install]
+WantedBy=multi-user.target
