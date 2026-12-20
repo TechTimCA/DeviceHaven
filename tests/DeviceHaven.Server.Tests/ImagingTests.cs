@@ -732,6 +732,111 @@ public sealed class ImagingTests : IDisposable
         Assert.False(ImageRules.ModelMatches("Latitude 5440", usb.Drivers.Single(d => d.Name == "EliteBook").Models));
     }
 
+    [Fact]
+    public async Task A_list_of_prestaged_pcs_is_checked_imported_and_followed_until_each_replaces_its_old_pc()
+    {
+        var (imageId, _, _, _) = await BuiltWithNetworkBootAsync();
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = true, bootImageId = imageId });
+        var imageName = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging")).GetProperty("images")[0].GetProperty("name").GetString();
+        var office = (await (await _admin.PostAsJsonAsync("/api/admin/groups", new { name = "Office" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var old = await EnrollAsync("OLD-DESK");
+
+        // A spreadsheet's rows, with a heading, quotes and some mistakes.
+        var list = $"""
+            Serial,Name,Group,Image,Note,Replaces
+            8HX2Q35,lap-0043,Office,{imageName},Order 4471,
+            8HX2Q36,LAP-0044,office,,,
+            A4:BB:6D:12:9F:01,FRONT-04,Nope,,,
+            8HX2Q35,LAP-0045,,,,
+            MXL4432KJ,DESK-0120,,,"Replacing the old desk, finally",old-desk
+            PF3XK21B,bad name!,,,,
+            PF3XK21C,,,,,NOT-A-PC
+            """;
+        async Task<JsonElement> Import(object body) => await (await _admin.PostAsJsonAsync("/api/admin/imaging/prestaged/import", body)).Content.ReadFromJsonAsync<JsonElement>();
+        var check = await Import(new { text = list, preview = true });
+        Assert.Equal((3, 4, 0), (check.GetProperty("good").GetInt32(), check.GetProperty("bad").GetInt32(), check.GetProperty("added").GetInt32()));
+        var rows = check.GetProperty("rows").EnumerateArray().ToList();
+        Assert.Equal(7, rows.Count);
+        Assert.Equal(2, rows[0].GetProperty("line").GetInt32());   // lines as the file numbers them, after the heading
+        Assert.Equal(("LAP-0043", "Office", imageName), (rows[0].GetProperty("name").GetString(), rows[0].GetProperty("group").GetString(), rows[0].GetProperty("image").GetString()));
+        Assert.Contains("no group called Nope", rows[2].GetProperty("problem").GetString(), StringComparison.Ordinal);
+        Assert.Contains("Listed twice (line 2", rows[3].GetProperty("problem").GetString(), StringComparison.Ordinal);
+        Assert.Contains("isn't a PC name", rows[5].GetProperty("problem").GetString(), StringComparison.Ordinal);
+        Assert.Contains("no enrolled PC called NOT-A-PC", rows[6].GetProperty("problem").GetString(), StringComparison.Ordinal);
+        Assert.Empty((await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/prestaged")).EnumerateArray());   // checking adds nothing
+
+        // All or nothing, unless you say to leave out the rows with problems.
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/prestaged/import", new { text = list, preview = false })).StatusCode);
+        using (var viewer = _factory.CreateAdminClient(Security.Roles.Viewer))
+            Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync("/api/admin/imaging/prestaged/import", new { text = list, preview = false, skipBad = true })).StatusCode);
+        Assert.Equal(3, (await Import(new { text = list, preview = false, skipBad = true })).GetProperty("added").GetInt32());
+        // Without a heading: serial or address, name. Rows with no group take the one chosen for the list.
+        var plain = await Import(new { text = "C0-3E-BA-00-00-09\tKIOSK-1\n8HX2Q36\tAGAIN", preview = false, skipBad = true, groupId = office });
+        Assert.Equal((1, 1), (plain.GetProperty("added").GetInt32(), plain.GetProperty("bad").GetInt32()));
+        Assert.Contains("Already pre-staged as LAP-0044", plain.GetProperty("rows")[1].GetProperty("problem").GetString(), StringComparison.Ordinal);
+
+        // An order lists a network address in its serial column: taken as the address.
+        Assert.Equal(1, (await Import(new { text = "Serial,Name\n3C:52:82:4A:11:02,FRONT-04", preview = false })).GetProperty("added").GetInt32());
+        var staged = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/prestaged")).EnumerateArray().ToList();
+        Assert.Equal(5, staged.Count);
+        Assert.Equal(("3C52824A1102", JsonValueKind.Null), (staged.Single(p => p.GetProperty("name").GetString() == "FRONT-04").GetProperty("mac").GetString(),
+            staged.Single(p => p.GetProperty("name").GetString() == "FRONT-04").GetProperty("serial").ValueKind));
+        var lap = staged.Single(p => p.GetProperty("name").GetString() == "LAP-0043");
+        Assert.Equal((office, imageId, "Order 4471"), (lap.GetProperty("groupId").GetInt64(), lap.GetProperty("imageId").GetGuid(), lap.GetProperty("note").GetString()));
+        var desk = staged.Single(p => p.GetProperty("name").GetString() == "DESK-0120");
+        Assert.Equal((old.DeviceId, "OLD-DESK", "Replacing the old desk, finally"), (desk.GetProperty("replaces").GetGuid(), desk.GetProperty("replacesName").GetString(), desk.GetProperty("note").GetString()));
+        Assert.Equal("C03EBA000009", staged.Single(p => p.GetProperty("name").GetString() == "KIOSK-1").GetProperty("mac").GetString());
+        Assert.All(staged, p => Assert.Equal("waiting", p.GetProperty("status").GetProperty("state").GetString()));
+
+        // Live status: the laptop starts from the network and installs by itself.
+        async Task<BootHelloResponse> Hello(string serial) =>
+            (await (await _admin.PostAsJsonAsync("/api/boot/hello", new BootHello("Dell Inc.", "Latitude 7450", serial, ["11-22-33-44-55-66"], [new BootDisk(0, "NVMe", 512_000_000_000)])))
+                .Content.ReadFromJsonAsync(ProtocolJson.Default.BootHelloResponse))!;
+        async Task Report(BootHelloResponse h, string step, int pct)
+        {
+            using var m = new HttpRequestMessage(HttpMethod.Post, $"/api/boot/{h.SessionId}/progress") { Content = JsonContent.Create(new BootProgress(step, pct), ProtocolJson.Default.BootProgress) };
+            m.Headers.Add("X-Boot-Token", h.Token);
+            (await _admin.SendAsync(m)).EnsureSuccessStatusCode();
+        }
+        async Task<JsonElement> StatusOf(string name) => (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/prestaged")).EnumerateArray()
+            .Single(p => p.GetProperty("name").GetString() == name).GetProperty("status");
+        var laptop = await Hello("8HX2Q35");
+        await Report(laptop, "Downloading the image (40%)", 27);
+        var st = await StatusOf("LAP-0043");
+        Assert.Equal(("installing", "Copying the image"), (st.GetProperty("state").GetString(), st.GetProperty("detail").GetString()));
+        Assert.Equal(JsonValueKind.String, st.GetProperty("installId").ValueKind);
+
+        // The desk PC has no image, so it waits for you at network start.
+        var newDesk = await Hello("MXL4432KJ");
+        Assert.Equal("approval", (await StatusOf("DESK-0120")).GetProperty("state").GetString());
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsJsonAsync($"/api/admin/imaging/network/{newDesk.SessionId}/approve", new { imageId, diskNumber = 0 })).StatusCode);
+        using var planRequest = new HttpRequestMessage(HttpMethod.Get, $"/api/boot/{newDesk.SessionId}");
+        planRequest.Headers.Add("X-Boot-Token", newDesk.Token);
+        var plan = (await (await _admin.SendAsync(planRequest)).Content.ReadFromJsonAsync(ProtocolJson.Default.BootPlan))!;
+        Assert.Contains("<ComputerName>DESK-0120</ComputerName>", plan.AnswerFile, StringComparison.Ordinal);
+        await Report(newDesk, "Restarting into Windows", 100);
+
+        // It enrols and reports its serial: it takes the old desk's place (the old one is removed), and its entry shows what it became.
+        var code = System.Text.RegularExpressions.Regex.Match(plan.AnswerFile!, "/v EnrollmentCode /t REG_SZ /d \"([^\"]+)\"").Groups[1].Value;
+        var pc = (await (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, "DESK-0120", "Windows 11 Pro", "10.0.28000", "0.9.0")))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.EnrollResponse))!;
+        var inventory = ServerSecurityTests.SampleInventory() with { Hostname = "DESK-0120", SerialNumber = "MXL4432KJ" };
+        using (var m = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+        {
+            Content = JsonContent.Create(new CheckInRequest("0.9.0", DateTimeOffset.UtcNow, "h", inventory), ProtocolJson.Default.CheckInRequest),
+        })
+        {
+            m.Headers.Authorization = new("Bearer", pc.DeviceToken);
+            (await _admin.SendAsync(m)).EnsureSuccessStatusCode();
+        }
+        Assert.True((await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/devices/{old.DeviceId}")).GetProperty("device").GetProperty("revoked").GetBoolean());
+        st = await StatusOf("DESK-0120");
+        Assert.Equal(("installed", pc.DeviceId, "DESK-0120"), (st.GetProperty("state").GetString(), st.GetProperty("deviceId").GetGuid(), st.GetProperty("deviceName").GetString()));
+
+        // Replacing a PC that isn't enrolled is refused.
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/prestaged", new { serial = "ZZZ999", replaces = old.DeviceId })).StatusCode);
+    }
+
     private static byte[] ZipOf(string file)
     {
         var buffer = new MemoryStream();

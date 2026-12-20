@@ -3465,14 +3465,56 @@
       link ? el('a', { href: link[1], class: 'small' }, link[0]) : null);
   }
 
+  /** The USB drives page: the full installer to download for an image, and every image's full installer with its build. */
   function renderUsbImages() {
     const built = imaging.images.filter((i) => i.builtVersion > 0);
-    $('usb-images').replaceChildren(...built.map((i) => el('tr', {},
-      el('td', { class: 'name' }, i.name, el('span', { class: 'sub-line' }, i.editionName)),
-      el('td', {}, `Build ${i.activeVersion || i.builtVersion}`, el('span', { class: 'sub-line' }, i.builtAt ? ago(i.builtAt) : '')),
-      el('td', { class: 'actions-cell' }, el('a', { class: 'btn small', href: `/api/admin/imaging/images/${i.id}/usb` }, icon('download'), 'Download')))));
-    $('usb-none').hidden = built.length > 0;
+    const size = (i) => (i.files ?? []).reduce((n, f) => n + (f.sizeBytes ?? 0), 0);
+    const downloads = imaging.usbDownloads ?? {};
+    const patch = lastPatchTuesday();
+    const status = (i) => {
+      if (i.status === 'building' || i.status === 'inspecting') return el('span', { class: 'pill live' }, icon('refresh-cw', 'sm'), `Building · ${i.percent}%`);
+      if (!i.builtVersion) return el('span', { class: 'pill' }, 'Not built yet');
+      if (i.status === 'failed') return el('span', { class: 'pill bad', title: i.message ?? '' }, icon('x', 'sm'), 'Last build failed');
+      if (i.builtAt && new Date(i.builtAt) < patch) return el('span', { class: 'pill warn' }, icon('triangle-alert', 'sm'), `Missing ${patch.toLocaleDateString([], { month: 'short' })} update`);
+      return el('span', { class: 'pill ok' }, icon('check', 'sm'), `Ready${size(i) ? ` · ${bytes(size(i))}` : ''}`);
+    };
+    $('usb-images').replaceChildren(...imaging.images.map((i) => {
+      const d = downloads[i.name];
+      const build = i.activeVersion || i.builtVersion;
+      return el('tr', {},
+        el('td', { class: 'name' }, el('a', { href: `#image/${i.id}` }, i.name), el('span', { class: 'sub-line' }, i.editionName)),
+        el('td', {}, status(i)),
+        el('td', {}, build ? `Build ${build}${i.builtAt ? ` · ${monthDay(i.builtAt)}` : ''}` : '–'),
+        el('td', {}, d ? `${monthDay(d.at)} by ${d.actor}` : el('span', { class: 'muted' }, '–')),
+        el('td', { class: 'actions-cell' }, build ? el('a', { class: 'btn small', href: `/api/admin/imaging/images/${i.id}/usb`, 'aria-label': `Download the full installer for ${i.name}` }, icon('download'), 'Download') : null));
+    }));
+    $('usb-none').hidden = imaging.images.length > 0;
+    // The picker at the top: built images with their build.
+    const pick = $('usb-image');
+    const was = pick.value;
+    pick.replaceChildren(...(built.length ? built.map((i) => el('option', { value: i.id }, `${i.name} · build ${i.activeVersion || i.builtVersion}`))
+      : [el('option', { value: '' }, 'Build an image first')]));
+    if (built.some((i) => i.id === was)) pick.value = was;
+    pick.disabled = !built.length;
+    usbPicked();
   }
+
+  function usbPicked() {
+    const i = imaging?.images.find((x) => x.id === $('usb-image').value);
+    const total = i ? (i.files ?? []).reduce((n, f) => n + (f.sizeBytes ?? 0), 0) : 0;
+    $('usb-size').textContent = total ? `Download is about ${bytes(total)}` : 'A download of several GB for each image';
+    const days = i?.settings?.setup?.enrollDays;
+    $('usb-days').textContent = i && i.settings?.setup?.enroll === false ? 'PCs installed from it don\'t enrol (Join and enrol tab)'
+      : days ? `Its enrolment code lasts ${plural(days, 'day')} (Join and enrol tab)` : 'Its enrolment code lasts as long as the image says (Join and enrol tab)';
+    $('usb-download').href = i ? `/api/admin/imaging/images/${i.id}/usb` : '#';
+    $('usb-download').classList.toggle('disabled', !i);
+  }
+  $('usb-image').addEventListener('change', usbPicked);
+  $('usb-download').addEventListener('click', (e) => {
+    if (!$('usb-image').value) { e.preventDefault(); return; }
+    toast('Downloading the full installer. It takes a while: it is several GB.', 'ok');
+  });
+  $('usb-howto').addEventListener('click', () => openDrawer($('usb-howto-form'), 'Copy a full installer to a USB drive'));
 
   function renderImagingOverview() {
     if (!imaging) return;
@@ -3583,19 +3625,7 @@
       } }], `Actions for ${f.name}`) : null))));
     $('no-image-files').hidden = imaging.files.length > 0;
 
-    // Pre-staged PCs
-    const groupName = (id) => state.groups.find((g) => g.id === id)?.name ?? '–';
-    $('prestaged').replaceChildren(...imaging.prestaged.map((p) => el('tr', {},
-      el('td', { class: 'name' }, p.serial ?? '', p.mac ? el('div', { class: 'muted small' }, p.mac.match(/../g).join('-')) : null, p.note ? el('div', { class: 'muted small' }, p.note) : null),
-      el('td', {}, p.name ?? el('span', { class: 'muted' }, "Image's naming")),
-      el('td', {}, p.groupId ? groupName(p.groupId) : el('span', { class: 'muted' }, "Image's group")),
-      el('td', {}, p.imageId ? (imaging.images.find((i) => i.id === p.imageId)?.name ?? 'Deleted image') : el('span', { class: 'muted' }, 'You approve')),
-      el('td', {}, p.usedBy ? el('a', { href: `#device/${p.usedBy}` }, ago(p.usedAt)) : el('span', { class: 'muted' }, 'Not yet')),
-      el('td', { class: 'actions-cell' }, admin ? moreMenu([
-        { label: 'Edit', icon: 'pencil', onclick: () => editPrestaged(p) },
-        { label: 'Delete', icon: 'trash-2', danger: true, onclick: async () => { await api(`imaging/prestaged/${p.id}`, { method: 'DELETE' }); loadImaging(); } },
-      ], `Actions for ${p.serial ?? p.mac}`) : null))));
-    $('no-prestaged').hidden = imaging.prestaged.length > 0;
+    renderPrestaged();
     loadInstalls().catch(() => {});
 
     // Reference PCs being captured
@@ -4176,40 +4206,140 @@
       actions);
   }
 
-  // Pre-staged PCs
+  // Pre-staged PCs: live status, add or edit one, import a list from an order, export.
+  const PRE_STATE = {
+    waiting: ['', 'clock', 'Waiting for it to start'],
+    approval: ['warn', 'hand', 'Waiting for you at network start'],
+    installing: ['live', 'refresh-cw', 'Installing'],
+    stopped: ['bad', 'circle-x', 'Stopped'],
+    installed: ['ok', 'check', 'Installed'],
+  };
+  const preMac = (m) => m.match(/../g).join(':');
+  const preGroupName = (id) => state.groups.find((g) => g.id === id)?.name ?? 'Deleted group';
+
+  function preStatus(p) {
+    const st = p.status ?? { state: p.usedBy ? 'installed' : 'waiting' };
+    const [cls, ico, label] = PRE_STATE[st.state] ?? PRE_STATE.waiting;
+    const text = st.state === 'installed' ? `Installed${st.at ? ` ${monthDay(st.at)}` : ''}${st.deviceName ? ` as ${st.deviceName}` : ''}`
+      : st.state === 'installing' && st.detail ? `${label} · ${st.detail}`
+      : st.state === 'stopped' && st.detail ? `${label}: ${st.detail}`
+      : st.detail && st.state === 'waiting' ? `${label} (${st.detail.toLowerCase()})` : label;
+    const pill = el('span', { class: `pill ${cls}` }, icon(ico, 'sm'), text);
+    if (st.state === 'installed' && st.deviceId) return el('a', { href: `#device/${st.deviceId}`, class: 'pill-link' }, pill);
+    if (st.installId) return el('a', { href: `#install/${st.installId}`, class: 'pill-link' }, pill);
+    return pill;
+  }
+
+  function renderPrestaged() {
+    const admin = isFullAdmin();
+    const imageName = (id) => imaging.images.find((i) => i.id === id)?.name ?? 'Deleted image';
+    $('prestaged').replaceChildren(...imaging.prestaged.map((p) => el('tr', {},
+      el('td', { class: 'name mono-ish' }, p.serial ?? preMac(p.mac), p.serial && p.mac ? el('span', { class: 'sub-line' }, preMac(p.mac)) : null),
+      el('td', {}, p.name ?? el('span', { class: 'muted' }, "Image's naming")),
+      el('td', {}, p.groupId ? preGroupName(p.groupId) : el('span', { class: 'muted' }, "Image's group")),
+      el('td', {}, p.imageId ? imageName(p.imageId) : el('span', { class: 'muted' }, '— ask me')),
+      el('td', {}, preStatus(p)),
+      el('td', { class: 'small' }, p.replaces ? el('div', {}, 'Replaces ', p.replacesName ? el('a', { href: `#device/${p.replaces}` }, p.replacesName) : 'a removed PC') : null,
+        p.note ? el('div', { class: p.replaces ? 'muted' : '' }, p.note) : null),
+      el('td', { class: 'actions-cell' }, admin ? moreMenu([
+        { label: 'Edit', icon: 'pencil', onclick: () => editPrestaged(p) },
+        { label: 'Delete', icon: 'trash-2', danger: true, onclick: async () => {
+          if (!await ask(`Delete ${p.name ?? p.serial ?? preMac(p.mac)}?`, 'It no longer gets this name, group or image when it starts. PCs already installed stay as they are.', { ok: 'Delete', danger: true })) return;
+          await api(`imaging/prestaged/${p.id}`, { method: 'DELETE' });
+          loadImaging();
+        } },
+      ], `Actions for ${p.serial ?? p.mac}`) : null))));
+    $('no-prestaged').hidden = imaging.prestaged.length > 0;
+    $('pre-export').disabled = !imaging.prestaged.length;
+  }
+
   let editingPrestaged = null;
-  function editPrestaged(p) {
+  async function editPrestaged(p) {
     editingPrestaged = p;
     $('pre-serial').value = p?.serial ?? '';
-    $('pre-mac').value = p?.mac ?? '';
+    $('pre-mac').value = p?.mac ? preMac(p.mac) : '';
     $('pre-name').value = p?.name ?? '';
     $('pre-note').value = p?.note ?? '';
     $('pre-group').replaceChildren(el('option', { value: '' }, "The image's group"), ...state.groups.map((g) => el('option', { value: g.id }, g.name)));
     $('pre-group').value = p?.groupId ?? '';
     $('pre-image').replaceChildren(el('option', { value: '' }, 'None: I approve each install'), ...imaging.images.map((i) => el('option', { value: i.id }, i.name)));
     $('pre-image').value = p?.imageId ?? '';
-    $('pre-list').value = '';
-    $('pre-list-wrap').hidden = !!p;
-    openDrawer($('pre-form'), p ? `Pre-staged: ${p.name ?? p.serial ?? p.mac}` : 'Pre-stage PCs');
+    // Enrolled PCs this one can take over from.
+    const devices = (await api('devices').catch(() => [])).filter((d) => !d.revoked)
+      .sort((a, b) => (a.displayName ?? a.hostname).localeCompare(b.displayName ?? b.hostname));
+    $('pre-replaces').replaceChildren(el('option', { value: '' }, 'None: a new PC'),
+      ...devices.map((d) => el('option', { value: d.id }, `${d.displayName ?? d.hostname}${d.groupName ? ` (${d.groupName})` : ''}`)));
+    $('pre-replaces').value = p?.replaces && devices.some((d) => d.id === p.replaces) ? p.replaces : '';
+    openDrawer($('pre-form'), p ? `Pre-staged: ${p.name ?? p.serial ?? preMac(p.mac)}` : 'Add a PC');
   }
   $('pre-open').addEventListener('click', () => editPrestaged(null));
   $('pre-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const common = { groupId: $('pre-group').value ? Number($('pre-group').value) : null, imageId: $('pre-image').value || null };
-    const list = lines('pre-list').map((l) => l.split(/[,;\t]/).map((x) => x.trim()));
-    if (!editingPrestaged && list.length) {
-      let added = 0;
-      for (const [serial, name] of list) {
-        try { await api('imaging/prestaged', { method: 'POST', body: JSON.stringify({ serial, name: name || null, note: $('pre-note').value.trim() || null, ...common }) }); added++; } catch { /* message shown */ }
-      }
-      toast(`Pre-staged ${plural(added, 'PC')}.`, 'ok');
-    } else {
-      const body = { serial: $('pre-serial').value.trim() || null, mac: $('pre-mac').value.trim() || null, name: $('pre-name').value.trim() || null, note: $('pre-note').value.trim() || null, ...common };
-      await api(editingPrestaged ? `imaging/prestaged/${editingPrestaged.id}` : 'imaging/prestaged', { method: editingPrestaged ? 'PUT' : 'POST', body: JSON.stringify(body) });
-    }
+    const body = {
+      serial: $('pre-serial').value.trim() || null, mac: $('pre-mac').value.trim() || null, name: $('pre-name').value.trim() || null, note: $('pre-note').value.trim() || null,
+      groupId: $('pre-group').value ? Number($('pre-group').value) : null, imageId: $('pre-image').value || null, replaces: $('pre-replaces').value || null,
+    };
+    await api(editingPrestaged ? `imaging/prestaged/${editingPrestaged.id}` : 'imaging/prestaged', { method: editingPrestaged ? 'PUT' : 'POST', body: JSON.stringify(body) });
+    toast(editingPrestaged ? 'Saved.' : `Pre-staged ${body.name ?? body.serial ?? body.mac}.`, 'ok');
     closeDrawer();
     loadImaging();
   });
+
+  $('pre-export').addEventListener('click', () => {
+    const imageName = (id) => imaging.images.find((i) => i.id === id)?.name ?? '';
+    csvDownload('prestaged-pcs', [['Serial', 'MAC address', 'Name', 'Group', 'Image', 'Note', 'Replaces', 'Status'],
+      ...imaging.prestaged.map((p) => [p.serial ?? '', p.mac ? preMac(p.mac) : '', p.name ?? '', p.groupId ? preGroupName(p.groupId) : '', p.imageId ? imageName(p.imageId) : '',
+        p.note ?? '', p.replacesName ?? '', p.status?.state === 'installed' ? `Installed as ${p.status.deviceName ?? ''}`.trim() : (PRE_STATE[p.status?.state] ?? PRE_STATE.waiting)[2]])]);
+  });
+
+  // Import a list: check it first (nothing is added), then add all of it, or only the rows without problems.
+  $('pre-import').addEventListener('click', () => {
+    $('pre-import-text').value = '';
+    $('pre-import-file').value = '';
+    $('pre-import-note').value = '';
+    $('pre-import-group').replaceChildren(el('option', { value: '' }, "The image's group"), ...state.groups.map((g) => el('option', { value: g.id }, g.name)));
+    $('pre-import-image').replaceChildren(el('option', { value: '' }, 'None: I approve each install'), ...imaging.images.map((i) => el('option', { value: i.id }, i.name)));
+    $('pre-import-result').replaceChildren();
+    openDrawer($('pre-import-form'), 'Import a list of PCs');
+  });
+  $('pre-import-file').addEventListener('change', async () => {
+    const file = $('pre-import-file').files[0];
+    if (!file) return;
+    if (file.size > 1024 * 1024) { showNotice('That file is too big: a list of PCs is under 1 MB.'); return; }
+    $('pre-import-text').value = (await file.text()).replace(/^\ufeff/, '');
+    preImport(true);
+  });
+  $('pre-import-check').addEventListener('click', () => preImport(true));
+  $('pre-import-text').addEventListener('input', () => $('pre-import-result').replaceChildren());
+
+  async function preImport(preview, skipBad = false) {
+    const body = { text: $('pre-import-text').value, preview, skipBad, groupId: $('pre-import-group').value ? Number($('pre-import-group').value) : null,
+      imageId: $('pre-import-image').value || null, note: $('pre-import-note').value.trim() || null };
+    const r = await api('imaging/prestaged/import', { method: 'POST', body: JSON.stringify(body) });
+    if (!preview) {
+      toast(`Pre-staged ${plural(r.added, 'PC')}${r.bad ? `. ${plural(r.bad, 'row')} with problems left out` : ''}.`, 'ok');
+      closeDrawer();
+      loadImaging();
+      return;
+    }
+    const rows = r.rows.map((x) => el('tr', { class: x.problem ? 'bad-row' : null },
+      el('td', { class: 'muted' }, String(x.line)),
+      el('td', { class: 'name' }, x.serial ?? x.mac ?? '–', x.serial && x.mac ? el('span', { class: 'sub-line' }, x.mac) : null),
+      el('td', {}, x.name ?? el('span', { class: 'muted' }, "Image's naming")),
+      el('td', {}, x.group ?? el('span', { class: 'muted' }, "Image's group")),
+      el('td', {}, x.image ?? el('span', { class: 'muted' }, 'Ask me')),
+      el('td', { class: x.problem ? 'bad' : 'ok' }, x.problem ?? (x.replaces ? `OK, replaces ${x.replaces}` : 'OK'))));
+    $('pre-import-result').replaceChildren(
+      el('div', { class: `callout ${r.bad ? (r.good ? 'warn' : 'bad') : 'ok'}` }, icon(r.bad ? 'triangle-alert' : 'circle-check', 'sm'),
+        el('span', {}, r.bad ? `${plural(r.good, 'PC')} ready to add. ${plural(r.bad, 'row')} ${r.bad === 1 ? 'has a problem' : 'have problems'}: fix ${r.bad === 1 ? 'it' : 'them'} in the list and check again, or add only the PCs without problems.`
+          : `${plural(r.good, 'PC')} ready to add. Nothing has been added yet.`)),
+      el('div', { class: 'table-wrap' }, el('table', { class: 'pre-import-table' },
+        el('thead', {}, el('tr', {}, el('th', {}, 'Line'), el('th', {}, 'Serial or address'), el('th', {}, 'Name'), el('th', {}, 'Group'), el('th', {}, 'Image'), el('th', {}, 'Check'))),
+        el('tbody', {}, ...rows))),
+      r.good ? el('div', { class: 'row-actions left' },
+        el('button', { type: 'button', class: 'btn primary', onclick: () => preImport(false, r.bad > 0) },
+          r.bad ? `Add ${plural(r.good, 'PC')} without problems` : `Add ${plural(r.good, 'PC')}`)) : null);
+  }
 
   // Driver packs for particular models
   function editDriverModels(d) {

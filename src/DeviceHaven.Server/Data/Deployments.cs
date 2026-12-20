@@ -345,20 +345,23 @@ public sealed partial class Store
         if (GetSetupRun(deviceId) is null && !EnrolledFromImage(deviceId)) return;
         if (pc.GroupId is { } group && ListGroups().Any(g => g.Id == group)) SetDeviceGroup(deviceId, group);
         Audit("image setup", "imaging.prestaged_matched", inventory.Hostname, pc.Serial ?? pc.Mac);
-        // A reinstall pushed from the console: the new entry takes the old one's place, and the one-off entry goes.
+        // A reinstall, or a new PC taking over from an old one: the new entry takes the old one's place. A one-off
+        // entry made by a reinstall goes; one you added (a replacement PC) stays, showing what it was installed as.
         if (pc.Replaces is { } old && old != deviceId)
         {
-            if (GetDevice(old)?.Device is { } before)
+            if (GetDevice(old)?.Device is { Revoked: false } before)
             {
                 if (before.DisplayName is { } shown) SetDisplayName(deviceId, shown);
                 RevokeDevice(old);
-                Audit("image setup", "device.reinstalled", inventory.Hostname, $"replaces the entry from {before.EnrolledAt:yyyy-MM-dd}");
+                Audit("image setup", "device.reinstalled", inventory.Hostname, $"replaces {before.DisplayName ?? before.Hostname}, enrolled {before.EnrolledAt:yyyy-MM-dd}");
             }
-            DeletePrestaged(pc.Id);
-            return;
+            if (IsOneOffReinstall(pc)) { DeletePrestaged(pc.Id); return; }
         }
         SavePrestaged(pc with { UsedBy = deviceId, UsedAt = Time.GetUtcNow() });
     }
+
+    /// <summary>The entry a reinstall makes for itself (from a PC's page, or approving a PC DeviceHaven knows), not one you added.</summary>
+    public static bool IsOneOffReinstall(PrestagedPc pc) => pc.Replaces is not null && pc.Note?.StartsWith("Reinstall of ", StringComparison.Ordinal) == true;
 
     /// <summary>Whether this PC enrolled with a code made for an image (and so was just installed).</summary>
     public bool EnrolledFromImage(Guid deviceId)
