@@ -2695,9 +2695,10 @@
         el('div', { class: 'disc-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) }, bar)));
     } else if (disc.lastScan) {
       const l = disc.lastScan;
+      const when = ago(l.at).replace('Just now', 'just now');
       status.push(el('p', { class: `muted small disc-last${l.error ? ' bad' : ''}` }, icon(l.error ? 'circle-alert' : 'clock', 'sm'),
-        l.error ? ` Last scan ${ago(l.at)}: ${l.error}`
-          : ` Last scan ${ago(l.at)} by ${l.by}: ${l.networks.join(', ')}, ${plural(l.addresses, 'address', 'addresses')} in ${l.seconds} s, ${plural(l.found, 'device')} found, ${l.new} new.${l.uniFi ? ` UniFi: ${l.uniFi}.` : ''}`,
+        l.error ? ` Last scan ${when}: ${l.error}`
+          : ` Last scan ${when} by ${l.by}: ${l.networks.join(', ')}, ${plural(l.addresses, 'address', 'addresses')} in ${l.seconds} s, ${plural(l.found, 'device')} found, ${l.new} new.${l.uniFi ? ` UniFi: ${l.uniFi}.` : ''}`,
         disc.settings.schedule !== 'off' ? el('span', {}, ` Scans ${disc.settings.schedule === 'daily' ? 'every day' : 'every 6 hours'}.`) : null));
       if (l.note) status.push(el('div', { class: 'callout warn small' }, icon('triangle-alert', 'sm'), ` ${l.note}`));
     }
@@ -2727,7 +2728,7 @@
     const text = $('disc-search').value.trim().toLowerCase();
     const kind = $('disc-kind').value;
     const shown = disc.devices.filter((d) => DISC_TABS[discTab][1](d) && (!kind || d.kind === kind)
-      && (!text || [discName(d), d.hostname, d.uniFiName, d.ip, d.mac, d.vendor, d.deviceName].filter(Boolean).join(' ').toLowerCase().includes(text)))
+      && (!text || [discName(d), d.hostname, d.uniFiName, d.ip, d.mac, d.vendor, d.deviceName, DISC_KINDS[d.kind]?.[0]].filter(Boolean).join(' ').toLowerCase().includes(text)))
       .sort((a, b) => ipOrder(a.ip) - ipOrder(b.ip));
 
     $('disc-rows').replaceChildren(...shown.map((d) => {
@@ -2738,17 +2739,16 @@
         ? el('a', { class: 'pill ok', href: `#device/${d.deviceId}` }, icon('check', 'sm'), ` ${d.deviceName}`)
         : d.status === 'ignored' ? el('span', { class: 'pill paused', title: d.vendorIgnored ? `Every ${d.vendor} device is ignored` : null }, icon('ban', 'sm'), d.vendorIgnored ? ' Maker ignored' : ' Ignored')
         : el('span', { class: 'pill warn' }, 'Not managed');
+      const canEnrol = admin && d.status !== 'managed' && !['printer', 'network'].includes(d.kind);
       return el('tr', {},
         el('td', {}, el('strong', { class: 'name' }, name ?? el('span', { class: 'muted' }, 'No name')), d.new && d.status === 'unmanaged' ? el('span', { class: 'pill info disc-new' }, 'New') : null,
           subs.length ? el('span', { class: 'sub-line' }, subs.join(' · ')) : null),
-        el('td', { class: 'mono nowrap' }, d.ip),
-        el('td', { class: 'mono nowrap' }, d.mac ?? el('span', { class: 'muted' }, '–')),
-        el('td', {}, d.vendor ?? el('span', { class: 'muted' }, 'Unknown')),
-        el('td', { class: 'nowrap' }, el('span', { class: 'type-chip' }, icon(kindIcon), kindLabel)),
+        el('td', { class: 'mono nowrap' }, d.ip, el('span', { class: 'sub-line' }, d.mac ?? 'MAC not seen')),
+        el('td', {}, el('span', { class: 'type-chip nowrap' }, icon(kindIcon), kindLabel), el('span', { class: 'sub-line' }, d.vendor ?? 'Maker unknown')),
         el('td', {}, d.ports.length ? el('span', { class: 'disc-ports' }, ...d.ports.map((p) => el('span', { class: 'disc-port', title: DISC_PORTS[p] ?? '' }, String(p)))) : el('span', { class: 'muted' }, 'None')),
-        el('td', { class: 'nowrap' }, state),
+        el('td', { class: 'disc-state' }, state, canEnrol ? el('button', { type: 'button', class: 'link-btn disc-enrol-link', onclick: () => openDiscEnrol(d) }, icon('user-plus', 'sm'), 'Enrol') : null),
         el('td', { class: 'nowrap', title: `First seen ${new Date(d.firstSeen).toLocaleString()}` }, ago(d.lastSeen)),
-        el('td', { class: 'row-links' }, discRowActions(d, admin)));
+        el('td', { class: 'actions-cell' }, discRowActions(d, admin)));
     }));
     const empty = $('disc-empty');
     empty.hidden = shown.length > 0;
@@ -2763,9 +2763,7 @@
 
   function discRowActions(d, admin) {
     if (!admin) return null;
-    const enrol = d.status !== 'managed' && !['printer', 'network'].includes(d.kind)
-      ? el('button', { type: 'button', class: 'btn small', onclick: () => openDiscEnrol(d) }, icon('user-plus'), 'Enrol') : null;
-    return [enrol, moreMenu([
+    return moreMenu([
       d.status !== 'managed' ? { label: 'Enrol in DeviceHaven', icon: 'user-plus', onclick: () => openDiscEnrol(d) } : { label: 'Open the PC', icon: 'external-link', onclick: () => { location.hash = `#device/${d.deviceId}`; } },
       { label: 'Rename', icon: 'pencil', onclick: () => renameDisc(d) },
       d.status === 'managed' ? null : { label: d.status === 'ignored' && !d.vendorIgnored ? 'Stop ignoring' : 'Ignore this device', icon: d.status === 'ignored' && !d.vendorIgnored ? 'eye' : 'ban',
@@ -2774,7 +2772,7 @@
         onclick: () => discIgnoreVendor(d.vendor, !d.vendorIgnored) } : null,
       '-',
       { label: 'Forget', icon: 'trash-2', danger: true, onclick: () => forgetDisc(d) },
-    ].filter(Boolean))];
+    ].filter(Boolean), `Actions for ${discName(d) ?? d.ip}`);
   }
 
   async function startDiscScan() {
@@ -2848,7 +2846,8 @@
     openDrawer(node, `Enrol ${name}`, { wide: true });
   }
 
-  function openPcScan() {
+  async function openPcScan() {
+    state.devices = await api('devices');
     const pcs = state.devices.filter((d) => !d.revoked && /windows/i.test(d.osName ?? '')).sort((a, b) => a.hostname.localeCompare(b.hostname));
     const select = el('select', {}, ...pcs.map((d) => el('option', { value: d.id }, `${d.hostname}${isOnline(d) ? '' : ' (offline)'}`)));
     const form = el('form', { class: 'dest-form' },
