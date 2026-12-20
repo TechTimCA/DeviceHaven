@@ -16,11 +16,11 @@ public static class ServerUpdateEndpoints
             return Results.Ok(updates.Status());
         });
 
-        // Update to the newest release: a backup first, then the root helper installs it. Signed-in full admins only.
+        // Update to the newest release: a backup first, then the root helper installs it. Full admins only.
         admin.MapPost("/server/updates/install", (ServerUpdateRequest request, ServerUpdates updates) =>
         {
-            if (AdminEndpoints.CurrentPrincipal.Value is not { IsAdmin: true, IsApiKey: false } who)
-                return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "admins_only", "Only an admin, signed in to the console, can update the server.");
+            if (AdminEndpoints.CurrentPrincipal.Value is not { IsAdmin: true } who)
+                return AgentEndpoints.Error(StatusCodes.Status403Forbidden, "admins_only", "Only an admin can update the server.");
             try
             {
                 var run = updates.Start(who.Name, request.BackupPassword);
