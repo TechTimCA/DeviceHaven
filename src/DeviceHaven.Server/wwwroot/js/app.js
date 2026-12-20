@@ -10743,9 +10743,9 @@
           if (res.ok) r = await res.json();
         } catch { /* restarting */ }
         if (!r) {
-          if (!away) { away = true; $('su-run-message').textContent = 'The server is restarting. This page reconnects by itself…'; $('conn').textContent = 'Reconnecting…'; }
+          if (!away) { away = true; $('su-run-message').textContent = 'The server is restarting. This page reconnects by itself…'; $('conn').textContent = 'Reconnecting…'; $('conn').classList.add('down'); }
         } else {
-          if (away) { away = false; $('conn').textContent = 'Connected'; }
+          if (away) { away = false; $('conn').textContent = 'Connected'; $('conn').classList.remove('down'); }
           if (location.hash.startsWith('#serverupdates')) drawServerUpdates(r); else showUpdateBadge(r);
           if (r.run && r.run.ok != null) {
             if (r.run.ok) {
