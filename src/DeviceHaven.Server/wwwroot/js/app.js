@@ -295,7 +295,7 @@
   const titles = {
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
-    imaging: 'Imaging overview', images: 'Images', image: 'Image', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
+    imaging: 'Imaging overview', images: 'Images', image: 'Image', install: 'Install', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
     isos: 'Windows ISOs', drivers: 'Drivers', winupdates: 'Windows updates', imagefiles: 'Files for images', refpcs: 'Reference PCs', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
   };
@@ -306,7 +306,7 @@
     overview: 'home', reports: 'reports', groups: 'groups',
     devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', rings: 'updates',
     schedules: 'devices', automations: 'devices', add: 'devices',
-    imaging: 'imaging', images: 'imaging', netboot: 'imaging', usbdrives: 'imaging', prestaged: 'imaging', installs: 'imaging', netstarts: 'imaging',
+    imaging: 'imaging', images: 'imaging', install: 'imaging', netboot: 'imaging', usbdrives: 'imaging', prestaged: 'imaging', installs: 'imaging', netstarts: 'imaging',
     isos: 'imaging', drivers: 'imaging', winupdates: 'imaging', imagefiles: 'imaging', refpcs: 'imaging', image: 'imaging',
     apps: 'apps', app: 'apps', library: 'apps', packages: 'apps',
     security: 'security', defender: 'security', vulnerabilities: 'security', baselines: 'security',
@@ -353,7 +353,8 @@
     if (IMAGING_PAGES[view]) showImagingPage(view);
     if (view !== 'gpo') gpo = null;
     if (view !== 'image') leaveImagePage();
-    showArea(view === 'device' ? 'devices' : view === 'gpo' ? 'policies' : view === 'app' ? 'apps' : view === 'ring' ? 'rings' : view === 'image' ? 'images' : view);
+    if (view !== 'install') leaveInstallPage();
+    showArea(view === 'device' ? 'devices' : view === 'gpo' ? 'policies' : view === 'app' ? 'apps' : view === 'ring' ? 'rings' : view === 'image' ? 'images' : view === 'install' ? 'installs' : view);
     // The GPO editor takes the whole width, as a resource page does in an admin center.
     if (view === 'gpo') { $('area-menu').hidden = true; $('blade').classList.add('no-menu'); }
     document.title = `${titles[view]} | DeviceHaven`;
@@ -386,6 +387,7 @@
     if (view === 'gpo') renderGpoPage(arg || 'new');
     if (IMAGING_PAGES[view]) loadImaging();
     if (view === 'image') renderImagePage(arg);
+    if (view === 'install') renderInstallPage(arg);
     if (view === 'scripts') loadScripts();
     if (view === 'reports') loadReport(currentReport);
     if (view === 'security') loadSecurity();
@@ -3422,7 +3424,7 @@
     netboot: ['Network boot', 'PCs that start from the network (usually F12 at power-on) install an image from this server. Nothing happens to a PC until you approve it, unless it is pre-staged with an image.'],
     usbdrives: ['USB drives', 'Two kinds of USB drive. Pick by where the PC is.'],
     prestaged: ['Pre-staged PCs', 'PCs you know are coming, by serial number or network address. When one starts, it gets this name, group and image. Like Windows Autopilot, without a Microsoft account.'],
-    installs: ['Installs', 'PCs working through their image\'s steps after they enrol, with Try again, Skip and Stop.'],
+    installs: ['Installs', 'Every install from its first network start to its last step, with what it\'s doing now.'],
     netstarts: ['Network starts', 'Every PC that asked this server for its boot files, and how far it got. Start here when a PC can\'t start from the network.'],
     isos: ['Windows ISOs', 'Windows from Microsoft, to make images and Windows PE from.'],
     drivers: ['Drivers', 'Driver packs from PC makers, added to images, or to each PC for its model as it installs.'],
@@ -3430,7 +3432,6 @@
     imagefiles: ['Files for images', 'Wallpapers, and files or folders to copy onto every PC.'],
     refpcs: ['Reference PCs', 'PCs set up by hand and captured, to make images from.'],
   };
-  let imagingRuns = null;
   let imagingNet = null;
 
   function showImagingPage(view) {
@@ -3474,51 +3475,37 @@
 
   function renderImagingOverview() {
     if (!imaging) return;
-    const runs = imagingRuns ?? [];
+    const installs = imagingInstalls ?? [];
     const net = imagingNet;
-    const sessions = net?.sessions ?? [];
     const now = Date.now();
-    const copying = sessions.filter((x) => x.status === 'approved' && !x.failed);
-    const running = runs.filter((r) => r.status === 'running');
-    const stopped = runs.filter((r) => r.status === 'failed').length + sessions.filter((x) => x.failed).length;
-    const waiting = sessions.filter((x) => x.status === 'waiting').length;
-    const doneWeek = runs.filter((r) => r.status === 'done' && now - new Date(r.updatedAt) < 7 * 864e5).length;
+    const running = installs.filter((x) => x.status === 'installing');
+    const stopped = installs.filter((x) => x.status === 'failed' || x.status === 'stalled').length;
+    const waiting = installs.filter((x) => x.status === 'waiting').length;
+    const doneWeek = installs.filter((x) => x.status === 'done' && now - new Date(x.finishedAt) < 7 * 864e5).length;
     const patch = lastPatchTuesday();
     const attention = imaging.images.map((i) => imageAttention(i, patch)).filter(Boolean);
     const stat = (value, cls, label, link, href) => el(href && value ? 'a' : 'div', { class: 'card stat', href: value ? href : null },
       el('div', { class: `value ${value ? cls : ''}` }, String(value)), el('div', { class: 'note' }, label), value && link ? el('div', { class: 'note link' }, link) : null);
     $('img-stats').replaceChildren(
-      stat(copying.length + running.length, '', 'Installing now', 'Watch them', '#installs'),
+      stat(running.length, '', 'Installing now', 'Watch them', '#installs'),
       stat(doneWeek, 'ok', 'Installed in the last 7 days', 'Installs', '#installs'),
       stat(stopped, 'bad', 'Stopped on a step', 'Fix it', '#installs'),
       stat(waiting, 'warn', 'PCs waiting for you at network start', 'Approve', '#netboot'),
       stat(attention.length, 'warn', attention.length === 1 ? 'Image to build again' : 'Images to build again', 'Images', '#images'));
 
-    const bar = (value) => el('progress', { class: 'bar', max: 100, value });
-    const rows = [
-      ...copying.map((x) => el('tr', {},
-        el('td', { class: 'name' }, x.prestagedName ?? `Code ${x.code}`, el('span', { class: 'sub-line' }, `${x.hello.manufacturer ?? ''} ${x.hello.model ?? ''}`.trim() || x.ip, ' · network')),
-        el('td', {}, x.imageName ?? ''),
-        el('td', {}, bar(x.percent), el('span', { class: 'sub-line' }, `${x.step ?? 'Starting'} · ${x.percent}%`)),
-        el('td', {}, ago(x.startedAt)))),
-      ...running.map((r) => {
-        const done = r.steps.filter((st) => st.status !== 'waiting' && st.status !== 'running').length;
-        const step = r.steps[Math.min(r.current, r.steps.length - 1)];
-        return el('tr', {},
-          el('td', { class: 'name' }, el('a', { href: `#device/${r.deviceId}` }, r.hostname), el('span', { class: 'sub-line' }, 'Enrolled')),
-          el('td', {}, r.imageName),
-          el('td', {}, bar(r.steps.length ? Math.round((100 * done) / r.steps.length) : 100), el('span', { class: 'sub-line' }, `Step ${Math.min(r.current + 1, r.steps.length)} of ${r.steps.length}${step ? `: ${step.title}` : ''}`)),
-          el('td', {}, ago(r.startedAt)));
-      }),
-    ];
+    const rows = running.map((x) => clickableRow(el('tr', {},
+      el('td', { class: 'name' }, el('a', { href: `#install/${x.id}` }, installName(x)), el('span', { class: 'sub-line' }, [pcModel(x), installHow(x)].filter(Boolean).join(' · '))),
+      el('td', {}, x.imageName ?? ''),
+      el('td', { class: 'stage-cell' }, stageBar(x), installLine(x)),
+      el('td', {}, ago(x.startedAt))), () => { location.hash = `install/${x.id}`; }));
     $('img-now').replaceChildren(...rows);
     $('img-now-none').hidden = rows.length > 0;
-    const recent = runs.filter((r) => r.status === 'done').slice(0, 5);
-    $('img-recent').replaceChildren(...recent.map((r) => el('tr', {},
-      el('td', { class: 'name' }, el('a', { href: `#device/${r.deviceId}` }, r.hostname)),
-      el('td', {}, r.imageName),
-      el('td', {}, `${Math.max(1, Math.round((new Date(r.updatedAt) - new Date(r.startedAt)) / 60000))} min`),
-      el('td', {}, ago(r.updatedAt)))));
+    const recent = installs.filter((x) => x.status === 'done').slice(0, 5);
+    $('img-recent').replaceChildren(...recent.map((x) => clickableRow(el('tr', {},
+      el('td', { class: 'name' }, el('a', { href: `#install/${x.id}` }, installName(x))),
+      el('td', {}, x.imageName ?? ''),
+      el('td', {}, installTook(x)),
+      el('td', {}, ago(x.finishedAt))), () => { location.hash = `install/${x.id}`; })));
     $('img-recent-none').hidden = recent.length > 0;
 
     // Ready to install? Each thing an install needs, checked.
@@ -3608,7 +3595,7 @@
         { label: 'Delete', icon: 'trash-2', danger: true, onclick: async () => { await api(`imaging/prestaged/${p.id}`, { method: 'DELETE' }); loadImaging(); } },
       ], `Actions for ${p.serial ?? p.mac}`) : null))));
     $('no-prestaged').hidden = imaging.prestaged.length > 0;
-    loadSetupRuns().catch(() => {});
+    loadInstalls().catch(() => {});
 
     // Reference PCs being captured
     const captureText = { preparing: 'Preparing: Sysprep turns it off when done. Then start it from the network.', capturing: 'Capturing', done: 'Captured', failed: 'Failed' };
@@ -3980,42 +3967,212 @@
   }
   for (const t of ['input', 'change', 'click']) $('image-form').addEventListener(t, markImageDirty);
 
-  // PCs setting up: their image's after-install steps
-  let setupTimer = null;
-  async function loadSetupRuns() {
-    const runs = await api('imaging/setup-runs');
-    const admin = isFullAdmin();
-    $('no-setup-runs').hidden = runs.length > 0;
-    imagingRuns = runs;
-    const mark = { done: '✓', failed: '✗', skipped: '–', running: '›', waiting: '·' };
-    $('setup-runs').replaceChildren(...runs.map((r) => {
-      const done = r.steps.filter((s) => s.status === 'done' || s.status === 'skipped' || s.status === 'failed').length;
-      const label = r.status === 'done' ? 'Finished' : r.status === 'failed' ? 'Stopped at a failed step' : r.status === 'stopped' ? 'Stopped' : `Step ${Math.min(r.current + 1, r.steps.length)} of ${r.steps.length}`;
-      const actions = admin && (r.status === 'failed' || r.status === 'running') ? [
-        r.status === 'failed' ? { label: 'Try the step again', icon: 'rotate-ccw', onclick: () => setupAction(r, 'retry') } : null,
-        { label: 'Skip this step', icon: 'skip-forward', onclick: () => setupAction(r, 'skip') },
-        { label: 'Stop setting up', icon: 'square', danger: true, onclick: () => setupAction(r, 'stop') },
-      ] : [];
-      return el('tr', {},
-        el('td', { class: 'name' }, el('a', { href: `#device/${r.deviceId}` }, r.hostname)),
-        el('td', {}, r.imageName),
-        el('td', {},
-          el('div', { class: r.status === 'failed' ? 'bad' : r.status === 'done' ? 'ok' : '' }, label),
-          el('progress', { class: 'bar', max: r.steps.length, value: done }),
-          el('ul', { class: 'step-list' }, ...r.steps.map((s) => el('li', { class: s.status, title: s.message ?? '' },
-            el('span', { class: 'dot', 'aria-hidden': 'true' }, mark[s.status] ?? '·'), s.title,
-            s.status === 'failed' && s.message ? el('span', { class: 'muted small' }, `(${s.message})`) : null)))),
-        el('td', {}, ago(r.updatedAt)),
-        el('td', { class: 'actions-cell' }, actions.length ? moreMenu(actions, `Actions for ${r.hostname}`) : null));
-    }));
-    renderImagingOverview();
-    clearTimeout(setupTimer);
-    if (runs.some((r) => r.status === 'running')) setupTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadSetupRuns().catch(() => {}); }, 5000);
+  // Installs: one record per PC, from its first network start (or, from a USB drive, its enrolment) to its last step
+  const INSTALL_STAGES = ['Network start', 'Windows PE', 'Disk', 'Copy image', 'Drivers', 'Windows setup', 'Enrol', 'Apps and steps'];
+  const INSTALL_TABS = {
+    installing: ['Installing', (i) => i.status === 'installing'],
+    needs: ['Needs you', (i) => ['waiting', 'failed', 'stalled'].includes(i.status)],
+    finished: ['Finished', (i) => ['done', 'stopped', 'cancelled'].includes(i.status)],
+    all: ['All', () => true],
+  };
+  let imagingInstalls = null;
+  let installsTab = null;
+  let installsTimer = null;
+  let installPage = null;
+  const installActive = (i) => i.status === 'installing' || i.status === 'waiting';
+
+  /** "Dell Latitude 7450": the maker's short name and the model, without the maker twice. */
+  function pcModel(i) {
+    const maker = (i.manufacturer ?? '').replace(/,? (Inc\.?|Corporation|Corp\.?|Ltd\.?|Co\.,? Ltd\.?)$/i, '').replace(/^LENOVO$/, 'Lenovo').replace(/^Hewlett-Packard$/i, 'HP').trim();
+    const model = (i.model ?? '').trim();
+    if (!model) return maker || null;
+    return maker && !model.toLowerCase().startsWith(maker.toLowerCase()) ? `${maker} ${model}` : model;
   }
-  async function setupAction(r, action) {
-    if (action === 'stop' && !await ask(`Stop setting up ${r.hostname}?`, 'Steps not done yet won\'t run. What already ran stays.', { ok: 'Stop', danger: true })) return;
-    await api(`imaging/setup-runs/${r.deviceId}/${action}`, { method: 'POST' });
-    loadSetupRuns();
+  const installName = (i) => i.hostname ?? (i.serial ? `Serial ${i.serial}` : i.ip ?? 'A PC');
+  function installHow(i, long = false) {
+    if (i.how === 'usb') return long ? 'from a USB drive' : 'USB drive';
+    if (i.how === 'earlier') return long ? 'from an image' : 'Image';
+    const by = i.approvedBy ? `approved by ${i.approvedBy}` : i.prestaged ? 'pre-staged' : i.status === 'waiting' ? 'waiting for you' : null;
+    return long ? 'from the network' : `Network${by ? ` · ${by}` : ''}`;
+  }
+  function minutesText(ms) {
+    const m = Math.max(1, Math.round(ms / 60000));
+    return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+  }
+  const installTook = (i) => minutesText(new Date(i.finishedAt ?? Date.now()) - new Date(i.startedAt));
+  /** 9:02 AM today, "Yesterday 3:34 PM", "Mon 9:36 AM" this week, else the date. */
+  function whenShort(iso) {
+    const d = new Date(iso);
+    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 864e5);
+    if (days <= 0) return time;
+    if (days === 1) return `Yesterday ${time}`;
+    if (days < 7) return `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+    return monthDay(iso);
+  }
+
+  /** The eight stages as one bar: green done, blue where it is, red where it stopped. */
+  function stageBar(i, cls = '') {
+    const at = i.status === 'done' ? INSTALL_STAGES.length : i.stage;
+    const here = { installing: 'now', waiting: 'wait', failed: 'fail', stalled: 'fail', stopped: 'halt', cancelled: 'halt' }[i.status] ?? 'done';
+    return el('div', { class: `stage-bar ${cls}`, role: 'img', 'aria-label': i.status === 'done' ? 'All stages done' : `${INSTALL_STAGES[i.stage]}: ${i.detail ?? i.status}` },
+      ...INSTALL_STAGES.map((name, n) => el('span', { class: n < at ? 'done' : n === at ? here : null, title: name })));
+  }
+  function installLine(i) {
+    const cls = { done: 'ok', failed: 'bad', stalled: 'bad', waiting: 'warn', stopped: 'muted', cancelled: 'muted' }[i.status] ?? '';
+    const skipped = i.detail?.match(/(\d+) steps? skipped/);
+    const text = i.status === 'done' ? `Done in ${installTook(i)}${skipped ? ` · ${skipped[1]} step${skipped[1] === '1' ? '' : 's'} skipped` : ''}`
+      : i.detail ?? INSTALL_STAGES[i.stage];
+    return el('span', { class: `stage-line ${cls}` }, text);
+  }
+
+  async function loadInstalls() {
+    imagingInstalls = await api('imaging/installs');
+    drawInstalls();
+    renderImagingOverview();
+    clearTimeout(installsTimer);
+    if (imagingInstalls.some(installActive)) installsTimer = setTimeout(() => { if (!$('view-imaging').hidden) loadInstalls().catch(() => {}); }, 5000);
+  }
+
+  function drawInstalls() {
+    const all = imagingInstalls ?? [];
+    if (!installsTab) installsTab = all.some((i) => INSTALL_TABS.needs[1](i)) ? 'needs' : all.some(installActive) ? 'installing' : 'all';
+    $('inst-tabs').replaceChildren(...Object.entries(INSTALL_TABS).map(([key, [label, match]]) => {
+      const n = all.filter(match).length;
+      return el('button', { type: 'button', role: 'tab', 'aria-selected': String(key === installsTab), class: key === installsTab ? 'active' : null,
+        onclick: () => { installsTab = key; drawInstalls(); } }, label, key !== 'all' && key !== 'finished' && n ? ` (${n})` : '');
+    }));
+    const list = all.filter(INSTALL_TABS[installsTab][1]);
+    $('installs').replaceChildren(...list.map((i) => clickableRow(el('tr', {},
+      el('td', { class: 'name' }, el('a', { href: `#install/${i.id}` }, installName(i)), pcModel(i) ? el('span', { class: 'sub-line' }, pcModel(i)) : null),
+      el('td', {}, i.imageName ?? el('span', { class: 'muted' }, 'Not chosen yet')),
+      el('td', {}, installHow(i)),
+      el('td', { class: 'stage-cell' }, stageBar(i), installLine(i)),
+      el('td', {}, whenShort(i.startedAt), installActive(i) ? el('span', { class: 'sub-line' }, installTook(i)) : null)), () => { location.hash = `install/${i.id}`; })));
+    $('no-installs').hidden = list.length > 0;
+    const empty = { installing: ['Nothing is installing', 'PCs show here while they install, from their first network start to their last step.'],
+      needs: ['Nothing needs you', 'PCs waiting to be approved at network start, or stopped on a step, show here.'],
+      finished: ['No finished installs yet', 'Each PC shows here once its last step is done.'] }[installsTab]
+      ?? ['No installs yet', 'Each PC shows here from its first network start (or, from a USB drive, once it enrols) to its last step.'];
+    $('no-installs-title').textContent = empty[0];
+    $('no-installs-text').textContent = empty[1];
+  }
+
+  // One PC's install: its timeline, its steps with Try again / Skip / Stop, and its logs
+  function leaveInstallPage() { if (installPage) { clearTimeout(installPage.timer); installPage = null; } }
+
+  async function renderInstallPage(id) {
+    if (!id) { location.hash = 'installs'; return; }
+    if (installPage?.id !== id) { leaveInstallPage(); installPage = { id, timer: null }; }
+    let data;
+    try { data = await api(`imaging/installs/${id}`); } catch { if (installPage?.id === id) location.hash = 'installs'; return; }
+    if (installPage?.id !== id) return;
+    drawInstallPage(data);
+    clearTimeout(installPage.timer);
+    const i = data.install;
+    const waitingForLogs = data.logs && !['done', 'failed'].includes(data.logs.status);
+    if (installActive(i) || i.status === 'failed' || waitingForLogs)
+      installPage.timer = setTimeout(() => { if (installPage?.id === id && !$('view-install').hidden) renderInstallPage(id); }, 5000);
+  }
+
+  async function installAction(i, action) {
+    if (action === 'stop' && !await ask(`Stop installing ${installName(i)}?`, 'Steps not done yet won\'t run. What already ran stays, and the PC stays enrolled.', { ok: 'Stop the install', danger: true })) return;
+    await api(`imaging/installs/${i.id}/${action}`, { method: 'POST' });
+    toast({ retry: 'Trying the step again.', skip: 'Skipped. The next step starts.', stop: 'Stopped.' }[action]);
+    renderInstallPage(i.id);
+  }
+
+  function drawInstallPage(data) {
+    const i = data.install;
+    const admin = isFullAdmin();
+    const name = installName(i);
+    document.title = `${name} | Install | DeviceHaven`;
+    const crumbs = [el('a', { href: '#overview' }, 'Home'), el('a', { href: '#imaging' }, 'Imaging'), el('a', { href: '#installs' }, 'Installs'), el('span', {}, name)];
+    $('crumbs').replaceChildren(...crumbs.flatMap((x, n) => (n ? [el('span', { class: 'sep', 'aria-hidden': 'true' }, '›'), x] : [x])));
+    $('inst-name').replaceChildren(name, el('span', { class: 'muted thin' }, ' | Install'));
+    $('inst-sub').textContent = `${i.imageName ?? 'No image chosen yet'}, ${installHow(i, true)}. Started ${whenShort(i.startedAt)}${installActive(i) ? `, ${minutesText(Date.now() - new Date(i.startedAt))} ago` : ''}.`;
+
+    // The bar: where it is, in one line, with what you can do about it.
+    const bar = $('inst-bar');
+    bar.className = `callout ring-bar inst-bar ${{ done: 'ok', failed: 'bad', stalled: 'bad', waiting: 'warn' }[i.status] ?? 'info'}`;
+    bar.replaceChildren(...[stageBar(i, 'wide'), el('span', { class: 'grow' }, installLine(i)),
+      i.status === 'waiting' && admin ? el('a', { class: 'btn small primary', href: '#netboot' }, 'Approve on Network boot') : null,
+      i.deviceId ? el('a', { class: 'btn small', href: `#device/${i.deviceId}` }, icon('monitor'), 'Open the PC') : null].filter(Boolean));
+
+    // The timeline.
+    const stateIcon = { done: 'circle-check', failed: 'circle-x', running: 'refresh-cw', waiting: 'circle-dashed' };
+    const lastSteps = i.events.findLastIndex((x) => x.stage === 7);
+    const items = i.events.map((e, n) => {
+      const next = i.events[n + 1];
+      const took = e.state === 'done' && next && e.stage >= 2 && e.stage <= 5 && new Date(next.at) - new Date(e.at) >= 60000 ? minutesText(new Date(next.at) - new Date(e.at)) : null;
+      const text = [e.text, took ? `Took ${took}.` : null].filter(Boolean).join(' ');
+      const body = [el('strong', {}, e.title), text ? el('span', { class: 'muted' }, text) : null];
+      if (e.stage === 7 && data.run && n === lastSteps) body.push(installSteps(i, data.run, admin));
+      return el('li', { class: `itl-item ${e.state}` },
+        el('time', { datetime: e.at, title: new Date(e.at).toLocaleString() }, new Date(e.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
+        el('span', { class: 'itl-dot' }, icon(stateIcon[e.state] ?? 'circle-dashed')),
+        el('div', { class: 'itl-body' }, ...body));
+    });
+    const reached = i.stage + 1;
+    const ahead = installActive(i) ? INSTALL_STAGES.slice(reached) : [];
+    $('inst-timeline').replaceChildren(...[el('h2', {}, 'Timeline'), el('ol', { class: 'inst-tl' }, ...items),
+      ahead.length ? el('p', { class: 'muted small itl-ahead' }, `Still to come: ${ahead.join(', ')}.`) : null].filter(Boolean));
+
+    // The PC.
+    const kv = (label, value) => (value ? [el('span', {}, label), el('span', {}, value)] : []);
+    const d = data.device;
+    $('inst-pc').replaceChildren(el('h2', {}, 'PC'), el('div', { class: 'kv-list imgp-kv' },
+      ...kv('Name', d ? el('a', { href: `#device/${d.id}` }, d.displayName ?? d.hostname) : i.hostname ? `${i.hostname}, once it enrols` : 'Chosen by Windows'),
+      ...kv('Model', pcModel(i)),
+      ...kv('Serial', i.serial),
+      ...kv('Network address', i.ip),
+      ...kv('Disk', i.disk),
+      ...kv('Image', i.imageId ? el('a', { href: `#image/${i.imageId}` }, `${i.imageName}${i.imageVersion ? ` · build ${i.imageVersion}` : ''}`) : i.imageName),
+      ...kv('Group', d?.group),
+      ...kv('Pre-staged', i.prestaged ? (i.prestaged === 'yes' ? 'Yes' : `Yes, as ${i.prestaged}`) : i.how === 'network' ? 'No' : null),
+      ...kv('Approved by', i.approvedBy)));
+
+    // Logs.
+    const logs = [];
+    if (d && admin) {
+      const l = data.logs;
+      if (l && (l.status === 'done' || l.status === 'failed'))
+        logs.push(el('li', {}, icon('download', 'sm'), el('div', {}, el('a', { href: `/api/admin/imaging/installs/${i.id}/setup-logs` }, 'Windows setup logs (setupact.log, setuperr.log)'),
+          el('span', { class: 'muted small block' }, `Read ${ago(l.completedAt).toLowerCase()}. `, el('button', { type: 'button', class: 'link-btn small', onclick: () => readSetupLogs(i) }, 'Read them again')))));
+      else if (l) logs.push(el('li', {}, icon('clock', 'sm'), el('span', {}, `Windows setup logs: asked the PC ${ago(l.createdAt).toLowerCase()}, waiting for its next check-in.`)));
+      else logs.push(el('li', {}, icon('download', 'sm'), el('div', {}, el('button', { type: 'button', class: 'link-btn', onclick: () => readSetupLogs(i) }, 'Get Windows setup logs from the PC'),
+        el('span', { class: 'muted small block' }, 'setupact.log and setuperr.log, read from C:\\Windows\\Panther at its next check-in.'))));
+    } else if (!d) logs.push(el('li', { class: 'muted small' }, 'Until the PC enrols, its logs stay on the PC: the installer shows what went wrong on its screen, and Windows setup writes C:\\Windows\\Panther\\setuperr.log.'));
+    (data.run?.steps ?? []).forEach((s, n) => { if (s.hasOutput) logs.push(el('li', {}, icon('download', 'sm'), el('div', {}, el('a', { href: `/api/admin/imaging/installs/${i.id}/steps/${n}/output` }, `Step ${n + 1} output`), el('span', { class: 'muted small block' }, s.title)))); });
+    $('inst-logs').replaceChildren(el('h2', {}, 'Logs'), logs.length ? el('ul', { class: 'inst-logs' }, ...logs) : el('p', { class: 'muted small' }, 'Nothing to download yet.'));
+  }
+
+  async function readSetupLogs(i) {
+    await api(`imaging/installs/${i.id}/setup-logs`, { method: 'POST' });
+    toast('Asked the PC for its setup logs. They arrive with its next check-in, usually within a minute.');
+    renderInstallPage(i.id);
+  }
+
+  /** The image's after-install steps inside the timeline, with the failed step's output and what you can do. */
+  function installSteps(i, run, admin) {
+    const kindText = { script: 'script', library: 'script', app: 'app', package: 'package', capability: 'Windows capability', bitlocker: 'BitLocker', restart: 'restart' };
+    const ic = { done: 'circle-check', failed: 'circle-x', skipped: 'skip-forward', running: 'refresh-cw', waiting: 'circle-dashed' };
+    const rows = run.steps.map((s, n) => el('li', { class: `st-row ${s.status}` }, icon(ic[s.status] ?? 'circle-dashed', 'sm'),
+      el('span', { class: 'grow' }, el('span', { class: 'st-title' }, `${n + 1}. ${s.title}`),
+        el('span', { class: 'muted' }, ` · ${kindText[s.kind] ?? s.kind} · ${s.continueOnError ? 'carry on if it fails' : 'stop and tell me if it fails'}`)),
+      el('span', { class: 'muted small' }, s.status === 'waiting' ? 'waiting' : s.status === 'skipped' ? 'skipped' : s.at ? new Date(s.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '')));
+    const failed = run.status === 'failed' ? run.steps[run.current] : null;
+    const current = run.steps[run.current];
+    const out = failed?.output ?? (run.status === 'running' && current?.status === 'running' ? current.output : null);
+    const actions = admin && (run.status === 'failed' || run.status === 'running') ? el('div', { class: 'row-actions left st-actions' },
+      run.status === 'failed' ? el('button', { type: 'button', class: 'btn primary', onclick: () => installAction(i, 'retry') }, icon('rotate-ccw'), 'Try again') : null,
+      el('button', { type: 'button', class: 'btn', onclick: () => installAction(i, 'skip') }, icon('skip-forward'), 'Skip this step'),
+      failed && failed.kind === 'script' ? el('a', { class: 'btn', href: '#scripts' }, icon('pencil'), 'Edit the script') : null,
+      el('button', { type: 'button', class: 'btn', onclick: () => installAction(i, 'stop') }, icon('square'), 'Stop the install')) : null;
+    const extra = failed?.result && out && out !== failed.result ? `\n${failed.result}` : '';
+    return el('div', { class: 'st-box' }, el('ul', { class: 'st-list' }, ...rows),
+      out || failed?.message ? el('pre', { class: 'st-out' }, (out ?? failed.message) + extra) : null,
+      actions);
   }
 
   // Pre-staged PCs

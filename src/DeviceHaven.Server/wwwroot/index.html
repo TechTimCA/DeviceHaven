@@ -1156,13 +1156,14 @@
           <div id="no-images" class="empty-state" hidden><svg class="i"><use href="#i-disc-3"/></svg><strong>No images yet</strong><span>Upload a Windows ISO, then make an image from it.</span></div>
         </div>
 
-        <div class="card" id="setup-card" data-img="installs">
-          <div class="card-head"><div><h2>PCs setting up</h2><p class="muted small">New PCs working through their image's after-install steps, once they've enrolled. PCs still copying the image show under Network boot.</p></div></div>
-          <div class="table-wrap"><table>
-            <thead><tr><th>PC</th><th>Image</th><th>Progress</th><th>Updated</th><th></th></tr></thead>
-            <tbody id="setup-runs"></tbody>
+        <div class="card" id="installs-card" data-img="installs">
+          <div class="tabs page-tabs inst-tabs" id="inst-tabs" role="tablist" aria-label="Installs"></div>
+          <p class="muted small inst-legend">Each bar: Network start › Windows PE › Disk › Copy image › Drivers › Windows setup › Enrol › Apps and steps</p>
+          <div class="table-wrap"><table class="installs-table">
+            <thead><tr><th>PC</th><th>Image</th><th>How</th><th>Progress</th><th>Started</th></tr></thead>
+            <tbody id="installs"></tbody>
           </table></div>
-          <p class="empty" id="no-setup-runs" hidden>No PC has set up from an image yet. Each one shows here with its after-install steps as it works through them.</p>
+          <div id="no-installs" class="empty-state" hidden><svg class="i"><use href="#i-activity"/></svg><strong id="no-installs-title">No installs yet</strong><span id="no-installs-text">Each PC shows here from its first network start (or, from a USB drive, once it enrols) to its last step.</span></div>
         </div>
 
         <div class="card admin-only" id="net-card" data-img="netboot">
@@ -1624,6 +1625,18 @@
         <div id="imgp-pane"></div>
         <div id="imgp-form" class="image-page"></div>
         <p class="callout info imgp-legend"><svg class="i"><use href="#i-info"/></svg><span>Tabs marked <span class="build-mark"><svg class="i"><use href="#i-hammer"/></svg>build</span> change what's inside Windows, so they take effect at the next build. Everything else applies to the next PC that installs, with no build needed.</span></p>
+      </section>
+
+      <section id="view-install" class="view" hidden>
+        <div class="app-head">
+          <span class="ring-icon" aria-hidden="true"><svg class="i"><use href="#i-activity"/></svg></span>
+          <div><h1 id="inst-name"></h1><p class="muted" id="inst-sub"></p></div>
+        </div>
+        <div class="callout info ring-bar inst-bar" id="inst-bar"></div>
+        <div class="img-cols imgp-cols">
+          <div class="card inst-timeline" id="inst-timeline"></div>
+          <div class="imgp-stack"><div class="card img-pad" id="inst-pc"></div><div class="card img-pad" id="inst-logs"></div></div>
+        </div>
       </section>
 
       <!-- Scheduled jobs -->
