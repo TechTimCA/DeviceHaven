@@ -994,6 +994,104 @@ public sealed class ImagingTests : IDisposable
     }
 
     [Fact]
+    public async Task Steps_with_conditions_run_only_on_the_pcs_they_are_for_and_first_sign_in_commands_are_set_up_first()
+    {
+        var sourceId = (await SourceAsync()).GetProperty("id").GetGuid();
+        var library = ScriptLibrary.Items[0];
+        object Body(object steps, object signIn) => new
+        {
+            name = "Phases", sourceId, editionIndex = 2, adminPassword = "a long password",
+            settings = new
+            {
+                removeApps = Array.Empty<string>(), tweaks = Array.Empty<string>(), customRegistry = Array.Empty<object>(), disableFeatures = Array.Empty<string>(),
+                driverIds = Array.Empty<Guid>(), afterSteps = steps, firstSignIn = signIn,
+                setup = new { adminName = "Tim", timeZone = "Mountain Standard Time", locale = "en-US", enroll = true, groupId = 1, enrollDays = 30 },
+            },
+        };
+        var none = Array.Empty<object>();
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(new[] { new { kind = "restart", when = new { kind = "tuesdays" } } }, none))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(new[] { new { kind = "restart", when = new { kind = "name", value = "bad name!" } } }, none))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(new[] { new { kind = "restart", when = new { kind = "model", value = " , " } } }, none))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(none, new[] { new { name = "Empty", command = " " } }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(new[] { new { kind = "signin" } }, none))).StatusCode);
+
+        var steps = new object[]
+        {
+            new { kind = "library", @ref = library.Id, when = new { kind = "laptop" } },
+            new { kind = "bitlocker", when = new { kind = "tpm" } },
+            new { kind = "capability", @ref = "OpenSSH.Server~~~~0.0.1.0", when = new { kind = "model", value = "Latitude, optiplex" } },
+            new { kind = "restart", when = new { kind = "name", value = "NEW-" } },
+        };
+        var signIn = new object[]
+        {
+            new { name = "Map the shared drives", command = @"net use S: \\files\shared" },
+            new { name = "Laptop power plan", command = "powercfg /setactive SCHEME_BALANCED", when = new { kind = "laptop" } },
+        };
+        var created = await _admin.PostAsJsonAsync("/api/admin/imaging/images", Body(steps, signIn));
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var imageId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var store = _factory.Services.GetRequiredService<Store>();
+        var dp = _factory.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+        var answer = Endpoints.ImagingEndpoints.AnswerFile(store.GetImage(imageId)!, store.GetSource(sourceId)!, store, dp,
+            _factory.Services.GetRequiredService<Security.CertificateProvider>(), _factory.Services.GetRequiredService<ServerAddresses>()).Xml;
+        var code = System.Text.RegularExpressions.Regex.Match(answer, "/v EnrollmentCode /t REG_SZ /d \"([^\"]+)\"").Groups[1].Value;
+
+        async Task<(string Token, Func<InventorySnapshot?, CommandResult[], Task<IReadOnlyList<AgentCommand>>> CheckIn)> Enrol(string host)
+        {
+            var pc = await (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, host, "Windows 11 Pro", "10.0.28000", "0.9.0")))
+                .Content.ReadFromJsonAsync(ProtocolJson.Default.EnrollResponse);
+            return (pc!.DeviceToken, async (inventory, results) =>
+            {
+                using var m = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+                {
+                    Content = JsonContent.Create(new CheckInRequest("0.9.0", DateTimeOffset.UtcNow, inventory is null ? null : "h1", inventory) { Results = results }, ProtocolJson.Default.CheckInRequest),
+                };
+                m.Headers.Authorization = new("Bearer", pc.DeviceToken);
+                return (await (await _admin.SendAsync(m)).Content.ReadFromJsonAsync(ProtocolJson.Default.CheckInResponse))!.Commands;
+            });
+        }
+        static string Script(AgentCommand c) => JsonSerializer.Deserialize(c.PayloadJson!, ProtocolJson.Default.ScriptPayload)!.Body;
+        static string FromB64(string script) => Encoding.UTF8.GetString(Convert.FromBase64String(
+            System.Text.RegularExpressions.Regex.Match(script, @"FromBase64String\('([^']+)'\)").Groups[1].Value));
+
+        // A desktop OptiPlex with no TPM reported, named NEW-PC.
+        var (_, desk) = await Enrol("NEW-PC");
+        var setUp = Assert.Single(await desk(ServerSecurityTests.SampleInventory() with { Hostname = "NEW-PC" }, []), c => c.Kind == CommandKinds.RunScript);
+        var outer = Script(setUp);
+        Assert.Contains(@"Active Setup\Installed Components\DeviceHaven-FirstSignIn", outer, StringComparison.Ordinal);
+        Assert.Contains("StubPath", outer, StringComparison.Ordinal);
+        Assert.DoesNotContain("param(", outer, StringComparison.OrdinalIgnoreCase);
+        var perUser = FromB64(outer);
+        Assert.Contains("Run-Command 'Map the shared drives'", perUser, StringComparison.Ordinal);
+        Assert.DoesNotContain("Laptop power plan", perUser, StringComparison.Ordinal);   // laptops only
+        var mapped = System.Text.RegularExpressions.Regex.Match(perUser, "Run-Command 'Map the shared drives' '([^']+)'").Groups[1].Value;
+        Assert.Equal(@"net use S: \\files\shared", Encoding.UTF8.GetString(Convert.FromBase64String(mapped)));
+
+        // Laptop-only and TPM-only steps are skipped; the model matches, so its step runs; then the name matches, so it restarts.
+        var next = Assert.Single(await desk(null, [new CommandResult(setUp.Id, true, "ok", DateTimeOffset.UtcNow)]), c => c.Kind == CommandKinds.RunScript);
+        Assert.Contains("OpenSSH.Server", Script(next), StringComparison.Ordinal);
+        var restart = Assert.Single(await desk(null, [new CommandResult(next.Id, true, "ok", DateTimeOffset.UtcNow)]));
+        Assert.Equal(CommandKinds.RequestRestart, restart.Kind);
+        var run = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/setup-runs")).EnumerateArray().Single();
+        var states = run.GetProperty("steps").EnumerateArray().Select(x => (x.GetProperty("status").GetString(), x.GetProperty("message").GetString())).ToList();
+        Assert.Equal("done", states[0].Item1);
+        Assert.Equal(("skipped", "Not for this PC: Laptops only."), states[1]);
+        Assert.Equal(("skipped", "Not for this PC: Has a TPM."), states[2]);
+        Assert.Equal(("done", "running"), (states[3].Item1, states[4].Item1));
+        Assert.Equal("NEW-", run.GetProperty("steps")[4].GetProperty("when").GetProperty("value").GetString());
+
+        // A PC that hasn't said what it is: a step with a condition waits for its inventory, then gives up and is skipped.
+        var (_, quiet) = await Enrol("OTHER-PC");
+        var setUp2 = Assert.Single(await quiet(null, []), c => c.Kind == CommandKinds.RunScript);   // first sign-in has a step for every PC
+        Assert.Empty(await quiet(null, [new CommandResult(setUp2.Id, true, "ok", DateTimeOffset.UtcNow)]));
+        _factory.Time.Advance(TimeSpan.FromMinutes(31));
+        Assert.Empty(await quiet(null, []));   // library, BitLocker and the capability skipped; the name doesn't match either
+        var quietRun = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/setup-runs")).EnumerateArray().Single(r => r.GetProperty("hostname").GetString() == "OTHER-PC");
+        Assert.Equal("done", quietRun.GetProperty("status").GetString());
+        Assert.StartsWith("Skipped: the PC hadn't said what it is", quietRun.GetProperty("steps")[1].GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Reinstalling_keeping_files_sends_the_agent_back_with_a_new_code_and_keeps_the_pc_makers_reset_steps()
     {
         var pc = await EnrollAsync("FAMILY-PC");

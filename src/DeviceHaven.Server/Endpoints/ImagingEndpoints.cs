@@ -342,6 +342,18 @@ public static partial class ImagingEndpoints
 
         // PCs working through their image's after-install steps.
         admin.MapGet("/imaging/setup-runs", (Store store) => store.ListSetupRuns());
+
+        // The apps Required for a group (and the groups above it, and every PC): they install on a new PC in that group too.
+        admin.MapGet("/imaging/group-apps/{groupId:long}", (long groupId, Store store) =>
+        {
+            var catalog = store.ListCatalog().GroupBy(a => a.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Name, StringComparer.OrdinalIgnoreCase);
+            return store.AppResolver().For(Guid.Empty, groupId).Where(e => e.Intent == AppIntents.Required).Select(e =>
+            {
+                var (kind, id) = Store.SplitAppKey(e.AppKey);
+                var name = kind == AppKinds.Package && Guid.TryParse(id, out var pid) ? store.GetPackage(pid)?.Name : catalog.GetValueOrDefault(id) ?? store.AppName(id);
+                return new { name = name ?? id, from = e.From };
+            }).OrderBy(a => a.name, StringComparer.OrdinalIgnoreCase).ToList();
+        });
         admin.MapPost("/imaging/setup-runs/{deviceId:guid}/{action}", (Guid deviceId, string action, Store store) =>
         {
             var ok = action switch
@@ -636,6 +648,24 @@ public static partial class ImagingEndpoints
         admin.MapPost("/imaging/network/{id:guid}/reject", (Guid id, NetworkBoot boot) =>
             boot.Reject(id, AdminEndpoints.Actor) ? Results.NoContent() : Results.NotFound());
     }
+
+    /// <summary>Null when a step's condition is fine, otherwise what's wrong with it.</summary>
+    private static string? CheckCondition(StepCondition? c)
+    {
+        if (c is null) return null;
+        if (!StepConditions.All.Contains(c.Kind)) return "Choose which PCs each step is for.";
+        if (c.Kind is StepConditions.Model or StepConditions.Name)
+        {
+            var parts = StepConditions.Parts(c.Value);
+            if (parts.Count == 0 || c.Value!.Length > 200)
+                return c.Kind == StepConditions.Model ? "Type the model (or several, with commas), like Latitude 7450." : "Type how the PC's name starts (or several, with commas), like LAP-.";
+            if (c.Kind == StepConditions.Name && parts.Any(p => !ComputerNamePrefix().IsMatch(p))) return "A PC name has only letters, digits and dashes.";
+        }
+        return null;
+    }
+
+    [GeneratedRegex(@"^[A-Za-z0-9-]{1,15}$")]
+    private static partial Regex ComputerNamePrefix();
 
     private static IResult TextFile(string text, string name) => Results.File(System.Text.Encoding.UTF8.GetBytes(text), "text/plain; charset=utf-8", name);
 
@@ -974,6 +1004,7 @@ public static partial class ImagingEndpoints
             if (steps.Count > 30) return "An image can have at most 30 after-install steps.";
             foreach (var step in steps)
             {
+                if (CheckCondition(step.When) is { } badWhen) return badWhen;
                 var ok = step.Kind switch
                 {
                     DeployKinds.Package => Guid.TryParse(step.Ref, out var pid) && store.GetPackage(pid) is not null,
@@ -991,6 +1022,16 @@ public static partial class ImagingEndpoints
                         : $"\"{step.Ref}\" isn't a winget app ID. Find IDs with \"winget search <name>\".",
                     _ => "An after-install step has nothing chosen, or uses something that has been deleted.",
                 };
+            }
+        }
+        if (s.FirstSignIn is { } signIn)
+        {
+            if (signIn.Count > 20) return "An image can have at most 20 first sign-in commands.";
+            foreach (var c in signIn)
+            {
+                if (c.Name?.Trim() is not { Length: > 0 and <= 100 }) return "Give each first sign-in command a name (up to 100 characters).";
+                if (string.IsNullOrWhiteSpace(c.Command) || c.Command.Length > 8000) return $"\"{c.Name}\" needs a PowerShell command (up to 8000 characters).";
+                if (CheckCondition(c.When) is { } badWhen) return badWhen;
             }
         }
         if (s.Setup.Domain is { } domain)

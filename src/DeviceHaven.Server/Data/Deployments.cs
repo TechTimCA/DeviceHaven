@@ -10,7 +10,54 @@ namespace DeviceHaven.Server.Data;
 /// Kind: package (Ref = package id), app (catalog id), script (saved script id), library (ready-made script id),
 /// capability (a Windows capability name, such as OpenSSH.Server~~~~0.0.1.0) or restart.
 /// </summary>
-public sealed record DeployStep(string Kind, string? Ref = null, bool ContinueOnError = false);
+public sealed record DeployStep(string Kind, string? Ref = null, bool ContinueOnError = false, StepCondition? When = null);
+
+/// <summary>
+/// Which PCs a step is for; none means every PC. Kind: laptop (has a battery), desktop (no battery), tpm (has a TPM),
+/// model (the model contains one of the comma-separated Value) or name (the PC's name starts with one of them).
+/// </summary>
+public sealed record StepCondition(string Kind, string? Value = null);
+
+public static class StepConditions
+{
+    public const string Laptop = "laptop", Desktop = "desktop", Tpm = "tpm", Model = "model", Name = "name";
+    public static readonly IReadOnlyList<string> All = [Laptop, Desktop, Tpm, Model, Name];
+
+    /// <summary>The condition in words, as the console and a skipped step show it.</summary>
+    public static string Text(StepCondition? c) => c?.Kind switch
+    {
+        null => "Every PC",
+        Laptop => "Laptops only",
+        Desktop => "Desktops only",
+        Tpm => "Has a TPM",
+        Model => $"Model is {Parts(c.Value).DefaultIfEmpty("?").Aggregate((a, b) => $"{a} or {b}")}",
+        Name => $"Name starts with {Parts(c.Value).DefaultIfEmpty("?").Aggregate((a, b) => $"{a} or {b}")}",
+        _ => c.Kind,
+    };
+
+    public static IReadOnlyList<string> Parts(string? value) =>
+        (value ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    /// <summary>Whether the PC meets it; null when it hasn't reported enough to tell yet.</summary>
+    public static bool? Met(StepCondition? c, InventorySnapshot? inventory, string hostname)
+    {
+        if (c is null) return true;
+        if (c.Kind == Name) return Parts(c.Value).Any(p => (inventory?.Hostname ?? hostname).StartsWith(p, StringComparison.OrdinalIgnoreCase));
+        if (inventory is null) return null;
+        var battery = (inventory.Batteries?.Count ?? 0) > 0;
+        return c.Kind switch
+        {
+            Laptop => battery,
+            Desktop => !battery,
+            Tpm => inventory.Security?.Tpm == true,
+            Model => Parts(c.Value).Any(p => (inventory.Model ?? "").Contains(p, StringComparison.OrdinalIgnoreCase)),
+            _ => false,
+        };
+    }
+}
+
+/// <summary>A command that runs once for each person, as them, the first time they sign in to a PC installed from the image.</summary>
+public sealed record SignInCommand(string Name, string Command, StepCondition? When = null);
 
 public static class DeployKinds
 {
@@ -21,12 +68,14 @@ public static class DeployKinds
     public const string Capability = "capability";
     public const string Restart = "restart";
     public const string BitLocker = "bitlocker";
+    /// <summary>Not chosen by you: sets up the image's first sign-in commands, ahead of the other steps.</summary>
+    public const string SignIn = "signin";
     public static readonly IReadOnlyList<string> All = [Package, App, Script, Library, Capability, BitLocker, Restart];
 }
 
 /// <summary>A step as the PC works through it: waiting, running, done, failed or skipped.</summary>
 public sealed record DeployStepState(string Kind, string? Ref, string Title, bool ContinueOnError, string Status = "waiting",
-    Guid? CommandId = null, string? Message = null, DateTimeOffset? At = null);
+    Guid? CommandId = null, string? Message = null, DateTimeOffset? At = null, StepCondition? When = null);
 
 /// <summary>A PC working through its image's after-install steps.</summary>
 public sealed record SetupRun(Guid DeviceId, string Hostname, Guid ImageId, string ImageName, IReadOnlyList<DeployStepState> Steps,
@@ -57,14 +106,24 @@ public sealed partial class Store
     /// <summary>Starts the image's after-install steps on a PC that just enrolled with the image's code.</summary>
     public void StartSetupRun(Guid deviceId, Guid imageId)
     {
-        if (GetImage(imageId) is not { Settings.AfterSteps: { Count: > 0 } steps } image) return;
-        var states = steps.Select(s => new DeployStepState(s.Kind, s.Ref, StepTitle(s), s.ContinueOnError)).ToList();
+        if (GetImage(imageId) is not { } image || SetupStepCount(image) == 0) return;
+        var states = (image.Settings.AfterSteps ?? []).Select(s => new DeployStepState(s.Kind, s.Ref, StepTitle(s), s.ContinueOnError, When: s.When)).ToList();
+        // First sign-in commands are put in place before anything else, so they're ready whenever someone signs in.
+        if (image.Settings.FirstSignIn is { Count: > 0 } signIn)
+            states.Insert(0, new DeployStepState(DeployKinds.SignIn, null, $"Set up first sign-in ({plural(signIn.Count, "command")})", true));
         Execute("""
             INSERT OR REPLACE INTO setup_runs (device_id, image_id, image_name, steps, current, status, started_at, updated_at)
             VALUES ($d, $i, $n, $s, 0, 'running', $now, $now)
             """, ("$d", deviceId.ToString()), ("$i", imageId.ToString()), ("$n", image.Name),
             ("$s", JsonSerializer.Serialize(states, DeployJson.Default.ListDeployStepState)), ("$now", Now));
     }
+
+    /// <summary>How many steps a PC installed from the image goes through once it enrols.</summary>
+    public static int SetupStepCount(OsImage image) =>
+        (image.Settings.AfterSteps?.Count ?? 0) + (image.Settings.FirstSignIn is { Count: > 0 } ? 1 : 0);
+
+    /// <summary>How long a step with a condition waits for the PC's first inventory before it's skipped.</summary>
+    private static readonly TimeSpan WaitForInventory = TimeSpan.FromMinutes(30);
 
     public string StepTitle(DeployStep s) => s.Kind switch
     {
@@ -143,6 +202,23 @@ public sealed partial class Store
             // Give a restarting PC time to go down before sending it more.
             if (current > 0 && steps[current - 1] is { Kind: DeployKinds.Restart, Status: "done", At: { } restarted } && Time.GetUtcNow() - restarted < AfterRestart) break;
 
+            // A step for some PCs only: decided from what the PC reported (its first inventory comes with its first check-in).
+            if (step.When is { } when)
+            {
+                var met = StepConditions.Met(when, GetDevice(deviceId)?.Inventory, run.Hostname);
+                if (met is null && Time.GetUtcNow() - run.StartedAt < WaitForInventory) break;
+                if (met != true)
+                {
+                    steps[current] = step with
+                    {
+                        Status = "skipped", At = Time.GetUtcNow(),
+                        Message = met is null ? $"Skipped: the PC hadn't said what it is ({StepConditions.Text(when)})." : $"Not for this PC: {StepConditions.Text(when)}.",
+                    };
+                    current++;
+                    continue;
+                }
+            }
+
             var (sent, problem) = SendStep(deviceId, step);
             steps[current] = sent is { } id
                 ? step with { Status = "running", CommandId = id, Message = null, At = Time.GetUtcNow() }
@@ -179,12 +255,54 @@ public sealed partial class Store
                 return ScriptsAllowed(deviceId) == false ? (null, "Scripts are turned off on this PC.") : (RunScript(deviceId, ready.Title, ready.Body, ready.TimeoutSeconds, actor), null);
             case DeployKinds.Capability when ImageRules.IsCapabilityName(step.Ref):
                 return ScriptsAllowed(deviceId) == false ? (null, "Scripts are turned off on this PC.") : (RunScript(deviceId, step.Title, CapabilityScript(step.Ref!), 3600, actor), null);
+            case DeployKinds.SignIn:
+                if (ScriptsAllowed(deviceId) == false) return (null, "Scripts are turned off on this PC.");
+                var device = GetDevice(deviceId);
+                var image = device is null ? null : GetSetupRun(deviceId) is { } r ? GetImage(r.ImageId) : null;
+                var commands = (image?.Settings.FirstSignIn ?? [])
+                    .Where(c => StepConditions.Met(c.When, device?.Inventory, device?.Device.Hostname ?? "") == true).ToList();
+                return commands.Count == 0 ? (null, "None of the first sign-in commands are for this PC.")
+                    : (RunScript(deviceId, step.Title, FirstSignInScript(commands), 120, actor), null);
             case DeployKinds.Restart:
                 var restart = JsonSerializer.Serialize(new RestartPayload(5, "Finishing setting up this PC"), ProtocolJson.Default.RestartPayload);
                 return (CreateCommand(deviceId, CommandKinds.RequestRestart, restart, actor), null);
             default:
                 return (null, "What this step uses has been deleted.");
         }
+    }
+
+    /// <summary>
+    /// Puts the first sign-in commands on the PC and registers them with Active Setup, which Windows runs once for each
+    /// person, as them, as they first sign in. Each command runs on its own: one that fails or doesn't parse doesn't stop
+    /// the rest. What happened goes to %LOCALAPPDATA%\DeviceHaven\first-sign-in.log. No param block (it runs as a plain script).
+    /// </summary>
+    internal static string FirstSignInScript(IReadOnlyList<SignInCommand> commands)
+    {
+        static string B64(string text) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text));
+        static string Quote(string text) => "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
+        var perUser = new System.Text.StringBuilder();
+        perUser.AppendLine("$log = Join-Path $env:LOCALAPPDATA 'DeviceHaven\\first-sign-in.log'");
+        perUser.AppendLine("New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null");
+        perUser.AppendLine("function Run-Command($name, $b64) {");
+        perUser.AppendLine(""" try { $code = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)); & ([scriptblock]::Create($code)) *>> $log; "$(Get-Date -Format s) done: $name" >> $log }""");
+        perUser.AppendLine(""" catch { "$(Get-Date -Format s) failed: $name - $_" >> $log }""");
+        perUser.AppendLine("}");
+        foreach (var c in commands) perUser.AppendLine($"Run-Command {Quote(c.Name)} '{B64(c.Command)}'");
+        var version = DateTime.UtcNow.ToString("yyyy,MMdd,HHmm,ss", System.Globalization.CultureInfo.InvariantCulture);
+        return $$"""
+            $ErrorActionPreference = 'Stop'
+            $dir = Join-Path $env:ProgramData 'DeviceHaven\FirstSignIn'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $file = Join-Path $dir 'first-sign-in.ps1'
+            [IO.File]::WriteAllText($file, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{B64(perUser.ToString())}}')), (New-Object Text.UTF8Encoding $true))
+            $key = 'HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components\DeviceHaven-FirstSignIn'
+            New-Item -Path $key -Force | Out-Null
+            Set-ItemProperty -Path $key -Name '(default)' -Value 'DeviceHaven first sign-in'
+            Set-ItemProperty -Path $key -Name 'StubPath' -Value ('powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $file + '"')
+            Set-ItemProperty -Path $key -Name 'Version' -Value '{{version}}'
+            Set-ItemProperty -Path $key -Name 'IsInstalled' -Value 1 -Type DWord
+            Write-Output "First sign-in: {{commands.Count}} command(s) run once for each person who signs in."
+            """;
     }
 
     /// <summary>An app's name: from your catalog, the suggested apps, or its winget ID.</summary>

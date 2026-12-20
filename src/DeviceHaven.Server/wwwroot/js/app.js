@@ -4243,6 +4243,37 @@
     librarySearch(box, list, (a) => { box.value = a.name; ref.value = a.id; });
     return el('div', { class: 'picker' }, box, list, ref);
   }
+  // Which PCs a step is for: every PC, laptops, desktops, PCs with a TPM, some models, or names that start a certain way.
+  const STEP_WHEN = [['', 'Every PC'], ['laptop', 'Laptops only'], ['desktop', 'Desktops only'], ['tpm', 'Has a TPM'], ['model', 'Model is…'], ['name', 'Name starts with…']];
+  function whenPicker(when) {
+    const kind = el('select', { class: 'step-when-kind', 'aria-label': 'Which PCs' }, ...STEP_WHEN.map(([v, t]) => el('option', { value: v, selected: v === (when?.kind ?? '') ? '' : null }, t)));
+    const value = el('input', { class: 'step-when-value', 'aria-label': 'Which', maxlength: 200, spellcheck: 'false', value: when?.value ?? '' });
+    const fill = () => {
+      value.hidden = !['model', 'name'].includes(kind.value);
+      value.placeholder = kind.value === 'model' ? 'Latitude 7450, OptiPlex' : 'LAP-, DESK-';
+      value.required = !value.hidden;
+    };
+    kind.addEventListener('change', fill);
+    fill();
+    return el('div', { class: 'step-when' }, kind, value);
+  }
+  const readWhen = (row) => {
+    const kind = row.querySelector('.step-when-kind').value;
+    return kind ? { kind, value: ['model', 'name'].includes(kind) ? row.querySelector('.step-when-value').value.trim() || null : null } : null;
+  };
+  /** Up, down and remove for a row, and the numbers and empty notes kept right. */
+  function rowMoves(row, list) {
+    const after = () => renumberPhases();
+    return el('div', { class: 'step-moves' },
+      el('button', { type: 'button', class: 'btn small ghost', 'aria-label': 'Move up', title: 'Move up', onclick: () => { row.previousElementSibling?.before(row); after(); } }, icon('arrow-up')),
+      el('button', { type: 'button', class: 'btn small ghost', 'aria-label': 'Move down', title: 'Move down', onclick: () => { row.nextElementSibling?.after(row); after(); } }, icon('arrow-down')),
+      el('button', { type: 'button', class: 'btn small ghost', 'aria-label': 'Remove', title: 'Remove', onclick: () => { row.remove(); after(); } }, icon('x')));
+  }
+  function renumberPhases() {
+    for (const id of ['if-steps', 'if-signin']) [...$(id).children].forEach((r, n) => { const b = r.querySelector('.step-num'); if (b) b.textContent = n + 1; });
+    $('if-steps-none').hidden = $('if-steps').children.length > 0;
+    $('if-signin-none').hidden = $('if-signin').children.length > 0;
+  }
   function stepRow(step = { kind: 'app', ref: null, continueOnError: false }) {
     const kind = el('select', { class: 'step-kind', 'aria-label': 'Step' }, ...stepKinds.map(([v, t]) => el('option', { value: v }, t)));
     kind.value = step.kind;
@@ -4265,20 +4296,53 @@
         if (!choices.length) pick.append(el('option', { value: '' }, kind.value === 'package' ? 'No packages yet: make them on the Packages page' : 'None yet'));
         if (step.ref && kind.value === step.kind) pick.value = step.ref;
         what.replaceChildren(pick);
-      } else what.replaceChildren(el('span', { class: 'muted small' }, 'Asks to restart within 5 minutes; nobody is signed in on a new PC.'));
+      } else what.replaceChildren(el('span', { class: 'muted small' }, 'Nobody is signed in on a new PC, so it restarts straight away.'));
     };
     kind.addEventListener('change', fill);
     fill();
-    const keepGoing = el('input', { type: 'checkbox', class: 'step-continue' });
-    keepGoing.checked = !!step.continueOnError;
-    const row = el('div', { class: 'row-line step' }, kind, what,
-      el('label', { class: 'check', title: 'Carry on with the next step if this one fails' }, keepGoing, 'Keep going if it fails'),
-      el('button', { type: 'button', class: 'btn small', 'aria-label': 'Move up', onclick: () => row.previousElementSibling?.before(row) }, icon('arrow-up')),
-      el('button', { type: 'button', class: 'btn small', 'aria-label': 'Move down', onclick: () => row.nextElementSibling?.after(row) }, icon('arrow-down')),
-      el('button', { type: 'button', class: 'btn small', 'aria-label': 'Remove', onclick: () => row.remove() }, icon('x')));
+    const fails = el('select', { class: 'step-continue', 'aria-label': 'If it fails' },
+      el('option', { value: 'stop', selected: step.continueOnError ? null : '' }, 'Stop and tell me'),
+      el('option', { value: 'go', selected: step.continueOnError ? '' : null }, 'Keep going'));
+    const row = el('div', { class: 'phase-row step' }, el('span', { class: 'step-num' }),
+      el('div', { class: 'step-main' }, kind, what), whenPicker(step.when), fails);
+    row.append(rowMoves(row));
     return row;
   }
-  $('if-step-add').addEventListener('click', () => $('if-steps').append(stepRow()));
+  function signInRow(c = { name: '', command: '', when: null }) {
+    const name = el('input', { class: 'signin-name', 'aria-label': 'Name', placeholder: 'What it does, like Map the shared drives', maxlength: 100, required: true, value: c.name });
+    const command = el('textarea', { class: 'signin-command', 'aria-label': 'PowerShell', rows: 2, spellcheck: 'false', maxlength: 8000, required: true,
+      placeholder: 'PowerShell, run as the person: net use S: \\\\files\\shared /persistent:yes' });
+    command.value = c.command;
+    const row = el('div', { class: 'phase-row signin' }, el('span', { class: 'step-num' }),
+      el('div', { class: 'step-main' }, name, command), whenPicker(c.when), el('span', { class: 'muted small' }, 'Keep going'));
+    row.append(rowMoves(row));
+    return row;
+  }
+  $('if-step-add').addEventListener('click', () => { $('if-steps').append(stepRow()); renumberPhases(); });
+  $('if-signin-add').addEventListener('click', () => { $('if-signin').append(signInRow()); renumberPhases(); });
+
+  /** Phase 1, from the Join and enrol tab as it stands (saved or not), and the apps the image's group adds. */
+  function drawAfterInstall() {
+    const groupName = $('if-group').selectedOptions[0]?.textContent ?? 'the image\'s group';
+    const row = (ico, title, sub, who, fails) => el('div', { class: 'phase-row fixed' }, el('span', { class: 'step-num dot' }),
+      el('div', { class: 'step-main' }, el('strong', {}, icon(ico, 'sm'), ` ${title}`), sub ? el('span', { class: 'muted small' }, sub) : null),
+      el('span', {}, who), el('span', { class: 'small' }, fails), el('span'));
+    const rows = [];
+    if ($('if-enroll').checked) rows.push(row('badge-check', 'Install DeviceHaven and enrol', `Into group ${groupName}, so its policies and required apps follow`, 'Every PC', 'Always'));
+    if ($('if-domain').checked && $('if-domain-name').value.trim())
+      rows.push(row('network', `Join ${$('if-domain-name').value.trim()}`, [$('if-domain-ou').value.trim(), 'needs a network cable or the Wi-Fi below'].filter(Boolean).join(' · '), 'Every PC', 'Setup stops if it fails'));
+    if ($('if-wifi').checked && $('if-ssid').value.trim()) rows.push(row('wifi', `Add Wi-Fi ${$('if-ssid').value.trim()}`, `${$('if-wifi-sec').selectedOptions[0]?.textContent ?? ''} · so PCs without a cable can enrol`, 'Every PC', 'Always'));
+    $('if-phase1').replaceChildren(...(rows.length ? rows : [el('p', { class: 'muted small phase-empty' }, 'Nothing: Windows sets up with no enrolment, domain or Wi-Fi. Turn those on in Join and enrol.')]));
+    if (!$('if-enroll').checked) { $('if-group-apps').hidden = true; return; }
+    const groupId = $('if-group').value;
+    api(`imaging/group-apps/${groupId}`).then((apps) => {
+      if ($('if-group').value !== groupId) return;
+      $('if-group-apps').hidden = !apps.length;
+      const names = apps.slice(0, 6).map((a) => a.name).join(', ') + (apps.length > 6 ? ` and ${apps.length - 6} more` : '');
+      $('if-group-apps').replaceChildren(icon('info', 'sm'), el('span', {}, el('strong', {}, 'Also installed: '),
+        `the ${plural(apps.length, 'app')} Required for group ${groupName} (${names}) install as well, like on any PC in the group. `, el('a', { href: '#apps' }, 'Apps')));
+    }).catch(() => { $('if-group-apps').hidden = true; });
+  }
 
   // ---------- Network boot: Set up, PCs waiting, Rules ----------
   let netTimer = null;
@@ -4698,6 +4762,7 @@
   function showImagePanel(name) {
     for (const b of $('if-nav').querySelectorAll('[data-panel]')) b.setAttribute('aria-selected', String(b.dataset.panel === name));
     for (const p of $('image-form').querySelectorAll('.wiz-panel')) p.hidden = p.dataset.panel !== name;
+    if (name === 'steps') drawAfterInstall();
     const list = imagePanels();
     $('if-next').hidden = list.indexOf(name) === list.length - 1;
     $('image-form').closest('.drawer-body')?.scrollTo({ top: 0 });
@@ -4827,6 +4892,8 @@
     if (s.rebuild) $('if-rebuild-pc').value = s.rebuild.builderId;
     $('if-rebuild-days').value = s.rebuild?.daysAfterPatchTuesday ?? 2;
     $('if-steps').replaceChildren(...(s.afterSteps ?? []).map((st) => stepRow(st)));
+    $('if-signin').replaceChildren(...(s.firstSignIn ?? []).map((c) => signInRow(c)));
+    renumberPhases();
     const domain = s.setup.domain;
     $('if-domain').checked = !!domain;
     $('if-domain-wrap').hidden = !domain;
@@ -4997,7 +5064,11 @@
         afterSteps: [...$('if-steps').children].map((r) => ({
           kind: r.querySelector('.step-kind').value,
           ref: r.querySelector('.step-ref')?.value.trim() || null,
-          continueOnError: r.querySelector('.step-continue').checked,
+          continueOnError: r.querySelector('.step-continue').value === 'go',
+          when: readWhen(r),
+        })),
+        firstSignIn: [...$('if-signin').children].map((r) => ({
+          name: r.querySelector('.signin-name').value.trim(), command: r.querySelector('.signin-command').value, when: readWhen(r),
         })),
         files: [...$('if-files').children].map((r) => ({ fileId: r.querySelector('.file-pick').value, folder: r.querySelector('.file-folder').value.trim().replace(/^[A-Za-z]:\\/, '') })),
         look: {

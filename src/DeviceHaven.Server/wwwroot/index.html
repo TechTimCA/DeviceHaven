@@ -1526,22 +1526,40 @@
 
           <section class="wiz-panel" data-panel="steps" hidden>
             <h3>After install</h3>
-            <p class="panel-lead">What runs on each PC, and when.</p>
-            <h4>After the PC enrols</h4>
-            <p class="tick-rule"><span class="tick" aria-hidden="true">✓</span>Each step <strong>runs</strong> on every new PC, top to bottom. Use the arrows to change the order.</p>
-            <p class="muted small">Apps from winget or your packages, scripts, capabilities, BitLocker and restarts, with each PC's progress under Imaging, Installs. Needs enrolment. Packages assigned to the PC's group install as well.</p>
-            <div class="rows" id="if-steps"></div>
-            <button type="button" class="btn small" id="if-step-add"><svg class="i"><use href="#i-plus"/></svg>Add a step</button>
+            <p class="panel-lead">What happens on each PC once Windows is installed, in three phases. Any step can be for some PCs only.</p>
+            <div class="phase-chips"><span class="chip-note"><svg class="i"><use href="#i-monitor"/></svg>Conditions: Laptops only · Desktops only · Has a TPM · Model is… · Name starts with…</span></div>
 
-            <h4>During setup, before anyone signs in</h4>
-            <label>Setup commands (one per line)
-              <textarea id="if-setup-cmds" rows="3" spellcheck="false" placeholder="reg.exe add &quot;HKLM\SOFTWARE\Contoso&quot; /v Ring /t REG_SZ /d Pilot /f&#10;powercfg.exe /change standby-timeout-ac 0"></textarea>
-              <small>Run as SYSTEM in the specialize pass, in order, with no network guaranteed. Windows refuses lines over 259 characters; use a script step for longer work. Not used with your own answer file.</small></label>
+            <div class="phase">
+              <div class="phase-head"><svg class="i"><use href="#i-disc"/></svg><h4>1. While Windows sets itself up</h4><span class="muted small">Before anyone can sign in. Comes from the Join and enrol tab</span></div>
+              <div id="if-phase1" class="phase-rows"></div>
+              <details class="phase-more"><summary>Setup commands (advanced)</summary>
+                <label>One per line
+                  <textarea id="if-setup-cmds" rows="3" spellcheck="false" placeholder="reg.exe add &quot;HKLM\SOFTWARE\Contoso&quot; /v Ring /t REG_SZ /d Pilot /f&#10;powercfg.exe /change standby-timeout-ac 0"></textarea>
+                  <small>Run as SYSTEM in the specialize pass, in order, with no network guaranteed. Windows refuses lines over 259 characters; use a step below for longer work. Not used with your own answer file.</small></label>
+              </details>
+            </div>
 
-            <h4>When someone first signs in</h4>
-            <label>First sign-in commands (one per line)
-              <textarea id="if-logon-cmds" rows="3" spellcheck="false" placeholder="powershell.exe -NoProfile -Command &quot;Set-ItemProperty -Path HKCU:\Control Panel\Desktop -Name MenuShowDelay -Value 100&quot;"></textarea>
-              <small>Run once, as the first person who signs in (the admin, with "Sign in as the admin by itself"). Up to 1024 characters each. Not used with your own answer file.</small></label>
+            <div class="phase">
+              <div class="phase-head"><svg class="i"><use href="#i-list-checks"/></svg><h4>2. Once the PC is enrolled</h4><span class="muted small">DeviceHaven runs these in order, with progress on Installs</span></div>
+              <div class="step-cols muted small" aria-hidden="true"><span></span><span>Step</span><span>For</span><span>If it fails</span><span></span></div>
+              <div class="rows" id="if-steps"></div>
+              <p id="if-steps-none" class="muted small phase-empty">No steps yet. Each new PC enrols and is done.</p>
+              <button type="button" class="btn small ghost" id="if-step-add"><svg class="i"><use href="#i-plus"/></svg>Add a step: app, your installer, script, ready-made fix, Windows extra, BitLocker, restart</button>
+            </div>
+
+            <div class="phase">
+              <div class="phase-head"><svg class="i"><use href="#i-user"/></svg><h4>3. When someone first signs in</h4><span class="muted small">Runs as that person, once, for each person who signs in</span></div>
+              <div class="rows" id="if-signin"></div>
+              <p id="if-signin-none" class="muted small phase-empty">Nothing yet. For things that belong to the person: mapped drives, printers, their settings.</p>
+              <button type="button" class="btn small ghost" id="if-signin-add"><svg class="i"><use href="#i-plus"/></svg>Add a command</button>
+              <details class="phase-more"><summary>Answer file first sign-in commands (the first person only)</summary>
+                <label>One per line
+                  <textarea id="if-logon-cmds" rows="3" spellcheck="false" placeholder="powershell.exe -NoProfile -Command &quot;Set-ItemProperty -Path HKCU:\Control Panel\Desktop -Name MenuShowDelay -Value 100&quot;"></textarea>
+                  <small>Windows runs these once, for the first person who signs in (the admin, with "Sign in as the admin by itself"). Up to 1024 characters each. Not used with your own answer file.</small></label>
+              </details>
+            </div>
+
+            <div class="callout info" id="if-group-apps" hidden></div>
           </section>
 
           <section class="wiz-panel" data-panel="answer" hidden>

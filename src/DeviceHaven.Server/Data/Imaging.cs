@@ -125,7 +125,8 @@ public sealed record ImageSettings(
     bool ModelDrivers = false,                   // add driver packs for the PC's model as it installs
     IReadOnlyList<DeployStep>? AfterSteps = null,
     int KeepBuilds = 1,                          // earlier builds kept, to go back to
-    ImageRebuild? Rebuild = null)
+    ImageRebuild? Rebuild = null,
+    IReadOnlyList<SignInCommand>? FirstSignIn = null)   // once for each person, as them, at their first sign-in
 {
     public static ImageSettings Default => new(
         ImageCatalog.Apps.Where(a => a.SuggestRemoving).Select(a => a.Name).ToList(),

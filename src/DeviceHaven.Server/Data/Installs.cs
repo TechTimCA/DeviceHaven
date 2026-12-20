@@ -289,7 +289,7 @@ public sealed partial class Store
         install = install with { DeviceId = deviceId, Hostname = hostname, Stage = InstallStages.Enrol, Percent = 100, Events = events };
         if (hasSteps)
         {
-            var count = image?.Settings.AfterSteps.Count ?? 0;
+            var count = image is null ? 0 : SetupStepCount(image);
             install = install with
             {
                 Stage = InstallStages.Steps, Detail = $"Apps and steps: 0 of {count}",
