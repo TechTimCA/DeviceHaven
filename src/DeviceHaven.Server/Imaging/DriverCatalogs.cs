@@ -132,7 +132,9 @@ public sealed class DriverCatalogs(ImagingFiles files, IHttpClientFactory http, 
             ? all.Where(p => m.Length >= 4 && p.MatchModels.Contains(m[..4], StringComparer.OrdinalIgnoreCase))
             : all.Where(p => p.MatchModels.Any(x => SameModel(x, m)));
         var list = matches.ToList();
-        return list.Where(p => p.Os == "Windows 11").MaxBy(p => p.Released) ?? list.MaxBy(p => p.Released);
+        var best = list.Where(p => p.Os == "Windows 11").MaxBy(p => p.Released) ?? list.MaxBy(p => p.Released);
+        // A pack can cover several models: name it after this one.
+        return best is null || vendor == "Lenovo" ? best : best with { Model = best.MatchModels.FirstOrDefault(x => SameModel(x, m)) ?? best.Model };
     }
 
     /// <summary>Same model name, with or without the maker's name in front ("HP Elite Mini 800 G9" = "Elite Mini 800 G9").</summary>
@@ -201,7 +203,8 @@ public sealed class DriverCatalogs(ImagingFiles files, IHttpClientFactory http, 
         var list = new List<VendorPack>();
         foreach (var m in doc.Descendants("Model"))
         {
-            var name = ((string?)m.Attribute("name"))?.Trim();
+            // "ThinkPad T14 Gen 5 Type 21ML 21MM": the machine types are listed anyway.
+            var name = ((string?)m.Attribute("name"))?.Trim() is { } n ? System.Text.RegularExpressions.Regex.Replace(n, @"\s+Type(\s+[0-9A-Za-z]{4})+$", "") : null;
             var types = m.Element("Types")?.Elements("Type").Select(t => t.Value.Trim().ToUpperInvariant()).Where(t => t.Length == 4).Distinct().ToList() ?? [];
             if (string.IsNullOrEmpty(name) || types.Count == 0) continue;
             foreach (var s in m.Elements("SCCM"))

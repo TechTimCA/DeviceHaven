@@ -4519,9 +4519,10 @@
 
   // ---------- Drivers by model ----------
   let drvData = null, drvTimer = null, drvDoneCount = -1;
-  const DRV_MARK = { Dell: ['DE', '#0076CE'], HP: ['HP', '#0096D6'], Lenovo: ['LE', '#D52B1E'], Microsoft: ['MS', '#6B6B6B'], virtual: ['VM', '#5C2D91'] };
+  const DRV_MARK = { Dell: 'DE', HP: 'HP', Lenovo: 'LE', Microsoft: 'MS', virtual: 'VM' };
   const DRV_STEP = { sent: 'Waiting for the PC', downloading: 'Downloading', checking: 'Checking the download', extracting: 'Unpacking', zipping: 'Zipping', uploading: 'Sending to DeviceHaven', done: 'Added', failed: 'Failed' };
   const drvRunning = (j) => j.step !== 'done' && j.step !== 'failed';
+  const drvTitle = (vendor, model) => model.toLowerCase().startsWith(`${vendor} `.toLowerCase()) ? model : `${vendor} ${model}`;
   const monthYear = (iso) => iso ? new Date(iso).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : '';
 
   async function loadDrivers() {
@@ -4535,8 +4536,8 @@
   }
 
   function drvMark(vendor, label) {
-    const [text, color] = DRV_MARK[vendor] ?? [(label || '?').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?', '#8A8886'];
-    return el('span', { class: 'app-icon drv-mark', style: `background:${color}`, 'aria-hidden': 'true' }, text);
+    const text = DRV_MARK[vendor] ?? ((label || '?').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?');
+    return el('span', { class: `app-icon drv-mark ${DRV_MARK[vendor] ? `v-${vendor.toLowerCase()}` : 'v-other'}`, 'aria-hidden': 'true' }, text);
   }
 
   /** Where a pack goes: into images that include it, or onto PCs of its models as they install. */
@@ -4545,7 +4546,7 @@
     const inImages = images.filter((i) => i.settings.driverIds.includes(d.id)).map((i) => i.name);
     if (inImages.length) return `In the image${inImages.length > 1 ? 's' : ''} ${inImages.join(', ')}`;
     if (!d.models?.length) return 'Not in an image yet';
-    return images.some((i) => i.settings.modelDrivers) ? 'At install' : 'At install, once an image adds each PC\'s model pack';
+    return images.some((i) => i.settings.modelDrivers) ? 'At install' : 'At install (turn it on in an image)';
   }
 
   function drvPackText(d) {
@@ -4605,14 +4606,15 @@
       const mine = m.packIds.map((id) => byId.get(id)).filter(Boolean);
       const job = data.jobs.find((j) => m.available && j.url === m.available.url && drvRunning(j));
       const maker = m.vendor && m.vendor !== 'virtual' ? m.vendor : (m.manufacturer || '');
-      const title = m.vendor === 'Lenovo' && m.available ? `Lenovo ${m.available.model}` : maker && !m.model.toLowerCase().startsWith(maker.toLowerCase()) ? `${maker} ${m.model}` : m.model;
+      const title = m.vendor === 'Lenovo' && m.available ? drvTitle('Lenovo', m.available.model) : m.vendor === 'virtual' || !maker || m.model.toLowerCase().startsWith(maker.toLowerCase()) ? m.model : `${maker} ${m.model}`;
+      const sub = m.vendor === 'Lenovo' && m.available ? m.model : m.vendor === 'virtual' ? m.manufacturer : null;
       return el('tr', {},
         el('td', { class: 'check-col' }, box(mine.map((d) => d.id), title)),
         el('td', {}, el('div', { class: 'app-cell' }, drvMark(m.vendor, maker), el('div', {}, el('span', { class: 'name drv-name' }, title),
-          m.vendor === 'Lenovo' && m.available ? el('div', { class: 'muted small' }, m.model) : null))),
+          sub ? el('div', { class: 'muted small' }, sub) : null))),
         el('td', {}, plural(m.pcs, 'PC')),
         el('td', {}, mine.length ? mine.map((d, i) => el('div', { class: i ? 'muted small' : null }, drvPackText(d))) : '—'),
-        el('td', { class: 'status-cell' }, drvStatus(m, job)),
+        el('td', { class: 'drv-status' }, drvStatus(m, job)),
         el('td', {}, mine.length ? drvAdded(mine[0]) : '—'),
         el('td', { class: 'actions-cell' }, drvRowMenu(mine, m)));
     });
@@ -4624,7 +4626,7 @@
           d.models?.length ? el('div', { class: 'muted small' }, `For ${d.models.slice(0, 3).join(', ')}${d.models.length > 3 ? ` and ${d.models.length - 3} more` : ''}`) : null))),
         el('td', {}, d.models?.length ? 'None now' : 'All'),
         el('td', {}, drvPackText(d)),
-        el('td', { class: 'status-cell' }, d.source ? el('span', { class: 'pill' }, icon('info', 'sm'), 'No PC of this model now') : el('span', { class: 'pill' }, icon('info', 'sm'), 'Your own pack')),
+        el('td', { class: 'drv-status' }, d.source ? el('span', { class: 'pill' }, icon('info', 'sm'), 'No PC of this model now') : el('span', { class: 'pill' }, icon('info', 'sm'), 'Your own pack')),
         el('td', {}, drvAdded(d)),
         el('td', { class: 'actions-cell' }, drvRowMenu([d], null))));
     }
@@ -4640,9 +4642,9 @@
     const jobs = data.jobs.filter((j) => drvRunning(j) || (j.step === 'failed' && Date.now() - new Date(j.finishedAt) < 86400000));
     $('drv-jobs').replaceChildren(...jobs.map((j) => el('div', { class: `drv-job ${j.step === 'failed' ? 'failed' : ''}` },
       icon(j.step === 'failed' ? 'triangle-alert' : 'download', 'sm'),
-      el('div', { class: 'grow' }, el('strong', {}, `${j.vendor} ${j.model}`), ` on ${j.hostname}: ${DRV_STEP[j.step]}${j.percent != null ? ` ${j.percent}%` : ''}`,
-        j.message && j.step !== 'downloading' ? el('div', { class: 'muted small' }, j.message) : null),
-      j.percent != null && drvRunning(j) ? el('progress', { max: 100, value: j.percent }) : null,
+      el('div', { class: 'drv-job-text' }, el('div', {}, el('strong', {}, drvTitle(j.vendor, j.model)), ` on ${j.hostname}: ${DRV_STEP[j.step]}${j.percent != null ? ` ${j.percent}%` : ''}`),
+        j.message && j.step !== 'downloading' ? el('div', { class: 'muted small' }, j.message) : null,
+        j.percent != null && drvRunning(j) ? el('progress', { max: 100, value: j.percent }) : null),
       el('span', { class: 'muted small' }, `Started ${ago(j.startedAt).toLowerCase()}`))));
 
     const checked = data.catalogs.filter((c) => c.checkedAt);
@@ -4673,9 +4675,10 @@
     loadDrivers();
   }
 
-  function openGetPacks(keys = null) {
+  async function openGetPacks(keys = null) {
     const data = drvData;
     if (!data) return;
+    try { state.devices = await api('devices'); } catch { /* keep the list we have */ }
     const fetchers = state.devices.filter((d) => !d.revoked && /windows/i.test(d.osName) && d.scriptsAllowed !== false)
       .sort((a, b) => (isOnline(b) - isOnline(a)) || a.hostname.localeCompare(b.hostname));
     const pick = $('drv-get-pc');
@@ -4686,8 +4689,8 @@
     const choices = data.models.filter((m) => m.available);
     $('drv-get-list').replaceChildren(...choices.map((m) => {
       const on = keys ? keys.includes(m.key) : m.status === 'available' || m.status === 'newer';
-      return el('label', { class: 'check-line' }, el('input', { type: 'checkbox', value: m.key, checked: on ? '' : null }),
-        el('span', {}, `${m.available.vendor} ${m.available.model}`, el('span', { class: 'muted small' },
+      return el('label', { class: 'check' }, el('input', { type: 'checkbox', value: m.key, checked: on ? '' : null }),
+        el('span', {}, drvTitle(m.available.vendor, m.available.model), el('span', { class: 'muted small' },
           ` · ${m.available.os}, ${monthYear(m.available.released)}${m.available.sizeBytes ? `, ${bytes(m.available.sizeBytes)}` : ''}${m.status === 'current' ? ' · you have it' : m.status === 'newer' ? ' · newer than yours' : ''}`)));
     }));
     openDrawer($('drv-get-form'), keys?.length === 1 ? 'Get the maker\'s pack' : 'Get packs for my models');
