@@ -20,7 +20,9 @@ if (args.Length > 0 && args[0].Equals("uninstall", StringComparison.OrdinalIgnor
     return DeviceHaven.Agent.Linux.LinuxSetup.Uninstall(args[1..]);
 }
 
-var builder = Host.CreateApplicationBuilder(args);
+// The program's own folder, not the working directory: services start in "/", and .NET watches its content root
+// for settings changes, which on Linux means a watch on every folder of the disk (minutes, or forever, on a big server).
+var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args, ContentRootPath = AppContext.BaseDirectory });
 builder.Services.AddWindowsService(o => o.ServiceName = "DeviceHavenAgent");
 builder.Services.AddSystemd();   // Linux: log lines the journal understands, and a clean stop when systemd asks
 builder.Services.AddSingleton(new AgentStore());

@@ -136,6 +136,7 @@ public static partial class LinuxInstallScript
         [Service]
         Type=simple
         ExecStart=/opt/devicehaven/agent/devicehaven-agent
+        WorkingDirectory=/opt/devicehaven/agent
         Restart=always
         RestartSec=10
 
@@ -151,6 +152,7 @@ public static partial class LinuxInstallScript
         #!/sbin/openrc-run
         name="DeviceHaven agent"
         command="/opt/devicehaven/agent/devicehaven-agent"
+        directory="/opt/devicehaven/agent"
         supervisor="supervise-daemon"
         respawn_delay=10
         respawn_max=0
