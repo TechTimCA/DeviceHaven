@@ -531,6 +531,7 @@ public static class AdminEndpoints
         BackupEndpoints.MapBackupAdmin(admin);
         ServerUpdateEndpoints.Map(admin);
         ImagingEndpoints.MapNetworkBootAdmin(admin);
+        DiscoveryEndpoints.MapDiscoveryAdmin(admin);
 
         // ---------- Wake-on-LAN ----------
 

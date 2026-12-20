@@ -28,11 +28,13 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
     private readonly bool _keepData;
 
     /// <summary>A fresh server, or (for restart tests) one on an existing data folder that is left in place afterwards.</summary>
-    public TestServerFactory(string? dataDirectory = null, bool keepData = false)
+    public TestServerFactory(string? dataDirectory = null, bool keepData = false, Action<IServiceCollection>? services = null)
     {
         DataDirectory = dataDirectory ?? Path.Combine(Path.GetTempPath(), "devicehaven-tests", Guid.NewGuid().ToString("N"));
         _keepData = keepData;
+        _services = services;
     }
+    private readonly Action<IServiceCollection>? _services;
     public FakeTimeProvider Time { get; } = new(new DateTimeOffset(2026, 11, 25, 18, 0, 0, TimeSpan.Zero));
     public FakeAlertSender Alerts { get; } = new();
 
@@ -75,6 +77,7 @@ public sealed class TestServerFactory : WebApplicationFactory<Program>
             services.AddSingleton<IStartupFilter, RemoteIpStartupFilter>();
             services.RemoveAll<IAlertSender>();
             services.AddSingleton<IAlertSender>(Alerts);
+            _services?.Invoke(services);
         });
     }
 

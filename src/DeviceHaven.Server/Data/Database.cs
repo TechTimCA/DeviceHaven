@@ -970,6 +970,28 @@ public sealed class Database
             ) WITHOUT ROWID;
             """;
         marks.ExecuteNonQuery();
+
+        // Network discovery: devices seen on your networks, by network card (or address when the card isn't known).
+        using var discovered = connection.CreateCommand();
+        discovered.CommandText = """
+            CREATE TABLE IF NOT EXISTS discovered_devices (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                mac         TEXT UNIQUE,
+                ip          TEXT NOT NULL,
+                hostname    TEXT,
+                name        TEXT,
+                vendor      TEXT,
+                ports       TEXT NOT NULL DEFAULT '',
+                unifi_name  TEXT,
+                uplink      TEXT,
+                network     TEXT,
+                first_seen  TEXT NOT NULL,
+                last_seen   TEXT NOT NULL,
+                ignored     INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS discovered_devices_ip ON discovered_devices (ip);
+            """;
+        discovered.ExecuteNonQuery();
     }
 
     /// <summary>
