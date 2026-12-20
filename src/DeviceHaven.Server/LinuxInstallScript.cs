@@ -134,7 +134,7 @@ public static partial class LinuxInstallScript
         After=network-online.target
 
         [Service]
-        Type=notify
+        Type=simple
         ExecStart=/opt/devicehaven/agent/devicehaven-agent
         Restart=always
         RestartSec=10

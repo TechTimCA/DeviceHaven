@@ -22,7 +22,7 @@ if (args.Length > 0 && args[0].Equals("uninstall", StringComparison.OrdinalIgnor
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddWindowsService(o => o.ServiceName = "DeviceHavenAgent");
-builder.Services.AddSystemd();   // Linux: ready and stopping signals for systemd, and log lines the journal understands
+builder.Services.AddSystemd();   // Linux: log lines the journal understands, and a clean stop when systemd asks
 builder.Services.AddSingleton(new AgentStore());
 builder.Services.AddSingleton(sp => InventoryCollectorFactory.Create(sp.GetRequiredService<ILoggerFactory>()));
 if (OperatingSystem.IsLinux())

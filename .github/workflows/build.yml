@@ -899,7 +899,8 @@ jobs:
           # A Linux agent, installed with the one-line command from the console, under systemd
           PIN="sha256//$(openssl s_client -connect localhost:8443 </dev/null 2>/dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64)"
           if curl -fsSk --noproxy '*' --pinnedpubkey "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" https://localhost:8443/api/agent/install/linux.sh >/dev/null; then echo "A wrong pin was accepted"; exit 1; fi
-          curl -fsSk --noproxy '*' --pinnedpubkey "$PIN" https://localhost:8443/api/agent/install/linux.sh | sudo sh -s -- --code CI00-TEST-CODE-0000
+          curl -fsSk --noproxy '*' --pinnedpubkey "$PIN" https://localhost:8443/api/agent/install/linux.sh | sudo sh -s -- --code CI00-TEST-CODE-0000 \
+            || { systemctl status devicehaven-agent --no-pager || true; sudo journalctl -u devicehaven-agent --no-pager | tail -40; exit 1; }
           systemctl is-active devicehaven-agent || { sudo journalctl -u devicehaven-agent --no-pager | tail -30; exit 1; }
           [ "$(devicehaven-agent --version)" = "DeviceHaven agent $VERSION (linux-x64)" ] || { echo "Wrong agent installed"; exit 1; }
           sudo test -f /var/lib/devicehaven-agent/agent.json || { echo "Agent settings not saved"; exit 1; }
