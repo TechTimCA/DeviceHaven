@@ -1733,6 +1733,24 @@ table.quality td:nth-child(2) { min-width: 260px; }
 #img-now .stage-cell { min-width: 150px; }
 #img-now .stage-bar { max-width: 180px; }
 
+/* USB drives and Pre-staged PCs */
+.pre-table td:nth-child(-n+4), .pre-import-table td:nth-child(-n+5) { white-space: nowrap; }
+.usb-page .img-usb { margin-bottom: 16px; align-items: stretch; }
+.usb-page .img-usb > .card { display: flex; flex-direction: column; }
+.usb-page .img-pad { display: flex; flex-direction: column; flex: 1; }
+.usb-page .img-pad > .row-actions { margin-top: auto; }
+.usb-pick { display: grid; grid-template-columns: 60px minmax(0, 1fr); align-items: center; gap: 10px; margin: 0 0 12px; font-weight: 500; }
+.usb-list table, .pre-table, .pre-import-table { min-width: 0; }
+.usb-steps { margin: 0 0 12px; padding-left: 20px; line-height: 1.7; }
+a.btn.disabled { opacity: .5; pointer-events: none; }
+.pre-bar { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.pre-intro { margin: 0; padding: 14px 20px 6px; color: var(--ink-2); line-height: 1.55; }
+.pill-link { text-decoration: none; }
+.pill-link:hover .pill { text-decoration: underline; }
+.pre-import-table .bad-row td { background: var(--bad-soft); }
+.pre-import-table td.ok { color: var(--ok); }
+#pre-import-result { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+
 /* Network boot: Set up, PCs waiting, Rules */
 .net-page .ring-sec { margin-bottom: 16px; }
 .net-page .ring-row-control select { max-width: 360px; }

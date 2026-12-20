@@ -1179,18 +1179,19 @@
           <p id="net-attempts-none" class="empty">No PC has asked for boot files yet. If a PC says it started from the network but nothing shows here, check the Network Boot settings on your router.</p>
         </div>
 
-        <div class="img-usb admin-only" data-img="usbdrives">
+        <div class="usb-page admin-only" data-img="usbdrives">
+          <div class="img-usb">
           <div class="card">
             <div class="card-head"><h2><svg class="i"><use href="#i-usb"/></svg> Full installer</h2></div>
             <div class="img-pad">
             <p>Everything on the drive: Windows, drivers and your settings. It installs without reaching this server until the PC enrols, so it works anywhere, even with no network.</p>
-            <ul class="small plain-bullets"><li>A USB drive of 16 GB or more</li><li>A download of several GB for each image</li><li>Make a new one after each build, or PCs start on the older build</li></ul>
+            <ul class="small plain-bullets"><li>Needs a USB drive of 16 GB or more</li><li id="usb-size">A download of several GB for each image</li><li>Make a new one after each build, or PCs start on the older build</li><li id="usb-days">Its enrolment code lasts as long as the image says (Join and enrol tab)</li></ul>
+            <label class="usb-pick">Image <select id="usb-image"></select></label>
+            <div class="row-actions left">
+              <a class="btn primary" id="usb-download" href="#"><svg class="i"><use href="#i-download"/></svg>Download ZIP</a>
+              <button type="button" class="btn" id="usb-howto">How to copy it to a drive</button>
             </div>
-            <div class="table-wrap"><table>
-              <thead><tr><th>Image</th><th>Build</th><th></th></tr></thead>
-              <tbody id="usb-images"></tbody>
-            </table></div>
-            <p class="empty" id="usb-none">Build an image first. Its full installer shows here.</p>
+            </div>
           </div>
           <div class="card">
             <div class="card-head"><h2><svg class="i"><use href="#i-network"/></svg> Boot stick</h2></div>
@@ -1200,16 +1201,39 @@
             <div class="row-actions left"><button type="button" class="btn primary" id="img-boot-stick"><svg class="i"><use href="#i-download"/></svg>Download boot stick</button></div>
             </div>
           </div>
+          </div>
+          <div class="card usb-list">
+            <div class="card-head"><h2>Full installers by image</h2></div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Image</th><th>Full installer</th><th>Built</th><th>Downloaded</th><th></th></tr></thead>
+              <tbody id="usb-images"></tbody>
+            </table></div>
+            <p class="empty" id="usb-none">Build an image first. Its full installer shows here.</p>
+          </div>
+        </div>
+        <div class="dest-form" id="usb-howto-form" hidden>
+          <ol class="usb-steps">
+            <li>Download the ZIP for the image (several GB).</li>
+            <li>Format a USB drive of 16 GB or more as <strong>FAT32</strong>. Everything on the drive is erased.</li>
+            <li>Open the ZIP and copy everything in it to the drive, keeping the folders as they are.</li>
+            <li>Start the PC from the drive (usually F12 at power-on, then the USB drive). It asks which disk to erase, then installs with nobody at it.</li>
+            <li>Make a new drive after each build of the image. A drive's enrolment code also runs out (the image's Join and enrol tab says when).</li>
+          </ol>
+          <p class="muted small">Windows comes already split into pieces under 4 GB, so it fits on FAT32 with no other tool. The ZIP has a README with the same steps.</p>
         </div>
 
-        <div class="card admin-only" data-img="prestaged">
-          <div class="card-head"><div><h2>Pre-staged PCs</h2><p class="muted small">PCs you know are coming, by serial number or network address.</p></div>
-            <button type="button" class="btn small" id="pre-open"><svg class="i"><use href="#i-plus"/></svg>Add PCs</button></div>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Serial or address</th><th>Name</th><th>Group</th><th>Image</th><th>Installed as</th><th></th></tr></thead>
+        <div class="card admin-only pre-page" data-img="prestaged">
+          <div class="pre-bar">
+            <button type="button" class="btn ghost" id="pre-open"><svg class="i"><use href="#i-plus"/></svg>Add PCs</button>
+            <button type="button" class="btn ghost" id="pre-import"><svg class="i"><use href="#i-upload"/></svg>Import a list</button>
+            <button type="button" class="btn ghost" id="pre-export"><svg class="i"><use href="#i-download"/></svg>Export</button>
+          </div>
+          <p class="pre-intro">Tell DeviceHaven about PCs before they arrive, by <strong>serial number</strong> (on the box or the order) or <strong>network address</strong>. When one starts from the network, or enrols from a USB drive, it gets this name and group. With an image set, it installs without waiting for you. Like Windows Autopilot, without the Microsoft account.</p>
+          <div class="table-wrap"><table class="pre-table">
+            <thead><tr><th>Serial or address</th><th>Name</th><th>Group</th><th>Image</th><th>Status</th><th>Note</th><th></th></tr></thead>
             <tbody id="prestaged"></tbody>
           </table></div>
-          <p class="empty" id="no-prestaged">None yet.</p>
+          <div class="empty-state" id="no-prestaged" hidden><svg class="i"><use href="#i-clipboard-list"/></svg><strong>No pre-staged PCs</strong><span>Add PCs one at a time, or import the list from an order.</span></div>
         </div>
         <form class="dest-form admin-only" id="pre-form" hidden>
           <div class="grid2 tight">
@@ -1219,11 +1243,23 @@
             <label>Group <select id="pre-group"></select></label>
             <label>Image <select id="pre-image"></select>
               <small>With an image, the PC installs from the network as soon as it starts, without waiting for you (when it has one disk).</small></label>
-            <label>Note <input id="pre-note" maxlength="200" placeholder="e.g. Dad's new laptop"></label>
+            <label>Note <input id="pre-note" maxlength="200" placeholder="e.g. Order 4471"></label>
+            <label>Replaces <select id="pre-replaces"></select>
+              <small>An old PC this one takes over from. When it enrols, it takes the old PC's place and shown name, and the old PC is removed.</small></label>
           </div>
-          <label id="pre-list-wrap">Or paste a list (one PC per line: serial number, name)
-            <textarea id="pre-list" rows="4" spellcheck="false" placeholder="PF3ABC12, LAP-0141&#10;5CG1234XYZ, RECEPTION-01"></textarea></label>
           <div class="row-actions left"><button type="submit" class="btn primary">Save</button></div>
+        </form>
+        <form class="dest-form admin-only" id="pre-import-form" hidden>
+          <p class="muted small">One PC per line: <strong>serial number or network address, name, group, image, note, replaces</strong>. Only the first is needed. A heading row (Serial, Name, Group…) can put the columns in any order. Copy the rows from a spreadsheet, or choose a CSV file.</p>
+          <label>The list <textarea id="pre-import-text" rows="8" spellcheck="false" placeholder="Serial, Name, Group, Image, Note&#10;8HX2Q35, LAP-0043, Office, Office laptops, Order 4471&#10;8HX2Q36, LAP-0044, Office, Office laptops, Order 4471"></textarea></label>
+          <label>Or a CSV file <input type="file" id="pre-import-file" accept=".csv,.txt,text/csv,text/plain"></label>
+          <div class="grid2 tight">
+            <label>Group when a row has none <select id="pre-import-group"></select></label>
+            <label>Image when a row has none <select id="pre-import-image"></select></label>
+          </div>
+          <label>Note when a row has none <input id="pre-import-note" maxlength="200" placeholder="e.g. Order 4471 from Dell"></label>
+          <div class="row-actions left"><button type="button" class="btn" id="pre-import-check">Check the list</button></div>
+          <div id="pre-import-result"></div>
         </form>
 
           <div class="card" data-img="isos">

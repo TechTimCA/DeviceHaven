@@ -18,7 +18,14 @@ public sealed record DriverPackRequest(string? Name, IReadOnlyList<string>? Mode
 public sealed record CaptureRequest(Guid SourceId, string? Confirm);
 
 public sealed record ReimageRequest(Guid ImageId, string? Confirm, int WarningMinutes = 5);
-public sealed record PrestageRequest(string? Serial, string? Mac, string? Name, long? GroupId, Guid? ImageId, string? Note);
+public sealed record PrestageRequest(string? Serial, string? Mac, string? Name, long? GroupId, Guid? ImageId, string? Note, Guid? Replaces = null);
+
+/// <summary>
+/// A list of PCs from an order, as CSV or pasted from a spreadsheet: serial number or network address, name, group,
+/// image, note, replaces. Preview checks every row and adds nothing; SkipBad adds the good rows when some have problems.
+/// Group, image and note fill in rows that leave them empty.
+/// </summary>
+public sealed record PrestageImportRequest(string? Text, bool Preview = true, bool SkipBad = false, long? GroupId = null, Guid? ImageId = null, string? Note = null);
 public sealed record ImageBuildRequest(Guid DeviceId, bool Inspect = false);
 
 /// <summary>Your own answer file to check, with the image it's for (if chosen yet) and the image's DeviceHaven settings.</summary>
@@ -55,7 +62,8 @@ public static partial class ImagingEndpoints
             keyboards = ImageLayout.Keyboards,
             featuresOn = ImageCatalog.FeaturesOn,
             featuresOff = ImageCatalog.FeaturesOff,
-            prestaged = store.ListPrestaged(),
+            prestaged = store.ListPrestagedWithStatus(),
+            usbDownloads = store.LastUsbDownloads().ToDictionary(d => d.Key, d => new { at = d.Value.At, actor = d.Value.Actor }),
             captures = store.ListCaptures(),
             // What an image's after-install steps can use.
             stepChoices = new
@@ -277,7 +285,9 @@ public static partial class ImagingEndpoints
         });
 
         // Pre-staged PCs: known by serial number or network address before they arrive.
+        admin.MapGet("/imaging/prestaged", (Store store) => store.ListPrestagedWithStatus());
         admin.MapPost("/imaging/prestaged", (PrestageRequest r, Store store) => SavePrestaged(null, r, store));
+        admin.MapPost("/imaging/prestaged/import", (PrestageImportRequest r, Store store) => ImportPrestaged(r, store));
         admin.MapPut("/imaging/prestaged/{id:guid}", (Guid id, PrestageRequest r, Store store) =>
             store.ListPrestaged().Any(p => p.Id == id) ? SavePrestaged(id, r, store) : Results.NotFound());
         admin.MapDelete("/imaging/prestaged/{id:guid}", (Guid id, Store store) =>
@@ -934,14 +944,166 @@ public static partial class ImagingEndpoints
             return AgentEndpoints.Error(400, "name", "A PC name is 1 to 15 letters, digits or dashes.");
         if (r.GroupId is { } g && store.ListGroups().All(x => x.Id != g)) return AgentEndpoints.Error(400, "group", "Choose one of your groups.");
         if (r.ImageId is { } i && store.GetImage(i) is null) return AgentEndpoints.Error(400, "image", "Choose one of your images.");
+        if (r.Replaces is { } old && store.GetDevice(old)?.Device is not { Revoked: false })
+            return AgentEndpoints.Error(400, "replaces", "Choose an enrolled PC for this one to replace.");
         if (store.ListPrestaged().FirstOrDefault(p => p.Id != id && ((serial is not null && p.Serial == serial) || (mac is not null && p.Mac == mac))) is { } twin)
             return AgentEndpoints.Error(409, "duplicate", $"That PC is already pre-staged{(twin.Name is null ? "" : $" as {twin.Name}")}.");
         var existing = id is null ? null : store.ListPrestaged().FirstOrDefault(p => p.Id == id);
-        var pc = new PrestagedPc(id ?? Guid.NewGuid(), serial, mac, name, r.GroupId, r.ImageId, r.Note?.Trim(), existing?.CreatedAt ?? DateTimeOffset.UtcNow, existing?.UsedBy, existing?.UsedAt);
+        var pc = new PrestagedPc(id ?? Guid.NewGuid(), serial, mac, name, r.GroupId, r.ImageId, r.Note?.Trim(), existing?.CreatedAt ?? store.Time.GetUtcNow(), existing?.UsedBy, existing?.UsedAt,
+            r.Replaces);
         store.SavePrestaged(pc);
         store.Audit(AdminEndpoints.Actor, id is null ? "imaging.prestaged_added" : "imaging.prestaged_updated", name ?? serial ?? mac, $"serial {serial}, MAC {mac}");
         return Results.Ok(store.ListPrestaged().First(p => p.Id == pc.Id));
     }
+
+    private const int MaxImportRows = 2000;
+
+    /// <summary>A pre-staged list from an order: every row checked, then all added (or the good ones, with SkipBad).</summary>
+    private static IResult ImportPrestaged(PrestageImportRequest r, Store store)
+    {
+        if (string.IsNullOrWhiteSpace(r.Text)) return AgentEndpoints.Error(400, "text", "Paste the list, or choose a CSV file.");
+        if (r.GroupId is { } dg && store.ListGroups().All(x => x.Id != dg)) return AgentEndpoints.Error(400, "group", "Choose one of your groups.");
+        if (r.ImageId is { } di && store.GetImage(di) is null) return AgentEndpoints.Error(400, "image", "Choose one of your images.");
+        var lines = r.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n')
+            .Select((text, index) => (Line: index + 1, Text: text.Trim())).Where(l => l.Text.Length > 0 && !l.Text.StartsWith('#')).ToList();
+        if (lines.Count == 0) return AgentEndpoints.Error(400, "text", "The list is empty.");
+        var separator = lines[0].Text.Contains('\t') ? '\t' : lines[0].Text.Contains(';') && !lines[0].Text.Contains(',') ? ';' : ',';
+        // A heading row says which column is which; without one: serial or address, name, group, image, note, replaces.
+        var first = CsvCells(lines[0].Text, separator).Select(h => h.ToLowerInvariant()).ToList();
+        var columns = new Dictionary<string, int>();
+        if (first.Any(h => Regex.IsMatch(h, "serial|mac|address|^name$|computer|hostname|service tag")))
+        {
+            for (var c = 0; c < first.Count; c++)
+            {
+                var h = first[c];
+                var key = h.Contains("serial", StringComparison.Ordinal) && (h.Contains("address", StringComparison.Ordinal) || h.Contains(" or ", StringComparison.Ordinal)) ? "id"
+                    : h.Contains("serial", StringComparison.Ordinal) || h.Contains("service tag", StringComparison.Ordinal) ? "serial"
+                    : h.Contains("mac", StringComparison.Ordinal) || h.Contains("address", StringComparison.Ordinal) ? "mac"
+                    : h.Contains("replace", StringComparison.Ordinal) ? "replaces"
+                    : h.Contains("name", StringComparison.Ordinal) || h.Contains("hostname", StringComparison.Ordinal) ? "name"
+                    : h.Contains("group", StringComparison.Ordinal) ? "group"
+                    : h.Contains("image", StringComparison.Ordinal) ? "image"
+                    : h.Contains("note", StringComparison.Ordinal) || h.Contains("order", StringComparison.Ordinal) ? "note" : null;
+                if (key is not null) columns.TryAdd(key, c);
+            }
+            lines.RemoveAt(0);
+            if (!columns.ContainsKey("id") && !columns.ContainsKey("serial") && !columns.ContainsKey("mac"))
+                return AgentEndpoints.Error(400, "columns", "The heading row needs a serial number or network address column.");
+        }
+        else
+        {
+            string[] order = ["id", "name", "group", "image", "note", "replaces"];
+            for (var c = 0; c < order.Length; c++) columns[order[c]] = c;
+        }
+        if (lines.Count > MaxImportRows) return AgentEndpoints.Error(400, "rows", $"Import at most {MaxImportRows} PCs at a time.");
+
+        var groups = store.ListGroups();
+        var images = store.ListImages();
+        var devices = store.ListDevices().Where(d => !d.Revoked).ToList();
+        var existing = store.ListPrestaged();
+        var seen = new Dictionary<string, int>();
+        var rows = new List<(int Line, PrestagedPc? Pc, string? Serial, string? Mac, string? Name, string? Group, string? Image, string? Replaces, string? Problem)>();
+        foreach (var (line, text) in lines)
+        {
+            var cells = CsvCells(text, separator);
+            string? Cell(string key) => columns.TryGetValue(key, out var c) && c < cells.Count && cells[c].Trim() is { Length: > 0 } v ? v : null;
+            var id = Cell("id");
+            string? serial = Cell("serial"), mac = Cell("mac");
+            if (id is not null)
+            {
+                if (MacAddress().IsMatch(id)) mac ??= id;
+                else serial ??= id;
+            }
+            // A network address in the serial column (an order lists either) is taken as one.
+            if (serial is not null && mac is null && MacAddress().IsMatch(serial)) (mac, serial) = (serial, null);
+            var cleanSerial = Store.CleanSerial(serial);
+            var cleanMac = Store.CleanMac(mac);
+            var name = Cell("name")?.ToUpperInvariant();
+            var groupText = Cell("group");
+            var imageText = Cell("image");
+            var replacesText = Cell("replaces");
+            string? problem = null;
+            long? groupId = r.GroupId;
+            Guid? imageId = r.ImageId;
+            Guid? replaces = null;
+            if (cleanSerial is null && cleanMac is null) problem = mac is not null ? $"{mac} isn't a network address." : "No serial number or network address.";
+            else if (cleanSerial is { Length: > 64 }) problem = "That serial number is too long.";
+            else if (name is not null && (!ComputerName().IsMatch(name) || name.All(char.IsDigit))) problem = $"{name} isn't a PC name: 1 to 15 letters, digits or dashes.";
+            else if (groupText is not null && !TryFind(groups, groupText, g => g.Name, g => g.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), out var group))
+                problem = $"There's no group called {groupText}.";
+            else if (imageText is not null && !TryFind(images, imageText, i => i.Name, i => i.Id.ToString(), out var image))
+                problem = $"There's no image called {imageText}.";
+            else if (replacesText is not null && !TryFind(devices, replacesText, d => d.DisplayName ?? d.Hostname, d => d.Hostname, out var old))
+                problem = $"There's no enrolled PC called {replacesText} to replace.";
+            else
+            {
+                if (groupText is not null) groupId = groups.First(g => Matches(groupText, g.Name, g.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))).Id;
+                if (imageText is not null) imageId = images.First(i => Matches(imageText, i.Name, i.Id.ToString())).Id;
+                if (replacesText is not null) replaces = devices.First(d => Matches(replacesText, d.DisplayName ?? d.Hostname, d.Hostname)).Id;
+                var keys = new[] { cleanSerial is null ? null : "s:" + cleanSerial, cleanMac is null ? null : "m:" + cleanMac }.OfType<string>().ToList();
+                if (keys.FirstOrDefault(seen.ContainsKey) is { } twice) problem = $"Listed twice (line {seen[twice]} too).";
+                else if (existing.FirstOrDefault(p => (cleanSerial is not null && p.Serial == cleanSerial) || (cleanMac is not null && p.Mac == cleanMac)) is { } twin)
+                    problem = $"Already pre-staged{(twin.Name is null ? "" : $" as {twin.Name}")}.";
+                foreach (var k in keys) seen.TryAdd(k, line);
+            }
+            var pc = problem is null
+                ? new PrestagedPc(Guid.NewGuid(), cleanSerial, cleanMac, name, groupId, imageId, Clip(Cell("note") ?? r.Note?.Trim(), 200), store.Time.GetUtcNow(), null, null, replaces)
+                : null;
+            rows.Add((line, pc, cleanSerial ?? serial, cleanMac ?? mac, name, groupId is { } gid ? groups.FirstOrDefault(g => g.Id == gid)?.Name : groupText,
+                imageId is { } iid ? images.FirstOrDefault(i => i.Id == iid)?.Name : imageText, replacesText, problem));
+        }
+
+        var bad = rows.Count(x => x.Problem is not null);
+        var added = 0;
+        if (!r.Preview)
+        {
+            if (bad > 0 && !r.SkipBad)
+                return AgentEndpoints.Error(400, "rows", $"{bad} of {rows.Count} rows have problems. Fix them, or add only the rows without problems.");
+            foreach (var row in rows.Where(x => x.Pc is not null)) { store.SavePrestaged(row.Pc!); added++; }
+            if (added > 0) store.Audit(AdminEndpoints.Actor, "imaging.prestaged_imported", $"{added} PCs", bad > 0 ? $"{bad} rows with problems left out" : null);
+        }
+        return Results.Ok(new
+        {
+            added,
+            good = rows.Count - bad,
+            bad,
+            rows = rows.Select(x => new { x.Line, x.Serial, mac = x.Mac, x.Name, x.Group, x.Image, x.Replaces, x.Problem }),
+        });
+    }
+
+    private static bool Matches(string text, params string?[] values) => values.Any(v => string.Equals(v, text.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private static bool TryFind<T>(IEnumerable<T> items, string text, Func<T, string?> name, Func<T, string?> id, out T? found)
+    {
+        found = items.FirstOrDefault(x => Matches(text, name(x), id(x)));
+        return found is not null;
+    }
+
+    /// <summary>One CSV row's cells: separated by commas (or tabs, or semicolons), with "quoted" cells as spreadsheets write them.</summary>
+    internal static List<string> CsvCells(string line, char separator)
+    {
+        var cells = new List<string>();
+        var cell = new System.Text.StringBuilder();
+        var quoted = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (quoted)
+            {
+                if (ch == '"' && i + 1 < line.Length && line[i + 1] == '"') { cell.Append('"'); i++; }
+                else if (ch == '"') quoted = false;
+                else cell.Append(ch);
+            }
+            else if (ch == '"' && cell.Length == 0) quoted = true;
+            else if (ch == separator) { cells.Add(cell.ToString().Trim()); cell.Clear(); }
+            else cell.Append(ch);
+        }
+        cells.Add(cell.ToString().Trim());
+        return cells;
+    }
+
+    [GeneratedRegex(@"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")]
+    private static partial Regex MacAddress();
 
     internal static ImageSecrets ReadSecrets(Store store, IDataProtectionProvider dp, Guid imageId)
     {
