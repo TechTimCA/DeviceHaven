@@ -52,6 +52,12 @@ public sealed class BootAttempts(TimeProvider time)
         }
     }
 
+    /// <summary>When the newest network start from this address since <paramref name="since"/> began, if there was one.</summary>
+    public DateTimeOffset? StartedAt(IPAddress ip, DateTimeOffset since)
+    {
+        lock (_lock) return _attempts.LastOrDefault(a => a.Ip.Equals(ip) && a.FirstSeen >= since)?.FirstSeen;
+    }
+
     /// <summary>
     /// Newest first. <paramref name="startedPe"/> says whether a PC at that address reached the DeviceHaven
     /// installer between two times: during this attempt, before the same PC's next one.

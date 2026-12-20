@@ -71,6 +71,7 @@ public sealed class NetworkBoot(
         public List<BootDriverPack> Drivers { get; set; } = [];
         public PrestagedPc? Prestaged { get; set; }
         public Guid? CaptureId { get; set; }
+        public Guid? InstallId { get; set; }
         public string? Message { get; set; }
         public string? Step { get; set; }
         public int Percent { get; set; }
@@ -343,6 +344,8 @@ public sealed class NetworkBoot(
             return new BootHelloResponse(session.Id, session.Code, token);
         }
 
+        session.InstallId = store.StartNetworkInstall(session.Hello, ip, session.Code, IPAddress.TryParse(ip, out var address) ? attempts.StartedAt(address, time.GetUtcNow() - TimeSpan.FromMinutes(20)) : null);
+
         // A PC you pre-staged with an image installs without waiting, when there's no doubt which disk.
         session.Prestaged = store.FindPrestaged(session.Hello.Serial, session.Hello.Macs);
         if (session.Prestaged is { ImageId: { } imageId } && session.Hello.Disks.Where(d => d.SizeBytes is 0 or >= 20_000_000_000).ToList() is [var only])
@@ -448,6 +451,7 @@ public sealed class NetworkBoot(
         if (Find(id, token) is not { } s) return false;
         s.Step = Clip(progress.Step, 200);
         s.Percent = Math.Clamp(progress.Percent, 0, 100);
+        if (s.InstallId is { } installId && (s.Status == BootStatus.Approved || progress.Failed)) store.InstallProgress(installId, s.Step ?? "", s.Percent, progress.Failed);
         if (progress.Failed && !s.Failed)
         {
             s.Failed = true;
@@ -493,6 +497,8 @@ public sealed class NetworkBoot(
         s.AnswerFile = answer;
         s.WifiProfile = Endpoints.ImagingEndpoints.WifiProfile(image, store, dp);
         s.Status = BootStatus.Approved;
+        if (s.InstallId is { } installId)
+            store.InstallApproved(installId, image, s.Hello.Disks.FirstOrDefault(d => d.Number == disk), disk, name, prestaged is null ? null : prestaged.Name ?? "yes", actor);
         store.Audit(actor, "imaging.network_approved", $"{s.Hello.Model} {s.Hello.Serial} (code {s.Code})".Trim(),
             $"{image.Name} onto disk {disk}{(name is null ? "" : $" as {name}")}; {note}");
         return null;
@@ -503,6 +509,7 @@ public sealed class NetworkBoot(
         if (!_sessions.TryGetValue(id, out var s) || s.Status != BootStatus.Waiting) return false;
         s.Status = BootStatus.Rejected;
         s.Message = "The install was cancelled in the DeviceHaven console.";
+        if (s.InstallId is { } installId) store.InstallCancelled(installId, actor);
         store.Audit(actor, "imaging.network_rejected", $"code {s.Code}");
         return true;
     }

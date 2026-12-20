@@ -356,6 +356,63 @@ public static partial class ImagingEndpoints
             return Results.Ok(store.GetSetupRun(deviceId));
         });
 
+        // Installs: one record per PC, from its first network start (or USB enrolment) to its last step.
+        admin.MapGet("/imaging/installs", (Store store) => store.ListInstalls());
+        admin.MapGet("/imaging/installs/{id:guid}", (Guid id, Store store) =>
+        {
+            if (store.GetInstall(id) is not { } install) return Results.NotFound();
+            var run = install.DeviceId is { } device ? store.GetSetupRun(device) : null;
+            var detail = install.DeviceId is { } d ? store.GetDevice(d) : null;
+            var group = detail?.Device.GroupId is { } g ? store.ListGroups().FirstOrDefault(x => x.Id == g)?.Name : null;
+            var logs = install.LogsCommand is { } logsId ? store.GetCommand(logsId) : null;
+            return Results.Ok(new
+            {
+                install,
+                stages = InstallStages.Names,
+                device = detail is null ? null : new { detail.Device.Id, detail.Device.Hostname, detail.Device.DisplayName, detail.Device.LastSeen, detail.Device.Revoked, group = detail.Device.GroupName ?? group },
+                run = run is null ? null : new
+                {
+                    run.Status, run.Current, run.StartedAt, run.UpdatedAt,
+                    steps = run.Steps.Select((s, n) => new
+                    {
+                        s.Kind, s.Ref, s.Title, s.ContinueOnError, s.Status, s.Message, s.At,
+                        // What the PC said, for a step that failed or is the one to look at: the end, where the error usually is.
+                        output = s.CommandId is { } c && (s.Status == "failed" || n == run.Current) && store.GetCommand(c) is { } cmd ? Tail(string.IsNullOrWhiteSpace(cmd.Output) ? cmd.Result : cmd.Output, 4000) : null,
+                        result = s.CommandId is { } rc && (s.Status == "failed" || n == run.Current) && store.GetCommand(rc) is { } rcmd ? rcmd.Result : null,
+                        hasOutput = s.CommandId is not null,
+                    }),
+                },
+                logs = logs is null ? null : new { logs.Status, logs.CreatedAt, logs.CompletedAt },
+                prestaged = install.Serial is null ? null : store.FindPrestaged(install.Serial, []) is { } p ? new { p.Name, p.CreatedAt } : null,
+            });
+        });
+        admin.MapPost("/imaging/installs/{id:guid}/{action:regex(^(retry|skip|stop)$)}", (Guid id, string action, Store store) =>
+        {
+            if (store.GetInstall(id) is not { DeviceId: { } deviceId } install) return AgentEndpoints.Error(409, "setup", "This install hasn't reached its apps and steps.");
+            var ok = action switch
+            {
+                "retry" => store.RetrySetupStep(deviceId),
+                "skip" => store.SkipSetupStep(deviceId),
+                _ => store.StopSetupRun(deviceId),
+            };
+            if (!ok) return AgentEndpoints.Error(409, "setup", "That PC's setup can't do that now.");
+            store.Audit(AdminEndpoints.Actor, $"imaging.setup_{action}", install.Hostname ?? deviceId.ToString());
+            return Results.Ok(store.GetInstall(id));
+        });
+        // The full output of one after-install step, as a text file.
+        admin.MapGet("/imaging/installs/{id:guid}/steps/{n:int}/output", (Guid id, int n, Store store) =>
+            store.GetInstall(id) is { DeviceId: { } deviceId } install && store.GetSetupRun(deviceId) is { } run && n >= 0 && n < run.Steps.Count
+                && run.Steps[n].CommandId is { } c && store.GetCommand(c) is { } cmd
+                ? TextFile($"{run.Steps[n].Title}\r\n{cmd.Status}{(cmd.CompletedAt is { } at ? $" at {at:u}" : "")}\r\n{cmd.Result}\r\n\r\n{cmd.Output}", $"{Safe(install.Hostname ?? "pc")}-step-{n + 1}.txt")
+                : Results.NotFound());
+        // Windows setup's own logs from the PC (C:\Windows\Panther), read by a script at its next check-in.
+        admin.MapPost("/imaging/installs/{id:guid}/setup-logs", (Guid id, Store store) =>
+            store.RequestInstallLogs(id, AdminEndpoints.Actor!) is { } problem ? AgentEndpoints.Error(409, "logs", problem) : Results.Ok(store.GetInstall(id)));
+        admin.MapGet("/imaging/installs/{id:guid}/setup-logs", (Guid id, Store store) =>
+            store.GetInstall(id) is { LogsCommand: { } c } install && store.GetCommand(c) is { Status: "done" or "failed" } cmd
+                ? TextFile($"{cmd.Output}{(string.IsNullOrWhiteSpace(cmd.Output) ? cmd.Result : "")}", $"{Safe(install.Hostname ?? "pc")}-windows-setup-logs.txt")
+                : Results.NotFound());
+
         admin.MapDelete("/imaging/drivers/{id:guid}", (Guid id, Store store, ImagingFiles files) =>
         {
             if (store.ListDriverPacks().FirstOrDefault(d => d.Id == id) is not { } pack) return Results.NotFound();
@@ -553,6 +610,14 @@ public static partial class ImagingEndpoints
         admin.MapPost("/imaging/network/{id:guid}/reject", (Guid id, NetworkBoot boot) =>
             boot.Reject(id, AdminEndpoints.Actor) ? Results.NoContent() : Results.NotFound());
     }
+
+    private static IResult TextFile(string text, string name) => Results.File(System.Text.Encoding.UTF8.GetBytes(text), "text/plain; charset=utf-8", name);
+
+    /// <summary>A name safe to use in a file name.</summary>
+    private static string Safe(string name) => new string(name.Select(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' ? ch : '-').ToArray()) is { Length: > 0 } s ? s : "pc";
+
+    /// <summary>The end of some output, where the error usually is.</summary>
+    private static string? Tail(string? text, int max) => text is null || text.Length <= max ? text : "…" + text[^max..];
 
     /// <summary>The installer in Windows PE. Your own networks only (the console port's rule), never the internet port.</summary>
     public static void MapNetworkBootPc(WebApplication app)

@@ -698,11 +698,28 @@ public sealed class ImagingTests : IDisposable
         other.Headers.Add("X-Boot-Token", hello.Token);
         Assert.Equal(HttpStatusCode.NotFound, (await _admin.SendAsync(other)).StatusCode);
 
+        // Its install shows each stage the installer reports.
+        foreach (var (step, pct) in new[] { ("Preparing the disk", 2), ("Downloading the image (40%)", 27), ("Downloading the image (45%)", 30), ("Installing Windows", 65), ("Adding drivers: Latitude", 88), ("Restarting into Windows", 100) })
+        {
+            using var report = new HttpRequestMessage(HttpMethod.Post, $"/api/boot/{hello.SessionId}/progress") { Content = JsonContent.Create(new BootProgress(step, pct), ProtocolJson.Default.BootProgress) };
+            report.Headers.Add("X-Boot-Token", hello.Token);
+            Assert.True((await _admin.SendAsync(report)).IsSuccessStatusCode);
+        }
+        var install = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/installs")).EnumerateArray().Single();
+        Assert.Equal(("network", "installing", 5), (install.GetProperty("how").GetString(), install.GetProperty("status").GetString(), install.GetProperty("stage").GetInt32()));
+        Assert.Equal(("Latitude 5440 2-in-1", "PF3ABC12", "512 GB NVMe SSD"), (install.GetProperty("model").GetString(), install.GetProperty("serial").GetString(), install.GetProperty("disk").GetString()));
+
         // It enrols into the pre-staged group, with the image's steps (none here) and marked as installed.
         var code = System.Text.RegularExpressions.Regex.Match(plan.AnswerFile!, "/v EnrollmentCode /t REG_SZ /d \"([^\"]+)\"").Groups[1].Value;
         var pc = await (await _admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(code, "FAM-DAD", "Windows 11 Pro", "10.0.28000", "0.9.0")))
             .Content.ReadFromJsonAsync(ProtocolJson.Default.EnrollResponse);
         Assert.Equal(group, (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/devices/{pc!.DeviceId}")).GetProperty("device").GetProperty("groupId").GetInt64());
+        // The same install carries on: the enrolment joins it, and with no steps it's done.
+        install = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/installs")).EnumerateArray().Single();
+        Assert.Equal(("done", pc.DeviceId), (install.GetProperty("status").GetString(), install.GetProperty("deviceId").GetGuid()));
+        Assert.Equal(["Started from the network", "Windows PE started", "Pre-staged: installing without asking", "Preparing the disk", "Copying the image", "Adding drivers", "Windows setup", "Enrolled"],
+            install.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("title").GetString()!).ToArray());
+        Assert.All(install.GetProperty("events").EnumerateArray(), e => Assert.Equal("done", e.GetProperty("state").GetString()));
 
         // The USB drive carries the model packs and the pre-staged names.
         using var zip = new ZipArchive(new MemoryStream(await _admin.GetByteArrayAsync($"/api/admin/imaging/images/{imageId}/usb")));
@@ -786,7 +803,19 @@ public sealed class ImagingTests : IDisposable
         var none = await CheckIn(new CommandResult(first.Id, false, "Access denied", DateTimeOffset.UtcNow));
         Assert.Empty(none);
         Assert.Equal(("failed", 0), ((await Run()).GetProperty("status").GetString(), (await Run()).GetProperty("current").GetInt32()));
-        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsync($"/api/admin/imaging/setup-runs/{pc.DeviceId}/retry", null)).StatusCode);
+        // It's one install, from a USB drive (no network start came before it), stopped on its first step with what the PC said.
+        var install = (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/installs")).EnumerateArray().Single();
+        var installId = install.GetProperty("id").GetGuid();
+        Assert.Equal(("usb", "failed", 7), (install.GetProperty("how").GetString(), install.GetProperty("status").GetString(), install.GetProperty("stage").GetInt32()));
+        Assert.Equal(["Installed from a USB drive", "Enrolled", "Apps and steps: stopped on step 1 of 3"],
+            install.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("title").GetString()!).ToArray());
+        var detail = await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/imaging/installs/{installId}");
+        Assert.Equal("Access denied", detail.GetProperty("run").GetProperty("steps")[0].GetProperty("output").GetString());
+        Assert.Equal("NEW-PC", detail.GetProperty("device").GetProperty("hostname").GetString());
+        Assert.Contains("Access denied", await _admin.GetStringAsync($"/api/admin/imaging/installs/{installId}/steps/0/output"), StringComparison.Ordinal);
+        // Try again from the install.
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsync($"/api/admin/imaging/installs/{installId}/retry", null)).StatusCode);
+        Assert.Equal("installing", (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/imaging/installs/{installId}")).GetProperty("install").GetProperty("status").GetString());
         var again = Assert.Single(await CheckIn(), c => c.Kind == CommandKinds.RunScript);
         // 2. Done: the capability step, which may fail and carry on.
         var capability = Assert.Single(await CheckIn(new CommandResult(again.Id, true, "Cleaned", DateTimeOffset.UtcNow)), c => c.Kind == CommandKinds.RunScript);
@@ -796,9 +825,20 @@ public sealed class ImagingTests : IDisposable
         var run = await Run();
         Assert.Equal(["done", "failed", "running"], run.GetProperty("steps").EnumerateArray().Select(s => s.GetProperty("status").GetString()!).ToArray());
         // Skipping the restart finishes the setup.
-        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsync($"/api/admin/imaging/setup-runs/{pc.DeviceId}/skip", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsync($"/api/admin/imaging/installs/{installId}/skip", null)).StatusCode);
         Assert.Equal("done", (await Run()).GetProperty("status").GetString());
         Assert.Contains("imaging.setup_done", await _admin.GetStringAsync("/api/admin/audit"), StringComparison.Ordinal);
+        install = (await _admin.GetFromJsonAsync<JsonElement>($"/api/admin/imaging/installs/{installId}")).GetProperty("install");
+        Assert.Equal(("done", "Done, 1 step skipped"), (install.GetProperty("status").GetString(), install.GetProperty("detail").GetString()));
+        Assert.NotEqual(JsonValueKind.Null, install.GetProperty("finishedAt").ValueKind);
+
+        // Windows setup's logs, read from the PC at its next check-in.
+        Assert.Equal(HttpStatusCode.NotFound, (await _admin.GetAsync($"/api/admin/imaging/installs/{installId}/setup-logs")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _admin.PostAsync($"/api/admin/imaging/installs/{installId}/setup-logs", null)).StatusCode);
+        var read = Assert.Single(await CheckIn(), c => c.Kind == CommandKinds.RunScript);
+        Assert.Contains("setuperr.log", read.PayloadJson, StringComparison.Ordinal);
+        await CheckIn(new CommandResult(read.Id, true, "exit 0", DateTimeOffset.UtcNow, Output: "===== setuperr.log =====\nError 0x80070005"));
+        Assert.Contains("Error 0x80070005", await _admin.GetStringAsync($"/api/admin/imaging/installs/{installId}/setup-logs"), StringComparison.Ordinal);
     }
 
     [Fact]

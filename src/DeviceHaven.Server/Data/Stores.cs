@@ -173,7 +173,11 @@ public sealed partial class Store
         cmd.ExecuteNonQuery();
         tx.Commit();
         // Installed from an image: start its after-install steps.
-        if (imageId is { } image) StartSetupRun(id, image);
+        if (imageId is { } image)
+        {
+            StartSetupRun(id, image);
+            InstallEnrolled(id, Clip(request.Hostname, 64), image, ip, groupId, GetSetupRun(id) is not null);
+        }
         return new EnrollResponse(id, token, GetAgentSettings());
     }
 

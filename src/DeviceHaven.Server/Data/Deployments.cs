@@ -103,10 +103,13 @@ public sealed partial class Store
 
     public SetupRun? GetSetupRun(Guid deviceId) => ListSetupRuns(1000).FirstOrDefault(r => r.DeviceId == deviceId);
 
-    private void SaveSetupRun(Guid deviceId, IReadOnlyList<DeployStepState> steps, int current, string status) =>
+    private void SaveSetupRun(Guid deviceId, IReadOnlyList<DeployStepState> steps, int current, string status)
+    {
         Execute("UPDATE setup_runs SET steps = $s, current = $c, status = $st, updated_at = $now WHERE device_id = $d",
             ("$d", deviceId.ToString()), ("$s", JsonSerializer.Serialize(steps.ToList(), DeployJson.Default.ListDeployStepState)),
             ("$c", current), ("$st", status), ("$now", Now));
+        InstallStepsChanged(deviceId, steps, current, status);
+    }
 
     /// <summary>
     /// Moves a PC's setup along: notes how the running step went, and sends the next one. Called at each
@@ -243,9 +246,13 @@ public sealed partial class Store
         return true;
     }
 
-    public bool StopSetupRun(Guid deviceId) =>
-        Execute("UPDATE setup_runs SET status = 'stopped', updated_at = $now WHERE device_id = $d AND status IN ('running', 'failed')",
-            ("$d", deviceId.ToString()), ("$now", Now)) == 1;
+    public bool StopSetupRun(Guid deviceId)
+    {
+        if (Execute("UPDATE setup_runs SET status = 'stopped', updated_at = $now WHERE device_id = $d AND status IN ('running', 'failed')",
+            ("$d", deviceId.ToString()), ("$now", Now)) != 1) return false;
+        if (GetSetupRun(deviceId) is { } run) InstallStepsChanged(deviceId, run.Steps, run.Current, run.Status);
+        return true;
+    }
 
     public void ForgetFinishedSetupRuns(TimeSpan olderThan) =>
         Execute("DELETE FROM setup_runs WHERE status IN ('done', 'stopped') AND updated_at < $before",

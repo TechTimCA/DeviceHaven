@@ -564,6 +564,33 @@ public sealed class Database
                     started_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS installs (
+                    id            TEXT PRIMARY KEY,
+                    how           TEXT NOT NULL,
+                    status        TEXT NOT NULL,
+                    stage         INTEGER NOT NULL,
+                    detail        TEXT,
+                    percent       INTEGER NOT NULL DEFAULT 0,
+                    ip            TEXT,
+                    manufacturer  TEXT,
+                    model         TEXT,
+                    serial        TEXT,
+                    macs          TEXT,
+                    disk          TEXT,
+                    image_id      TEXT,
+                    image_name    TEXT,
+                    image_version INTEGER,
+                    prestaged     TEXT,
+                    approved_by   TEXT,
+                    device_id     TEXT,
+                    hostname      TEXT,
+                    logs_command  TEXT,
+                    events        TEXT NOT NULL,
+                    started_at    TEXT NOT NULL,
+                    updated_at    TEXT NOT NULL,
+                    finished_at   TEXT
+                );
+                CREATE INDEX IF NOT EXISTS installs_device ON installs (device_id);
                 CREATE TABLE IF NOT EXISTS prestaged_pcs (
                     id         TEXT PRIMARY KEY,
                     serial     TEXT,

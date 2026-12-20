@@ -106,6 +106,7 @@ public static class AgentEndpoints
             }
 
             // A PC installed from an image: pre-staged group at its first inventory, then its after-install steps.
+            if (request.Inventory is { } snapshot) store.InstallInventory(device.Id, snapshot);
             if (request.Inventory is { } inventory) store.ApplyPrestaged(device.Id, inventory, inventory.Networks?.Select(n => n.MacAddress).OfType<string>() ?? []);
             store.AdvanceSetupRun(device.Id);
             store.EnforceAppAssignments(device.Id);

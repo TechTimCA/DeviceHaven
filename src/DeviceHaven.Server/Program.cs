@@ -162,6 +162,7 @@ app.Lifetime.ApplicationStopping.Register(() => app.Services.GetRequiredService<
 app.Services.GetRequiredService<Database>().Migrate();
 app.Services.GetRequiredService<Store>().MoveGroupSettingsToConfigurations();   // 0.12: once
 app.Services.GetRequiredService<Store>().MoveGroupUpdatesToRings();             // 0.13.144: once
+app.Services.GetRequiredService<Store>().RecordEarlierInstalls();               // 0.13.148: setup runs become installs, once
 app.Services.GetRequiredService<NetworkConfig>().Apply();   // the console's network settings, over server.json
 if (restoredFrom is not null)
 {
