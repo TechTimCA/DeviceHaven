@@ -350,6 +350,20 @@ public sealed class BackupService(string dataDirectory, Store store, TimeProvide
             .Select(f => new BackupFile(f.Name, f.Length, new DateTimeOffset(f.LastWriteTimeUtc, TimeSpan.Zero))).ToList();
     }
 
+    /// <summary>The backup made before a server update, in the scheduled backups' folder (so it shows in the list).</summary>
+    public async Task<BackupFile> CreateBeforeUpdateAsync(string version, string password, CancellationToken ct)
+    {
+        var schedule = GetSchedule();
+        var folder = FolderFor(schedule);
+        Directory.CreateDirectory(folder);
+        var name = $"DeviceHaven-{time.GetLocalNow():yyyy-MM-dd-HHmm}-before-{version}{Extension}";
+        var path = Path.Combine(folder, name);
+        await using (var file = File.Create(path + ".tmp")) await CreateAsync(file, password, includePackages: false, ct);
+        File.Move(path + ".tmp", path, overwrite: true);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        return new BackupFile(name, new FileInfo(path).Length, time.GetUtcNow());
+    }
+
     /// <summary>Makes a backup into the folder and removes the oldest ones beyond the number to keep.</summary>
     public async Task<BackupFile> RunScheduledAsync(BackupSchedule schedule, string password, CancellationToken ct)
     {
