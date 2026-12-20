@@ -112,6 +112,7 @@ public sealed class NetworkDiscovery(
 
             bool InRange(string ip) => IPAddress.TryParse(ip, out var a) && ranges.Any(r => r.Contains(a));
             var macs = probe.Neighbours().Where(n => InRange(n.Key)).ToDictionary(n => n.Key, n => n.Value);
+            var note = DropAnsweredForAll(ranges, hits, macs.Keys.ToHashSet());
             foreach (var ip in macs.Keys) hits.TryAdd(ip, new ProbeHit(false, []));   // answered ARP, ignored ping
 
             _progress = _progress with { Phase = "Reading UniFi" };
@@ -149,7 +150,7 @@ public sealed class NetworkDiscovery(
             var unifiNote = settings.UniFi is null ? null : uni?.Error ?? $"{uni?.Clients?.Count ?? 0} clients from UniFi";
             if (settings.UniFi is { } saved && uni is not null)
                 SaveUniFiResult(saved, uni.Error ?? $"Read {uni.Clients?.Count ?? 0} clients", uni.Clients?.Count);
-            var scan = new DiscoveryScan(started, actor, labels, hosts.Count, found.Count, fresh, (int)(time.GetUtcNow() - started).TotalSeconds, unifiNote, null);
+            var scan = new DiscoveryScan(started, actor, labels, hosts.Count, found.Count, fresh, (int)(time.GetUtcNow() - started).TotalSeconds, unifiNote, null, note);
             store.SaveLastDiscoveryScan(scan);
             store.Audit(actor, "discovery.scanned", string.Join(", ", labels), $"{found.Count} found, {fresh} new");
             return scan;
@@ -168,6 +169,28 @@ public sealed class NetworkDiscovery(
             return scan;
         }
         finally { _progress = null; }
+    }
+
+    /// <summary>
+    /// A proxy or firewall between the server and a network can answer web connections for every address, so each one
+    /// looks like a device. When nearly every address in a network answers, most of them only on 80 and 443 without
+    /// replying to ping, those web-only answers are dropped (real devices still show through ping, other ports or the ARP table).
+    /// </summary>
+    internal static string? DropAnsweredForAll(IReadOnlyList<Ipv4Range> ranges, ConcurrentDictionary<string, ProbeHit> hits, IReadOnlySet<string> inArp)
+    {
+        var dropped = new List<string>();
+        foreach (var range in ranges.Where(r => r.HostCount >= 8))
+        {
+            var inRange = hits.Where(h => range.Contains(IPAddress.Parse(h.Key))).ToList();
+            bool WebOnly(ProbeHit h) => !h.Replied && h.OpenPorts.Count > 0 && h.OpenPorts.All(p => p is 80 or 443);
+            var webOnly = inRange.Where(h => WebOnly(h.Value)).ToList();
+            if (inRange.Count < range.HostCount * 0.9 || webOnly.Count < range.HostCount * 0.75) continue;   // real networks are never that full
+            webOnly.RemoveAll(h => inArp.Contains(h.Key));
+            foreach (var h in webOnly) hits.TryRemove(h.Key, out _);
+            dropped.Add(range.ToString());
+        }
+        return dropped.Count == 0 ? null
+            : $"Every address in {string.Join(", ", dropped)} answered on the web ports alone, so something between the server and that network (a proxy or firewall) is answering for them. Those answers were left out; devices that reply to ping, on other ports, or in the server's ARP table are still shown.";
     }
 
     /// <summary>Saves what was found and alerts about new devices nobody manages. Returns how many are new.</summary>

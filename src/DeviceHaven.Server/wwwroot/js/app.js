@@ -293,7 +293,7 @@
   // ---------- Views ----------
 
   const titles = {
-    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
+    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', discovery: 'Network discovery', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
     imaging: 'Imaging overview', images: 'Images', image: 'Image', install: 'Install', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
     isos: 'Windows ISOs', drivers: 'Drivers', winupdates: 'Windows updates', imagefiles: 'Files for images', refpcs: 'Reference PCs', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
@@ -304,7 +304,7 @@
   // Each page belongs to one area of the left menu; an area with more than one page has its own menu beside the page.
   const areaOf = {
     overview: 'home', reports: 'reports', groups: 'groups',
-    devices: 'devices', alerts: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', rings: 'updates',
+    devices: 'devices', alerts: 'devices', discovery: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', rings: 'updates',
     schedules: 'devices', automations: 'devices', add: 'devices',
     imaging: 'imaging', images: 'imaging', install: 'imaging', netboot: 'imaging', usbdrives: 'imaging', prestaged: 'imaging', installs: 'imaging', netstarts: 'imaging',
     isos: 'imaging', drivers: 'imaging', winupdates: 'imaging', imagefiles: 'imaging', refpcs: 'imaging', image: 'imaging',
@@ -375,6 +375,8 @@
     if (view === 'people') loadPeople();
     if (view === 'groups') loadGroups();
     if (view === 'alerts') loadAlerts();
+    if (view === 'discovery') loadDiscovery();
+    if (view !== 'discovery') clearTimeout(discTimer);
     if (view !== 'app') { clearTimeout(appTimer); appPage = null; }
     if (view === 'apps') loadCatalog();
     if (view === 'app') renderAppRoute();
@@ -2632,6 +2634,296 @@
   }
   $('dest-kind').addEventListener('change', syncDestForm);
   syncDestForm();
+
+  // ---------- Network discovery ----------
+
+  let disc = null, discTab = 'unmanaged', discTimer = null;
+  const DISC_KINDS = {
+    windows: ['Windows PC', 'monitor'], linux: ['Linux or SSH', 'square-terminal'], proxmox: ['Proxmox host', 'server'], printer: ['Printer', 'printer'],
+    apple: ['Apple', 'smartphone'], network: ['Network gear', 'network'], unknown: ['Unknown', 'circle-dashed'],
+  };
+  const DISC_PORTS = { 22: 'SSH', 80: 'HTTP', 443: 'HTTPS', 445: 'SMB', 3389: 'RDP', 5900: 'VNC', 8006: 'Proxmox', 9100: 'Printing', 631: 'IPP', 62078: 'iPhone sync' };
+  const DISC_TABS = {
+    unmanaged: ['Not managed', (d) => d.status === 'unmanaged'],
+    new: ['New this week', (d) => d.new && d.status === 'unmanaged'],
+    managed: ['Managed', (d) => d.status === 'managed'],
+    ignored: ['Ignored', (d) => d.status === 'ignored'],
+    all: ['Everything', () => true],
+  };
+  const discBusy = () => !!disc?.scanning || (disc?.pcScans ?? []).some((j) => j.step !== 'done' && j.step !== 'failed');
+
+  async function loadDiscovery() {
+    disc = await api('discovery');
+    const kinds = [...new Set(disc.devices.map((d) => d.kind))].sort();
+    const sel = $('disc-kind');
+    const keep = sel.value;
+    sel.replaceChildren(el('option', { value: '' }, 'Kind: any'), ...kinds.map((k) => el('option', { value: k }, DISC_KINDS[k]?.[0] ?? k)));
+    sel.value = kinds.includes(keep) ? keep : '';
+    renderDiscovery();
+    const badge = $('nav-discovery');
+    badge.hidden = !disc.counts.newThisWeek;
+    badge.textContent = disc.counts.newThisWeek || '';
+    clearTimeout(discTimer);
+    if (discBusy()) discTimer = setTimeout(() => { if (!$('view-discovery').hidden) loadDiscovery().catch(() => {}); }, 3000);
+  }
+
+  function discName(d) { return d.name || d.hostname || d.uniFiName || null; }
+
+  function renderDiscovery() {
+    if (!disc) return;
+    const admin = isFullAdmin();
+    const busy = discBusy();
+    $('disc-cmds').replaceChildren(...[
+      admin ? el('button', { type: 'button', class: 'btn primary', disabled: disc.scanning ? '' : null, onclick: () => startDiscScan() }, icon('scan-search'), disc.scanning ? 'Scanning…' : 'Scan now') : null,
+      admin ? updateCmd('Scan from a PC', 'monitor', () => openPcScan()) : null,
+      el('span', { class: 'sep' }),
+      updateCmd('Export', 'download', () => exportDiscovery()),
+      updateCmd('Refresh', 'refresh-cw', () => loadDiscovery()),
+      el('span', { class: 'grow' }),
+      updateCmd('Settings', 'settings', () => openDiscSettings()),
+    ].filter(Boolean));
+
+    // What's running, or how the last scan went.
+    const status = [];
+    const s = disc.scanning;
+    if (s) {
+      const pct = s.total ? Math.round((s.done / s.total) * 100) : 0;
+      const bar = el('div', { class: 'disc-bar-fill' });
+      bar.style.width = `${pct}%`;
+      status.push(el('div', { class: 'callout info disc-progress' },
+        el('div', {}, el('strong', {}, `Scanning ${s.networks.join(', ')}`), el('span', { class: 'muted' }, ` · ${s.phase} · ${s.done} of ${s.total} addresses`)),
+        el('div', { class: 'disc-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(pct) }, bar)));
+    } else if (disc.lastScan) {
+      const l = disc.lastScan;
+      status.push(el('p', { class: `muted small disc-last${l.error ? ' bad' : ''}` }, icon(l.error ? 'circle-alert' : 'clock', 'sm'),
+        l.error ? ` Last scan ${ago(l.at)}: ${l.error}`
+          : ` Last scan ${ago(l.at)} by ${l.by}: ${l.networks.join(', ')}, ${plural(l.addresses, 'address', 'addresses')} in ${l.seconds} s, ${plural(l.found, 'device')} found, ${l.new} new.${l.uniFi ? ` UniFi: ${l.uniFi}.` : ''}`,
+        disc.settings.schedule !== 'off' ? el('span', {}, ` Scans ${disc.settings.schedule === 'daily' ? 'every day' : 'every 6 hours'}.`) : null));
+      if (l.note) status.push(el('div', { class: 'callout warn small' }, icon('triangle-alert', 'sm'), ` ${l.note}`));
+    }
+    for (const j of disc.pcScans.filter((p) => p.step !== 'done' && p.step !== 'failed' || Date.now() - new Date(p.finishedAt).getTime() < 3600e3)) {
+      const cls = j.step === 'failed' ? 'bad' : j.step === 'done' ? 'ok' : 'info';
+      status.push(el('p', { class: `small disc-pc ${cls}` }, icon(j.step === 'failed' ? 'circle-x' : j.step === 'done' ? 'circle-check' : 'clock', 'sm'),
+        ` ${j.hostname}: `, j.step === 'done' || j.step === 'failed' ? j.message ?? j.step : 'scanning its network. Results come back when it next checks in and finishes (a few minutes).'));
+    }
+    $('disc-status').replaceChildren(...status);
+    $('disc-status').hidden = status.length === 0;
+
+    const c = disc.counts;
+    const stat = (value, cls, label, tab) => el('button', { type: 'button', class: `card stat disc-stat${discTab === tab ? ' on' : ''}`, onclick: () => { discTab = tab; renderDiscovery(); } },
+      el('div', { class: `value ${cls}` }, String(value)), el('div', { class: 'note' }, label));
+    $('disc-stats').replaceChildren(
+      stat(c.found, '', 'Devices found', 'all'),
+      stat(c.managed, c.managed ? 'ok' : '', 'Managed by DeviceHaven', 'managed'),
+      stat(c.unmanaged, c.unmanaged ? 'warn' : '', 'Not managed', 'unmanaged'),
+      stat(c.newThisWeek, c.newThisWeek ? 'warn' : '', 'New this week', 'new'));
+
+    $('disc-tabs').replaceChildren(...Object.entries(DISC_TABS).map(([k, [label, match]]) => {
+      const n = disc.devices.filter(match).length;
+      return el('button', { type: 'button', role: 'tab', 'aria-selected': String(k === discTab), onclick: () => { discTab = k; renderDiscovery(); } },
+        label, el('span', { class: 'count' }, ` (${n})`));
+    }));
+
+    const text = $('disc-search').value.trim().toLowerCase();
+    const kind = $('disc-kind').value;
+    const shown = disc.devices.filter((d) => DISC_TABS[discTab][1](d) && (!kind || d.kind === kind)
+      && (!text || [discName(d), d.hostname, d.uniFiName, d.ip, d.mac, d.vendor, d.deviceName].filter(Boolean).join(' ').toLowerCase().includes(text)))
+      .sort((a, b) => ipOrder(a.ip) - ipOrder(b.ip));
+
+    $('disc-rows').replaceChildren(...shown.map((d) => {
+      const [kindLabel, kindIcon] = DISC_KINDS[d.kind] ?? DISC_KINDS.unknown;
+      const name = discName(d);
+      const subs = [d.name && d.hostname && d.hostname !== d.name ? d.hostname : null, d.uplink ? `on ${d.uplink}` : null, d.network?.includes(' via ') ? `found ${d.network.slice(d.network.indexOf(' via '))}` : null].filter(Boolean);
+      const state = d.status === 'managed'
+        ? el('a', { class: 'pill ok', href: `#device/${d.deviceId}` }, icon('check', 'sm'), ` ${d.deviceName}`)
+        : d.status === 'ignored' ? el('span', { class: 'pill paused', title: d.vendorIgnored ? `Every ${d.vendor} device is ignored` : null }, icon('ban', 'sm'), d.vendorIgnored ? ' Maker ignored' : ' Ignored')
+        : el('span', { class: 'pill warn' }, 'Not managed');
+      return el('tr', {},
+        el('td', {}, el('strong', { class: 'name' }, name ?? el('span', { class: 'muted' }, 'No name')), d.new && d.status === 'unmanaged' ? el('span', { class: 'pill info disc-new' }, 'New') : null,
+          subs.length ? el('span', { class: 'sub-line' }, subs.join(' · ')) : null),
+        el('td', { class: 'mono nowrap' }, d.ip),
+        el('td', { class: 'mono nowrap' }, d.mac ?? el('span', { class: 'muted' }, '–')),
+        el('td', {}, d.vendor ?? el('span', { class: 'muted' }, 'Unknown')),
+        el('td', { class: 'nowrap' }, el('span', { class: 'type-chip' }, icon(kindIcon), kindLabel)),
+        el('td', {}, d.ports.length ? el('span', { class: 'disc-ports' }, ...d.ports.map((p) => el('span', { class: 'disc-port', title: DISC_PORTS[p] ?? '' }, String(p)))) : el('span', { class: 'muted' }, 'None')),
+        el('td', { class: 'nowrap' }, state),
+        el('td', { class: 'nowrap', title: `First seen ${new Date(d.firstSeen).toLocaleString()}` }, ago(d.lastSeen)),
+        el('td', { class: 'row-links' }, discRowActions(d, admin)));
+    }));
+    const empty = $('disc-empty');
+    empty.hidden = shown.length > 0;
+    $('disc-empty-title').textContent = disc.devices.length === 0 ? (disc.scanning ? 'Scanning…' : 'Nothing found yet') : discTab === 'unmanaged' && !text && !kind ? 'Everything found is managed or ignored' : 'Nothing matches';
+    $('disc-empty-text').textContent = disc.devices.length === 0
+      ? `Scan now looks at ${(disc.settings.networks.length ? disc.settings.networks : disc.defaultNetworks).join(', ') || 'the networks you set in Settings'}.`
+      : discTab === 'unmanaged' ? 'Nice. See Everything for the full list.' : 'Try another tab or search.';
+    void busy;
+  }
+
+  function ipOrder(ip) { return ip.split('.').reduce((n, p) => n * 256 + Number(p), 0); }
+
+  function discRowActions(d, admin) {
+    if (!admin) return null;
+    const enrol = d.status !== 'managed' && !['printer', 'network'].includes(d.kind)
+      ? el('button', { type: 'button', class: 'btn small', onclick: () => openDiscEnrol(d) }, icon('user-plus'), 'Enrol') : null;
+    return [enrol, moreMenu([
+      d.status !== 'managed' ? { label: 'Enrol in DeviceHaven', icon: 'user-plus', onclick: () => openDiscEnrol(d) } : { label: 'Open the PC', icon: 'external-link', onclick: () => { location.hash = `#device/${d.deviceId}`; } },
+      { label: 'Rename', icon: 'pencil', onclick: () => renameDisc(d) },
+      d.status === 'managed' ? null : { label: d.status === 'ignored' && !d.vendorIgnored ? 'Stop ignoring' : 'Ignore this device', icon: d.status === 'ignored' && !d.vendorIgnored ? 'eye' : 'ban',
+        onclick: () => discIgnore(d, !(d.status === 'ignored' && !d.vendorIgnored)) },
+      d.vendor && d.vendor !== 'Private (random) address' ? { label: d.vendorIgnored ? `Stop ignoring ${d.vendor}` : `Ignore everything from ${d.vendor}`, icon: d.vendorIgnored ? 'eye' : 'ban',
+        onclick: () => discIgnoreVendor(d.vendor, !d.vendorIgnored) } : null,
+      '-',
+      { label: 'Forget', icon: 'trash-2', danger: true, onclick: () => forgetDisc(d) },
+    ].filter(Boolean))];
+  }
+
+  async function startDiscScan() {
+    await api('discovery/scan', { method: 'POST', body: '{}' });
+    toast('Scanning. Devices appear as they are found.', 'ok');
+    await loadDiscovery();
+  }
+
+  async function discIgnore(d, ignored) {
+    await api(`discovery/devices/${d.id}/ignored`, { method: 'PUT', body: JSON.stringify({ ignored }) });
+    toast(ignored ? `${discName(d) ?? d.ip} is ignored. It stays in Everything.` : `${discName(d) ?? d.ip} isn't ignored any more.`, 'ok');
+    await loadDiscovery();
+  }
+
+  async function discIgnoreVendor(vendor, ignored) {
+    if (ignored && !await ask(`Ignore everything from ${vendor}?`, `Every device made by ${vendor}, now and in later scans, is shown as ignored. PCs DeviceHaven manages still show as managed. Undo it in Settings.`, { ok: 'Ignore them' })) return;
+    await api('discovery/vendors', { method: 'PUT', body: JSON.stringify({ vendor, ignored }) });
+    await loadDiscovery();
+  }
+
+  async function forgetDisc(d) {
+    if (!await ask(`Forget ${discName(d) ?? d.ip}?`, 'It goes from the list. If it is still on the network, the next scan finds it again as new. To hide it for good, ignore it instead.', { ok: 'Forget', danger: true })) return;
+    await api(`discovery/devices/${d.id}`, { method: 'DELETE' });
+    await loadDiscovery();
+  }
+
+  function renameDisc(d) {
+    const input = el('input', { maxlength: '100', value: d.customName ?? '', placeholder: d.hostname ?? d.uniFiName ?? 'e.g. Front desk printer' });
+    const form = el('form', { class: 'dest-form' },
+      el('label', {}, 'Name', input),
+      el('p', { class: 'muted small' }, `Only in DeviceHaven: the device isn't changed. Leave it blank to go back to ${d.hostname ?? d.uniFiName ?? 'no name'}.`),
+      el('div', { class: 'row-actions left' }, el('button', { class: 'btn primary', type: 'submit' }, 'Save'), el('button', { class: 'btn', type: 'button', onclick: () => closeDrawer() }, 'Cancel')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await api(`discovery/devices/${d.id}/name`, { method: 'PUT', body: JSON.stringify({ name: input.value.trim() || null }) });
+      closeDrawer();
+      await loadDiscovery();
+    });
+    openDrawer(form, `Rename ${d.ip}`);
+  }
+
+  function openDiscEnrol(d) {
+    const name = discName(d) ?? d.ip;
+    const go = () => {
+      closeDrawer();
+      location.hash = '#add';
+      setTimeout(() => { $('note').value = `For ${name}`.slice(0, 100); $('max-uses').value = '1'; $('note').focus(); }, 150);
+    };
+    const winSteps = [
+      el('p', {}, `To manage ${name}, install the DeviceHaven agent on it with an enrolment code. Make a code for 1 PC on `, el('strong', {}, 'Add devices'),
+        ', copy DeviceHaven-Agent.msi to the PC, then run the install command in an admin PowerShell there. It looks like this; the real one, with your code and server filled in, is shown once the code is made:'),
+      el('pre', { class: 'wrap' }, 'msiexec /i DeviceHaven-Agent.msi /qn SERVERURL="https://<your server>" ENROLLCODE="<code>" FINGERPRINT="<fingerprint>"'),
+      el('p', { class: 'muted small' }, d.ports.includes(3389) ? `Remote Desktop is open on ${d.ip}, so you can sign in to it from here to run the command.` : `You can also push the MSI with your own tools, like Group Policy or Action1.`),
+    ];
+    const other = {
+      linux: [el('p', {}, `${name} looks like a Linux computer or something with SSH. The DeviceHaven agent for Linux is on its way; for now there's nothing to install.`),
+        el('p', { class: 'muted small' }, 'Ignore it to keep it out of Not managed until then.')],
+      proxmox: [el('p', {}, `${name} is a Proxmox host (its web console answers on port 8006, at `, el('a', { href: `https://${d.ip}:8006`, target: '_blank', rel: 'noopener' }, `https://${d.ip}:8006`), '). Proxmox hosts run Linux, and the Linux agent is on its way.')],
+      apple: [el('p', {}, `${name} looks like an Apple device. Macs will get a DeviceHaven agent of their own; iPhones and iPads can't be managed by DeviceHaven.`)],
+      unknown: [el('p', {}, `DeviceHaven can't tell what ${name} is. If it's a Windows PC, enrol it like any other:`), ...winSteps.slice(1)],
+    };
+    const body = d.kind === 'windows' ? winSteps : other[d.kind] ?? other.unknown;
+    const node = el('div', { class: 'dest-form disc-enrol' },
+      el('div', { class: 'kv' }, el('span', {}, 'Address'), el('code', {}, d.ip)),
+      d.mac ? el('div', { class: 'kv' }, el('span', {}, 'MAC'), el('code', {}, d.mac)) : null,
+      ...body,
+      el('div', { class: 'row-actions left' },
+        d.kind === 'windows' || d.kind === 'unknown' ? el('button', { type: 'button', class: 'btn primary', onclick: go }, icon('user-plus'), 'Make an enrolment code') : null,
+        d.status === 'unmanaged' ? el('button', { type: 'button', class: 'btn', onclick: () => { closeDrawer(); discIgnore(d, true); } }, icon('ban'), 'Ignore it') : null,
+        el('button', { type: 'button', class: 'btn', onclick: () => closeDrawer() }, 'Close')));
+    openDrawer(node, `Enrol ${name}`, { wide: true });
+  }
+
+  function openPcScan() {
+    const pcs = state.devices.filter((d) => !d.revoked && /windows/i.test(d.osName ?? '')).sort((a, b) => a.hostname.localeCompare(b.hostname));
+    const select = el('select', {}, ...pcs.map((d) => el('option', { value: d.id }, `${d.hostname}${isOnline(d) ? '' : ' (offline)'}`)));
+    const form = el('form', { class: 'dest-form' },
+      el('p', {}, 'A PC scans the network it is on and sends what it finds back here. Use it for networks the server can\'t reach, like another office or a VLAN the server isn\'t on.'),
+      pcs.length ? el('label', {}, 'PC', select) : el('p', { class: 'muted' }, 'No Windows PCs yet.'),
+      el('p', { class: 'muted small' }, 'It runs as a script, so scripts must be allowed on the PC. It scans at most two of its own networks (a /24 around itself when the network is bigger than a /22) and talks only to DeviceHaven, checking its certificate.'),
+      el('div', { class: 'row-actions left' }, pcs.length ? el('button', { class: 'btn primary', type: 'submit' }, icon('scan-search'), 'Scan') : null, el('button', { class: 'btn', type: 'button', onclick: () => closeDrawer() }, 'Cancel')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await api('discovery/pc-scan', { method: 'POST', body: JSON.stringify({ deviceId: select.value }) });
+      closeDrawer();
+      toast('Sent. The PC scans when it next checks in.', 'ok');
+      await loadDiscovery();
+    });
+    openDrawer(form, 'Scan from a PC');
+  }
+
+  function openDiscSettings() {
+    const s = disc.settings;
+    $('ds-networks').value = s.networks.join('\n');
+    $('ds-networks-help').textContent = `Private networks, at most a /22 each and 8 in all, one per line. Leave it empty to scan the server's own network${disc.defaultNetworks.length ? ` (${disc.defaultNetworks.join(', ')})` : ''}.`;
+    $('ds-schedule').value = s.schedule;
+    $('ds-alert').checked = s.alertNew;
+    $('ds-vendors').value = s.ignoredVendors.join('\n');
+    const u = s.unifi;
+    $('ds-unifi-url').value = u?.url ?? '';
+    $('ds-unifi-site').value = u?.site ?? '';
+    $('ds-unifi-key').value = '';
+    $('ds-unifi-key').placeholder = u ? 'Saved (leave blank to keep it)' : 'Paste the key';
+    $('ds-unifi-remove').hidden = !u;
+    const st = $('ds-unifi-state');
+    st.hidden = !u;
+    if (u) {
+      st.replaceChildren(el('strong', {}, 'Connected'), ` · ${u.result ?? ''}${u.checkedAt ? `, ${ago(u.checkedAt)}` : ''}`,
+        u.fingerprint ? el('div', { class: 'muted small' }, 'Certificate trusted on first use: ', el('code', { class: 'wrap' }, u.fingerprint.match(/.{1,2}/g).join(':'))) : null);
+    }
+    const admin = isFullAdmin();
+    $('disc-settings').querySelectorAll('input, select, textarea, button[type=submit], #ds-unifi-save, #ds-unifi-remove').forEach((x) => { x.disabled = !admin; });
+    openDrawer($('disc-settings'), 'Network discovery settings', { wide: true });
+  }
+
+  $('disc-settings').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const lines = (id) => $(id).value.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean);
+    await api('discovery/settings', { method: 'PUT', body: JSON.stringify({ networks: lines('ds-networks'), schedule: $('ds-schedule').value, alertNew: $('ds-alert').checked, ignoredVendors: lines('ds-vendors') }) });
+    closeDrawer();
+    toast('Saved.', 'ok');
+    await loadDiscovery();
+  });
+  $('ds-close').addEventListener('click', () => closeDrawer());
+  $('ds-unifi-save').addEventListener('click', async () => {
+    const b = $('ds-unifi-save');
+    b.disabled = true;
+    try {
+      const r = await api('discovery/unifi', { method: 'PUT', body: JSON.stringify({ url: $('ds-unifi-url').value.trim(), site: $('ds-unifi-site').value.trim() || null, apiKey: $('ds-unifi-key').value.trim() || null }) });
+      toast(r.message, 'ok');
+      disc = await api('discovery');
+      openDiscSettings();
+    } finally { b.disabled = false; }
+  });
+  $('ds-unifi-remove').addEventListener('click', async () => {
+    if (!await ask('Remove UniFi?', 'Scans stop reading the controller. Names already found stay.', { ok: 'Remove', danger: true })) return;
+    await api('discovery/unifi', { method: 'DELETE' });
+    disc = await api('discovery');
+    openDiscSettings();
+  });
+  $('disc-search').addEventListener('input', () => renderDiscovery());
+  $('disc-kind').addEventListener('change', () => renderDiscovery());
+
+  function exportDiscovery() {
+    const status = { managed: 'Managed', unmanaged: 'Not managed', ignored: 'Ignored' };
+    csvDownload('network-discovery', [['Name', 'Host name', 'UniFi name', 'IP address', 'MAC address', 'Maker', 'Kind', 'Open ports', 'Managed', 'DeviceHaven PC', 'Connected to', 'Network', 'First seen', 'Last seen'],
+      ...disc.devices.map((d) => [discName(d) ?? '', d.hostname ?? '', d.uniFiName ?? '', d.ip, d.mac ?? '', d.vendor ?? '', DISC_KINDS[d.kind]?.[0] ?? d.kind, d.ports.join(' '),
+        status[d.status], d.deviceName ?? '', d.uplink ?? '', d.network ?? '', d.firstSeen, d.lastSeen])]);
+  }
 
   async function loadAlerts() {
     const a = state.alerts = await api('alerts');
@@ -10429,6 +10721,10 @@
     'alerts.destination_enabled': ['Resumed an alert destination', 'play'], 'alerts.destination_paused': ['Paused an alert destination', 'pause'],
     'alerts.settings_changed': ['Changed alert settings', 'bell'], 'api_key.created': ['Created an API key', 'key-round'], 'api_key.deleted': ['Deleted an API key', 'trash-2'],
     'apps.install_sent': ['Sent app installs', 'download'], 'apps.uninstall_sent': ['Sent app removals', 'trash-2'],
+    'discovery.scanned': ['Scanned the network', 'radio-tower'], 'discovery.settings': ['Changed network discovery settings', 'settings'], 'discovery.pc_scan': ['Asked a PC to scan its network', 'radio-tower'],
+    'discovery.renamed': ['Renamed a device found on the network', 'pencil'], 'discovery.ignored': ['Ignored a device on the network', 'ban'], 'discovery.unignored': ['Stopped ignoring a device on the network', 'eye'],
+    'discovery.forgotten': ['Forgot a device found on the network', 'trash-2'], 'discovery.vendor_ignored': ['Ignored a maker\'s devices', 'ban'], 'discovery.vendor_unignored': ['Stopped ignoring a maker\'s devices', 'eye'],
+    'discovery.unifi_saved': ['Connected UniFi', 'network'], 'discovery.unifi_removed': ['Removed UniFi', 'trash-2'],
     'backup.created': ['Made a backup', 'database-backup'], 'backup.downloaded': ['Downloaded a backup', 'download'], 'backup.failed': ['A backup failed', 'circle-alert'],
     'backup.restore_started': ['Started restoring a backup', 'rotate-ccw'], 'backup.restored': ['Restored a backup', 'rotate-ccw'],
     'backup.schedule_changed': ['Changed scheduled backups', 'calendar-clock'], 'bitlocker.key_viewed': ['Viewed a BitLocker recovery key', 'eye'],
@@ -10881,6 +11177,7 @@
     $('nav-people').hidden = !isFullAdmin();
     document.body.classList.toggle('read-only', !canAct());
     document.body.classList.toggle('technician', state.me.role === 'technician');
+    document.body.classList.toggle('limited', !!state.me.groups);
     $('auth').hidden = true;
     $('shell').hidden = false;
     show(location.hash.slice(1) || 'overview');

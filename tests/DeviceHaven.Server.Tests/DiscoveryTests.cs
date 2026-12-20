@@ -318,6 +318,29 @@ public sealed class DiscoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task A_proxy_answering_for_every_address_is_not_taken_for_devices()
+    {
+        for (var i = 1; i <= 14; i++) _probe.Hosts[$"192.168.40.{i}"] = new(false, [80, 443]);   // every address "answers" on the web ports
+        _probe.Hosts["192.168.40.5"] = new(true, [80, 443]);                                     // this one also replies to ping
+        _probe.Arp["192.168.40.9"] = "00:11:22:33:44:99";                                         // and this one is in the ARP table
+        _probe.Hosts["192.168.40.11"] = new(false, [22, 80]);                                    // and this one has SSH
+        await ScanAsync("192.168.40.0/28");
+        var page = await PageAsync();
+        Assert.Equal(["192.168.40.11", "192.168.40.5", "192.168.40.9"],
+            page.GetProperty("devices").EnumerateArray().Select(d => d.GetProperty("ip").GetString()).Order());
+        Assert.Contains("proxy or firewall", page.GetProperty("lastScan").GetProperty("note").GetString());
+
+        // A busy network where many devices do serve web pages is left alone.
+        _probe.Hosts.Clear();
+        _probe.Arp.Clear();
+        for (var i = 1; i <= 10; i++) _probe.Hosts[$"192.168.41.{i}"] = new(false, [443]);
+        await ScanAsync("192.168.41.0/28");
+        page = await PageAsync();
+        Assert.Equal(10, page.GetProperty("devices").EnumerateArray().Count(d => d.GetProperty("ip").GetString()!.StartsWith("192.168.41.", StringComparison.Ordinal)));
+        Assert.Equal(JsonValueKind.Null, page.GetProperty("lastScan").GetProperty("note").ValueKind);
+    }
+
+    [Fact]
     public async Task Scans_and_settings_refuse_networks_that_are_too_big_or_public()
     {
         var big = await _admin.PostAsJsonAsync("/api/admin/discovery/scan", new { networks = new[] { "10.0.0.0/16" } });

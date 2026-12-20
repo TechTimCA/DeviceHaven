@@ -264,6 +264,7 @@
           <div class="area-title">Devices</div>
           <a href="#devices" data-view="devices"><svg class="i"><use href="#i-monitor"/></svg><span>All devices</span> <span id="nav-devices" class="badge" hidden></span></a>
           <a href="#alerts" data-view="alerts"><svg class="i"><use href="#i-bell"/></svg><span>Alerts</span> <span id="nav-alerts" class="badge warn" hidden></span></a>
+          <a href="#discovery" data-view="discovery" class="whole-only"><svg class="i"><use href="#i-radio-tower"/></svg><span>Network discovery</span> <span id="nav-discovery" class="badge" hidden></span></a>
           <div class="nav-title">Manage devices</div>
           <a href="#policies" data-view="policies"><svg class="i"><use href="#i-lock"/></svg><span>Group Policy</span></a>
           <a href="#configurations" data-view="configurations" class="full-admin-only"><svg class="i"><use href="#i-sliders"/></svg><span>Configurations</span></a>
@@ -841,6 +842,54 @@
       </section>
 
       <!-- Alerts -->
+      <!-- Network discovery -->
+      <section id="view-discovery" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Network discovery</h1><p>Everything that answers on your networks, and which of it DeviceHaven doesn't manage yet.</p></div>
+        </div>
+        <div class="card">
+          <div class="cmdbar" id="disc-cmds"></div>
+          <div id="disc-status" class="disc-status" aria-live="polite"></div>
+          <div class="stats disc-stats" id="disc-stats"></div>
+          <div class="tabs" id="disc-tabs" role="tablist" aria-label="Show"></div>
+          <div class="disc-filters">
+            <label class="search"><span class="sr">Search devices found</span><input type="search" id="disc-search" placeholder="Search by name, IP, MAC or maker"></label>
+            <select id="disc-kind" aria-label="Kind"><option value="">Kind: any</option></select>
+          </div>
+          <div class="table-wrap"><table class="disc">
+            <thead><tr><th>Name</th><th>IP address</th><th>MAC address</th><th>Maker</th><th>Kind</th><th>Open ports</th><th>Managed</th><th>Last seen</th><th></th></tr></thead>
+            <tbody id="disc-rows"></tbody>
+          </table></div>
+          <div id="disc-empty" class="empty-state" hidden><svg class="i"><use href="#i-radio-tower"/></svg><strong id="disc-empty-title">Nothing found yet</strong><span id="disc-empty-text">Scan your network to see what's on it.</span></div>
+        </div>
+
+        <form class="dest-form" id="disc-settings" hidden>
+          <label>Networks to scan
+            <textarea id="ds-networks" rows="3" spellcheck="false" placeholder="192.168.1.0/24"></textarea>
+            <span class="muted small" id="ds-networks-help"></span></label>
+          <label>Scan on a schedule
+            <select id="ds-schedule"><option value="off">Off: only when I press Scan now</option><option value="daily">Every day</option><option value="6h">Every 6 hours</option></select></label>
+          <label class="check"><input type="checkbox" id="ds-alert"> Alert me when a new device nobody manages appears <span class="muted small">(sent where your <a href="#alerts">alerts</a> go)</span></label>
+          <label>Makers to ignore
+            <textarea id="ds-vendors" rows="2" spellcheck="false" placeholder="One per line, like Ubiquiti"></textarea>
+            <span class="muted small">Every device from these makers is shown as ignored.</span></label>
+          <div class="row-actions left">
+            <button class="btn primary" type="submit">Save</button>
+            <button class="btn" type="button" id="ds-close">Cancel</button>
+          </div>
+          <h3>UniFi (optional)</h3>
+          <p class="muted small">With a UniFi Network controller, DeviceHaven adds the names you gave devices there, which switch or access point they're on, and devices that don't answer a scan (phones often don't). Make an API key in UniFi Network under Settings, Control Plane, Integrations. The key is encrypted and never shown again.</p>
+          <div id="ds-unifi-state" class="callout" hidden></div>
+          <label>Controller address <input id="ds-unifi-url" type="url" autocomplete="off" spellcheck="false" placeholder="https://192.168.1.1"></label>
+          <label>Site <input id="ds-unifi-site" autocomplete="off" spellcheck="false" placeholder="default (leave blank for the first site)"></label>
+          <label>API key <input id="ds-unifi-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the key"></label>
+          <div class="row-actions left">
+            <button class="btn" type="button" id="ds-unifi-save"><svg class="i"><use href="#i-check"/></svg>Save and test</button>
+            <button class="btn danger" type="button" id="ds-unifi-remove" hidden><svg class="i"><use href="#i-trash-2"/></svg>Remove</button>
+          </div>
+        </form>
+      </section>
+
       <section id="view-alerts" class="view" hidden>
         <div class="page-head">
           <div><h1>Alerts</h1><p>Problems on your PCs, checked every minute, and where you hear about them.</p></div>

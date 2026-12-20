@@ -24,7 +24,7 @@ public sealed record DiscoverySettings(
 public sealed record UniFiSettings(string Url, string? Site, string ProtectedKey, string? Fingerprint, DateTimeOffset? CheckedAt = null, string? Result = null, int? Clients = null);
 
 /// <summary>How the last scan went.</summary>
-public sealed record DiscoveryScan(DateTimeOffset At, string By, IReadOnlyList<string> Networks, int Addresses, int Found, int New, int Seconds, string? UniFi, string? Error);
+public sealed record DiscoveryScan(DateTimeOffset At, string By, IReadOnlyList<string> Networks, int Addresses, int Found, int New, int Seconds, string? UniFi, string? Error, string? Note = null);
 
 /// <summary>A device seen on the network, as stored.</summary>
 public sealed record DiscoveredRow(long Id, string? Mac, string Ip, string? Hostname, string? Name, string? Vendor, IReadOnlyList<int> Ports,
