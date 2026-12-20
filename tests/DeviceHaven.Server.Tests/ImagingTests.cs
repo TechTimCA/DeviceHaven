@@ -1343,6 +1343,67 @@ public sealed class ImagingTests : IDisposable
     }
 
     [Fact]
+    public async Task A_reinstall_can_change_the_name_and_group_wait_for_the_next_network_start_and_tell_the_person()
+    {
+        var (imageId, _, _, _) = await BuiltWithNetworkBootAsync();
+        var sales = (await (await _admin.PostAsJsonAsync("/api/admin/groups", new { name = "Sales" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var pc = await EnrollAsync("OLD-PC");
+        using (var m = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+        {
+            Content = JsonContent.Create(new CheckInRequest("0.9.0", DateTimeOffset.UtcNow, "h", ServerSecurityTests.SampleInventory()), ProtocolJson.Default.CheckInRequest),
+        })
+        {
+            m.Headers.Authorization = new("Bearer", pc.Token);
+            (await _admin.SendAsync(m)).EnsureSuccessStatusCode();
+        }
+        var url = $"/api/admin/devices/{pc.DeviceId}/reimage";
+        var store = _factory.Services.GetRequiredService<Store>();
+
+        // Checked before anything is saved: a name Windows can't use, a group that doesn't exist, an unknown "when", a long message.
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync(url, new { imageId, confirm = "OFFICE-PC-01", when = "next", name = "bad name!" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync(url, new { imageId, confirm = "OFFICE-PC-01", when = "next", name = "12345" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync(url, new { imageId, confirm = "OFFICE-PC-01", when = "next", groupId = 999 })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync(url, new { imageId, confirm = "OFFICE-PC-01", when = "tomorrow" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync(url, new { imageId, confirm = "OFFICE-PC-01", message = new string('x', 501) })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync(url, new { imageId, confirm = "LAP-0017", when = "next" })).StatusCode);
+        Assert.Empty(store.ListPrestaged());
+
+        // "At its next network start" works with network installs still off: no command goes to the PC, only a one-off
+        // entry with the new name and group, which replaces this PC when it enrols again.
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsJsonAsync(url, new { imageId, confirm = "office-pc-01", when = "next", name = "sales-lap-07", groupId = sales })).StatusCode);
+        Assert.DoesNotContain(await TakeCommandsAsync(pc), c => c.Kind == CommandKinds.Reimage);
+        var entry = Assert.Single(store.ListPrestaged());
+        Assert.Equal(pc.DeviceId, entry.Replaces);
+        Assert.Equal("SALES-LAP-07", entry.Name);
+        Assert.Equal(sales, entry.GroupId);
+        Assert.Equal(imageId, entry.ImageId);
+        Assert.Contains(store.ReadAudit(50), a => a.Action == "device.reimage_next_start" && a.Detail!.Contains("renamed SALES-LAP-07, moving to Sales", StringComparison.Ordinal));
+
+        // When someone starts it from the network, it installs straight away with its new name.
+        await _admin.PutAsJsonAsync("/api/admin/imaging/network", new { enabled = true, bootImageId = imageId });
+        var hello = await (await _admin.PostAsJsonAsync("/api/boot/hello", new BootHello("Dell Inc.", "OptiPlex 7020", "ABC1234", ["A4-BB-6D-12-34-56"], [new BootDisk(0, "SSD", 512_000_000_000)])))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.BootHelloResponse);
+        using (var plan = new HttpRequestMessage(HttpMethod.Get, $"/api/boot/{hello!.SessionId}"))
+        {
+            plan.Headers.Add("X-Boot-Token", hello.Token);
+            var p = await (await _admin.SendAsync(plan)).Content.ReadFromJsonAsync(ProtocolJson.Default.BootPlan);
+            Assert.Equal(BootStatus.Approved, p!.Status);
+            Assert.Contains("<ComputerName>SALES-LAP-07</ComputerName>", p.AnswerFile, StringComparison.Ordinal);
+        }
+
+        // "Now" with a message: the restart warning shows it, and the entry is replaced (one per PC), keeping the name.
+        Assert.Equal(HttpStatusCode.NoContent, (await _admin.PostAsJsonAsync(url,
+            new { imageId, confirm = "OFFICE-PC-01", when = "now", warningMinutes = 15, message = "  IT is reinstalling Windows on this PC. Save your work to OneDrive.  " })).StatusCode);
+        var job = Assert.Single(await TakeCommandsAsync(pc), c => c.Kind == CommandKinds.Reimage);
+        var payload = JsonSerializer.Deserialize(job.PayloadJson!, ProtocolJson.Default.ReimagePayload)!;
+        Assert.Equal(15, payload.WarningMinutes);
+        Assert.Equal("IT is reinstalling Windows on this PC. Save your work to OneDrive.", payload.Message);
+        entry = Assert.Single(store.ListPrestaged());
+        Assert.Equal("OFFICE-PC-01", entry.Name);
+        Assert.Equal(store.GetDevice(pc.DeviceId)!.Device.GroupId, entry.GroupId);
+    }
+
+    [Fact]
     public async Task Network_boot_rules_decide_what_happens_to_each_kind_of_pc()
     {
         var (imageId, _, _, _) = await BuiltWithNetworkBootAsync();
