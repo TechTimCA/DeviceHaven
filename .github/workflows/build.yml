@@ -862,6 +862,20 @@ jobs:
           systemctl show devicehaven-server -p AmbientCapabilities | grep -qi cap_net_bind_service || { echo "No permission for TFTP's port 69"; exit 1; }
           echo "Network installs: program carried, port 69 allowed"
 
+          # Updates from the console: the root helper is watching, and takes nothing but a newer official version
+          systemctl is-active --quiet devicehaven-update.path || { echo "The update helper isn't watching"; exit 1; }
+          ask() {
+            sudo rm -f /var/lib/devicehaven-update/status.json
+            sudo -u devicehaven sh -c "mkdir -p /var/lib/devicehaven/update && printf '%s' '$1' > /var/lib/devicehaven/update/request"
+            for i in $(seq 1 30); do sudo test -s /var/lib/devicehaven-update/status.json && break; sleep 1; done
+            sudo cat /var/lib/devicehaven-update/status.json
+          }
+          ask '1.2.3; touch /tmp/pwned' | grep -q "isn't a version number" || { echo "Update helper accepted a bad request"; exit 1; }
+          [ ! -e /tmp/pwned ] || { echo "Update helper ran a command from the request"; exit 1; }
+          ask '0.0.1' | grep -q "isn't newer" || { echo "Update helper would downgrade"; exit 1; }
+          sudo test ! -e /var/lib/devicehaven/update/request || { echo "Update request left behind"; exit 1; }
+          echo "Update helper: watching, refuses bad and older versions"
+
           # Locked down
           [ "$(sudo stat -c '%a %U' /var/lib/devicehaven)" = "700 devicehaven" ] || { sudo stat /var/lib/devicehaven; exit 1; }
           pgrep -u devicehaven -f /opt/devicehaven/server/DeviceHaven.Server >/dev/null || { echo "Not running as the devicehaven account"; ps aux | grep -i devicehaven; exit 1; }

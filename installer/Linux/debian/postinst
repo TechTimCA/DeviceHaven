@@ -14,6 +14,8 @@ case "$1" in
     if [ -d /run/systemd/system ]; then
       systemctl daemon-reload
       systemctl enable devicehaven-server.service >/dev/null 2>&1 || true
+      # Lets an admin update the server from the console (see /usr/lib/devicehaven/devicehaven-update).
+      systemctl enable --now devicehaven-update.path >/dev/null 2>&1 || true
       systemctl restart devicehaven-server.service
     fi
     if [ -z "$2" ]; then

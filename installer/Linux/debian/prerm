@@ -3,5 +3,6 @@ set -e
 if [ -d /run/systemd/system ] && [ "$1" = "remove" ]; then
   systemctl stop devicehaven-server.service >/dev/null 2>&1 || true
   systemctl disable devicehaven-server.service >/dev/null 2>&1 || true
+  systemctl disable --now devicehaven-update.path >/dev/null 2>&1 || true
 fi
 exit 0

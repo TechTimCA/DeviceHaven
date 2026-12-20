@@ -313,7 +313,7 @@
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
     imaging: 'Imaging overview', images: 'Images', image: 'Image', install: 'Install', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
     isos: 'Windows ISOs', drivers: 'Drivers', winupdates: 'Windows updates', imagefiles: 'Files for images', refpcs: 'Reference PCs', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
-    audit: 'Audit log', backup: 'Backup and restore', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
+    audit: 'Audit log', backup: 'Backup and restore', serverupdates: 'Server updates', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
   };
   const oldViews = { console: 'overview', messages: 'devices' };
 
@@ -326,7 +326,7 @@
     isos: 'imaging', drivers: 'imaging', winupdates: 'imaging', imagefiles: 'imaging', refpcs: 'imaging', image: 'imaging',
     apps: 'apps', app: 'apps', library: 'apps', packages: 'apps',
     security: 'security', defender: 'security', vulnerabilities: 'security', baselines: 'security',
-    approvals: 'admin', settings: 'admin', windowsapp: 'admin', people: 'admin', audit: 'admin', backup: 'admin',
+    approvals: 'admin', settings: 'admin', windowsapp: 'admin', people: 'admin', audit: 'admin', backup: 'admin', serverupdates: 'admin',
   };
   const areaNames = { home: 'Home', devices: 'Devices', apps: 'Apps', updates: 'Updates', imaging: 'Imaging', security: 'Endpoint security', reports: 'Reports', groups: 'Groups', admin: 'Administration' };
 
@@ -412,6 +412,7 @@
     if (view === 'baselines') loadBaselines();
     if (view === 'approvals') loadApprovals();
     if (view === 'backup') loadBackup();
+    if (view === 'serverupdates') loadServerUpdates();
     if (view === 'windowsapp') loadWindowsApp();
   }
 
@@ -10461,6 +10462,7 @@
     'alerts.destination_enabled': ['Resumed an alert destination', 'play'], 'alerts.destination_paused': ['Paused an alert destination', 'pause'],
     'alerts.settings_changed': ['Changed alert settings', 'bell'], 'api_key.created': ['Created an API key', 'key-round'], 'api_key.deleted': ['Deleted an API key', 'trash-2'],
     'apps.install_sent': ['Sent app installs', 'download'], 'apps.uninstall_sent': ['Sent app removals', 'trash-2'],
+    'server.update_started': ['Started a server update', 'server'], 'server.updated': ['Updated the server', 'server'], 'server.update_failed': ['A server update didn\'t finish', 'circle-alert'],
     'backup.created': ['Made a backup', 'database-backup'], 'backup.downloaded': ['Downloaded a backup', 'download'], 'backup.failed': ['A backup failed', 'circle-alert'],
     'backup.restore_started': ['Started restoring a backup', 'rotate-ccw'], 'backup.restored': ['Restored a backup', 'rotate-ccw'],
     'backup.schedule_changed': ['Changed scheduled backups', 'calendar-clock'], 'bitlocker.key_viewed': ['Viewed a BitLocker recovery key', 'eye'],
@@ -10658,6 +10660,169 @@
     };
     xhr.onerror = () => { $('rs-progress').hidden = true; toast('The upload failed.', 'error'); };
     xhr.send(file);
+  });
+
+  // ---------- Server updates ----------
+  // New DeviceHaven releases, and updating this server. The server can't install anything itself (it runs as its own
+  // account): it makes a backup, then asks the package's root helper, which downloads and checks the release, installs
+  // it and puts the old version back if the server doesn't come back. This page follows it through the restart.
+
+  const SU_STEPS = [['backup', 'Back up this server'], ['downloading', 'Download from GitHub'], ['checking', 'Check it against SHA256SUMS'],
+    ['installing', 'Install'], ['restarting', 'Restart and check the server answers']];
+  const SU_AT = { backup: 0, requested: 1, downloading: 1, checking: 2, installing: 3, restarting: 4, 'rolling-back': 4 };
+  let suTimer = null;
+  let suStatus = null;
+  let suWatching = false;
+  const suLoadedVersion = () => state.server?.version;
+
+  function showUpdateBadge(r) {
+    const on = !!r?.updateAvailable && isFullAdmin();
+    const running = r?.run && r.run.ok == null;
+    $('top-update').hidden = !on && !running;
+    $('top-update-text').textContent = running ? 'Updating the server' : `DeviceHaven ${r?.latest ?? ''} is out`;
+    $('nav-serverupdates').hidden = !on;
+    $('nav-serverupdates').textContent = on ? 'New' : '';
+  }
+
+  async function loadUpdateBadge() {
+    if (!isFullAdmin()) { $('top-update').hidden = true; return; }
+    try { showUpdateBadge(await api('server/updates')); } catch { /* shown on the page */ }
+  }
+
+  async function loadServerUpdates() {
+    if (!isFullAdmin()) return;
+    drawServerUpdates(await api('server/updates'));
+  }
+
+  function suStep(key, label, at, run) {
+    const failed = run.ok === false;
+    const i = SU_STEPS.findIndex(([k]) => k === key);
+    let cls = 'todo';
+    let ico = 'circle-dashed';
+    if (run.ok === true || i < at) { cls = 'done'; ico = 'circle-check'; }
+    else if (i === at) { cls = failed ? 'failed' : 'now'; ico = failed ? 'circle-x' : 'refresh-cw'; }
+    return el('li', { class: cls }, icon(ico), el('span', {}, label));
+  }
+
+  function drawServerUpdates(r) {
+    suStatus = r;
+    showUpdateBadge(r);
+    const run = r.run;
+    const running = run && run.ok == null;
+    $('su-releases').href = r.releasesUrl;
+    $('su-current').textContent = r.current;
+    $('su-latest').textContent = r.latest ?? '';
+    $('su-latest').hidden = $('su-arrow').hidden = !r.updateAvailable;
+    $('su-summary').textContent = running ? `Updating to ${run.version}.`
+      : r.updateAvailable ? `DeviceHaven ${r.latest} is out${r.releasesBehind > 1 ? `: ${plural(r.releasesBehind, 'release')} since yours` : ''}.`
+      : r.latest ? 'This server runs the newest version.' : 'Not checked yet.';
+    $('su-summary').className = `su-summary ${r.updateAvailable ? 'warn' : r.latest ? 'ok' : ''}`;
+    const facts = [['Running', r.current], ['Newest release', r.latest ?? '—'],
+      ['Last checked', r.checkedAt ? ago(r.checkedAt) : 'Not yet'], ['Installed as', { deb: 'Linux package (.deb)', msi: 'Windows installer (.msi)', other: 'Something else' }[r.install.method]]];
+    if (r.checkError) facts.push(['Last check', r.checkError]);
+    if (run && run.ok != null) facts.push(['Last update', `${run.ok ? 'Updated' : 'Didn\'t update'} to ${run.version}, ${ago(run.finishedAt)} by ${run.actor}`]);
+    $('su-facts').replaceChildren(...facts.flatMap(([k, v]) => [el('span', {}, k), el('span', { class: k === 'Last check' ? 'bad' : '' }, v)]));
+
+    $('su-update').disabled = !r.install.oneClick || !r.updateAvailable || !!running;
+    $('su-update').title = !r.install.oneClick ? (r.install.reason ?? '') : !r.updateAvailable ? 'Already the newest version' : running ? 'An update is under way' : '';
+    $('su-check').disabled = !!running;
+
+    // The update in progress, or how the last one went.
+    $('su-run').hidden = !run || (!running && r.current !== run.version && run.ok === true);
+    if (run) {
+      const at = run.ok === true ? SU_STEPS.length : (SU_AT[run.step] ?? (run.ok === false ? -1 : 0));
+      $('su-run-title').textContent = running ? `Updating to ${run.version}` : run.ok ? `Updated to ${run.version}` : run.step === 'rolled-back' ? `Put ${run.from} back` : `The update to ${run.version} didn't finish`;
+      $('su-steps').replaceChildren(...SU_STEPS.map(([k, label]) => suStep(k, label, at, run)));
+      $('su-run-message').textContent = run.message + (run.backup ? ` Backup: ${run.backup}.` : '');
+      $('su-run-message').className = `su-run-message ${run.ok === false ? 'bad' : run.ok ? 'ok' : ''}`;
+      $('su-run').classList.toggle('failed', run.ok === false);
+    }
+
+    // Servers that can't update themselves: how to do it by hand.
+    $('su-manual').hidden = r.install.oneClick;
+    if (!r.install.oneClick) {
+      $('su-manual-reason').textContent = r.install.reason ?? '';
+      $('su-manual-steps').replaceChildren(...r.install.steps.map((s) => el('div', { class: 'su-manual-step' },
+        el('p', {}, s.label),
+        s.command ? el('div', { class: 'su-cmd' }, el('code', {}, s.command),
+          el('button', { type: 'button', class: 'btn small ghost', title: 'Copy', 'aria-label': 'Copy the command', onclick: () => copyText(s.command, 'Command') }, icon('copy'))) : null)));
+    }
+
+    const rel = r.release;
+    $('su-notes-card').hidden = !rel;
+    if (rel) {
+      $('su-notes-title').textContent = rel.name;
+      $('su-notes-link').href = rel.url;
+      $('su-notes-when').textContent = `Published ${new Date(rel.publishedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}`;
+      $('su-notes').textContent = rel.notes || 'No notes for this release.';
+    }
+
+    clearTimeout(suTimer);
+    if (running && !suWatching) suTimer = setTimeout(watchServerUpdate, 2000);
+  }
+
+  // Follows an update: the server goes away while it restarts, then answers again on the new version.
+  async function watchServerUpdate() {
+    if (suWatching) return;
+    suWatching = true;
+    let away = false;
+    try {
+      for (let i = 0; i < 900; i++) {
+        let r = null;
+        try {
+          const res = await fetch('/api/admin/server/updates', { credentials: 'same-origin', headers: { 'X-DeviceHaven': '1' } });
+          if (res.status === 401) { startAuth(); return; }
+          if (res.ok) r = await res.json();
+        } catch { /* restarting */ }
+        if (!r) {
+          if (!away) { away = true; $('su-run-message').textContent = 'The server is restarting. This page reconnects by itself…'; $('conn').textContent = 'Reconnecting…'; $('conn').classList.add('down'); }
+        } else {
+          if (away) { away = false; $('conn').textContent = 'Connected'; $('conn').classList.remove('down'); }
+          if (location.hash.startsWith('#serverupdates')) drawServerUpdates(r); else showUpdateBadge(r);
+          if (r.run && r.run.ok != null) {
+            if (r.run.ok) {
+              toast(`DeviceHaven was updated to ${r.current}. The page reloads to load the new console.`, 'ok', true);
+              if (suLoadedVersion() && suLoadedVersion() !== r.current) setTimeout(() => location.reload(), 4000);
+            } else toast(r.run.message, 'error', true);
+            return;
+          }
+        }
+        await new Promise((ok) => { setTimeout(ok, 2000); });
+      }
+    } finally { suWatching = false; }
+  }
+
+  $('su-check').addEventListener('click', async () => {
+    $('su-check').disabled = true;
+    try {
+      const r = await api('server/updates/check', { method: 'POST' });
+      drawServerUpdates(r);
+      toast(r.checkError ? `Couldn't check: ${r.checkError}` : r.updateAvailable ? `DeviceHaven ${r.latest} is out.` : 'This server runs the newest version.', r.checkError ? 'error' : 'ok');
+    } finally { $('su-check').disabled = !!(suStatus?.run && suStatus.run.ok == null); }
+  });
+
+  $('su-update').addEventListener('click', () => {
+    const r = suStatus;
+    if (!r?.updateAvailable) return;
+    $('su-form-intro').textContent = `Update this server from ${r.current} to ${r.latest}. It takes a few minutes:`;
+    $('su-password-row').hidden = r.backupPasswordSaved;
+    $('su-password').required = !r.backupPasswordSaved;
+    $('su-password').value = '';
+    $('su-sure').checked = false;
+    openDrawer($('su-form'), `Update to ${r.latest}`);
+  });
+  $('su-cancel').addEventListener('click', () => closeDrawer());
+  $('su-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const password = $('su-password').value;
+    $('su-go').disabled = true;
+    try {
+      await api('server/updates/install', { method: 'POST', body: JSON.stringify({ backupPassword: password || null }) });
+      closeDrawer();
+      toast('Making a backup, then updating. You can stay on this page or leave it.', 'ok');
+      drawServerUpdates(await api('server/updates'));
+      watchServerUpdate();
+    } catch { /* the reason is shown */ } finally { $('su-go').disabled = false; }
   });
 
   function applyTheme(dark) {
@@ -10918,7 +11083,12 @@
     show(location.hash.slice(1) || 'overview');
     loadDevices();
     loadApprovalBadge();
-    if (!started) { started = true; setInterval(() => { if (state.me) { loadDevices(); loadApprovalBadge(); } }, 30000); }
+    loadUpdateBadge();
+    if (!started) {
+      started = true;
+      setInterval(() => { if (state.me) { loadDevices(); loadApprovalBadge(); } }, 30000);
+      setInterval(() => { if (state.me) loadUpdateBadge(); }, 30 * 60000);
+    }
   }
 
   // ---------- People & access ----------

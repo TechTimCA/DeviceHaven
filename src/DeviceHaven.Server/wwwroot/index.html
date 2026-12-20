@@ -38,6 +38,7 @@
 <symbol id="i-chevron-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6" /></symbol>
 <symbol id="i-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6" /></symbol>
 <symbol id="i-ellipsis" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1" /> <circle cx="19" cy="12" r="1" /> <circle cx="5" cy="12" r="1" /></symbol>
+<symbol id="i-arrow-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14" /> <path d="m12 5 7 7-7 7" /></symbol>
 <symbol id="i-arrow-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7" /> <path d="M12 19V5" /></symbol>
 <symbol id="i-arrow-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14" /> <path d="m19 12-7 7-7-7" /></symbol>
 <symbol id="i-skip-forward" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4v16l10-8z" /> <path d="M19 5v14" /></symbol>
@@ -224,6 +225,7 @@
     </div>
     <span class="grow"></span>
     <span class="conn" id="conn">Connected</span>
+    <a class="top-update" id="top-update" href="#serverupdates" title="A newer DeviceHaven is out" hidden><svg class="i"><use href="#i-arrow-up"/></svg><span id="top-update-text">Update available</span></a>
     <a class="btn icon ghost top-alerts" href="#alerts" aria-label="Alerts" title="Alerts"><svg class="i"><use href="#i-bell"/></svg><span id="top-alerts" class="badge warn" hidden></span></a>
     <button type="button" id="theme" class="btn icon ghost" aria-label="Switch to dark mode" title="Switch theme"><svg class="i"><use href="#i-moon"/></svg></button>
     <div class="user-menu">
@@ -322,6 +324,7 @@
           <a href="#people" data-view="people" id="nav-people" hidden><svg class="i"><use href="#i-users"/></svg><span>Technicians</span></a>
           <a href="#audit" data-view="audit" class="full-admin-only"><svg class="i"><use href="#i-scroll-text"/></svg><span>Audit log</span></a>
           <a href="#backup" data-view="backup" class="full-admin-only"><svg class="i"><use href="#i-database-backup"/></svg><span>Backup and restore</span></a>
+          <a href="#serverupdates" data-view="serverupdates" class="full-admin-only"><svg class="i"><use href="#i-server"/></svg><span>Server updates</span> <span id="nav-serverupdates" class="badge" hidden></span></a>
         </div>
       </nav>
 
@@ -2271,6 +2274,56 @@
       </section>
 
       <!-- Backup -->
+      <section id="view-serverupdates" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Server updates</h1><p>New versions of DeviceHaven, from the project's releases page on GitHub, checked every 6 hours. Updating makes a backup first, installs the new version, and puts the old one back if the server doesn't come back.</p></div>
+        </div>
+        <div class="cmdbar" id="su-cmds">
+          <button type="button" class="btn subtle" id="su-check"><svg class="i"><use href="#i-refresh-cw"/></svg>Check now</button>
+          <button type="button" class="btn subtle" id="su-update"><svg class="i"><use href="#i-download"/></svg>Update now</button>
+          <a class="btn subtle" id="su-releases" href="#" target="_blank" rel="noopener"><svg class="i"><use href="#i-external-link"/></svg>All releases</a>
+        </div>
+        <div class="su-grid">
+          <div class="card pad su-versions">
+            <h2>This server</h2>
+            <div class="su-big"><span class="su-ver" id="su-current">–</span><span class="su-arrow" id="su-arrow" hidden><svg class="i"><use href="#i-arrow-right"/></svg></span><span class="su-ver new" id="su-latest" hidden></span></div>
+            <p id="su-summary" class="su-summary"></p>
+            <div class="kv-list" id="su-facts"></div>
+          </div>
+          <div class="card pad su-run" id="su-run" hidden>
+            <h2 id="su-run-title">Updating</h2>
+            <ol class="su-steps" id="su-steps"></ol>
+            <p id="su-run-message" class="su-run-message"></p>
+          </div>
+          <div class="card pad su-manual" id="su-manual" hidden>
+            <h2>How to update this server</h2>
+            <p id="su-manual-reason"></p>
+            <div id="su-manual-steps"></div>
+          </div>
+        </div>
+        <div class="card pad su-notes-card" id="su-notes-card" hidden>
+          <div class="su-notes-head"><h2 id="su-notes-title">Release notes</h2><a id="su-notes-link" href="#" target="_blank" rel="noopener">See it on GitHub</a></div>
+          <p class="muted small" id="su-notes-when"></p>
+          <pre class="su-notes" id="su-notes"></pre>
+        </div>
+        <form class="dest-form full-admin-only" id="su-form" hidden>
+          <p id="su-form-intro"></p>
+          <ol class="su-form-list">
+            <li>A backup of this server is made first and kept in <b>Backup and restore</b>.</li>
+            <li>The new version is downloaded from GitHub and checked against the release's SHA-256 list.</li>
+            <li>It's installed and the server restarts. PCs reconnect by themselves, and this page reconnects too.</li>
+            <li>If the server doesn't come back within a minute, the old version is put back.</li>
+          </ol>
+          <label id="su-password-row">Password for the backup <input type="password" id="su-password" minlength="12" maxlength="256" autocomplete="new-password">
+            <small id="su-password-hint">At least 12 characters. You need it to restore the backup, so keep it in a password manager.</small></label>
+          <label class="check"><input type="checkbox" id="su-sure" required> I understand the console and PCs lose the server for about a minute.</label>
+          <div class="row-actions left">
+            <button class="btn primary" type="submit" id="su-go"><svg class="i"><use href="#i-download"/></svg>Back up and update</button>
+            <button class="btn" type="button" id="su-cancel">Cancel</button>
+          </div>
+        </form>
+      </section>
+
       <section id="view-backup" class="view" hidden>
         <div class="page-head">
           <div><h1>Backup and restore</h1><p>An encrypted copy of this server: devices, settings, history, BitLocker keys, admin passwords and the certificate agents trust. Windows images and ISOs aren't included.</p></div>

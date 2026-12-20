@@ -1,0 +1,102 @@
+#!/bin/sh
+# Installs a DeviceHaven Server update that an admin asked for in the console, then checks the server
+# comes back. Started by devicehaven-update.path, as root, when the server writes the version it wants
+# to /var/lib/devicehaven/update/request.
+#
+# The request comes from the less trusted service account, so the only thing taken from it is a version
+# number. This script downloads that release itself, from the project's GitHub releases page only,
+# checks it against the release's SHA256SUMS, and installs it only if it's newer than what's installed.
+# If the server doesn't come back healthy within a minute, it puts the previous version back.
+set -u
+REPO=TechTimCA/DeviceHaven
+REQUEST=/var/lib/devicehaven/update/request
+STATE_DIR=/var/lib/devicehaven-update
+STATUS=$STATE_DIR/status.json
+PACKAGE=devicehaven-server
+
+install -d -m 0755 -o root -g root "$STATE_DIR"
+
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+json() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000-\037'; }
+# status <step> <message> [ok]: what the console shows while it works, and the outcome afterwards.
+status() {
+  tmp=$STATUS.tmp
+  printf '{"version":"%s","from":"%s","step":"%s","message":"%s","ok":%s,"at":"%s"}\n' \
+    "$(json "${TARGET:-}")" "$(json "${CURRENT:-}")" "$1" "$(json "$2")" "${3:-null}" "$(now)" > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$STATUS"
+}
+fail() { status failed "$1" false; cleanup; exit 1; }
+cleanup() { [ -n "${WORK:-}" ] && rm -rf "$WORK"; return 0; }
+
+# Take the request (only its first line, only a version number) and remove it, so it runs once.
+[ -f "$REQUEST" ] && [ ! -L "$REQUEST" ] || { rm -f "$REQUEST"; exit 0; }
+TARGET=$(head -c 32 "$REQUEST" | head -n 1 | tr -d '\r\n ')
+rm -f "$REQUEST"
+CURRENT=$(dpkg-query -W -f='${Version}' "$PACKAGE" 2>/dev/null || true)
+echo "$TARGET" | grep -Eq '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}$' || { TARGET=""; fail "The update asked for isn't a version number."; }
+[ -n "$CURRENT" ] || fail "DeviceHaven Server isn't installed from the .deb package, so it can't update itself."
+dpkg --compare-versions "$TARGET" gt "$CURRENT" || fail "$TARGET isn't newer than the installed $CURRENT."
+ARCH=$(dpkg --print-architecture)
+[ "$ARCH" = amd64 ] || fail "Releases have a package for amd64 only; this server is $ARCH."
+
+WORK=$(mktemp -d /var/tmp/devicehaven-update.XXXXXX) || fail "Couldn't make a working folder."
+chmod 0700 "$WORK"
+
+# fetch <version> <dest>: the release's package, checked against that release's SHA256SUMS.
+fetch() {
+  base="https://github.com/$REPO/releases/download/v$1"
+  name="${PACKAGE}_$1_$ARCH.deb"
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-time 120 -o "$WORK/SHA256SUMS-$1" "$base/SHA256SUMS" || return 1
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-time 900 -o "$2" "$base/$name" || return 1
+  want=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1 }' "$WORK/SHA256SUMS-$1" | head -n 1)
+  got=$(sha256sum "$2" | cut -d' ' -f1)
+  [ -n "$want" ] && [ "$want" = "$got" ] || return 2
+  [ "$(dpkg-deb -f "$2" Package)" = "$PACKAGE" ] && [ "$(dpkg-deb -f "$2" Version)" = "$1" ] || return 2
+}
+
+status downloading "Downloading DeviceHaven $TARGET from GitHub."
+fetch "$TARGET" "$WORK/new.deb"; rc=$?
+[ $rc -eq 2 ] && fail "The download of $TARGET didn't match the release's SHA256SUMS, so it wasn't installed."
+[ $rc -ne 0 ] && fail "Couldn't download $TARGET from GitHub. Check the server can reach github.com."
+status checking "Checked $TARGET against the release's SHA256SUMS. Getting $CURRENT too, to go back to if needed."
+ROLLBACK=""
+if fetch "$CURRENT" "$WORK/old.deb"; then ROLLBACK="$WORK/old.deb"; fi
+
+PORT=$(sed -n 's/.*"Port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /etc/devicehaven/server.json 2>/dev/null | head -n 1)
+PORT=${PORT:-8443}
+healthy() {
+  i=0
+  while [ $i -lt 30 ]; do
+    if systemctl is-active --quiet devicehaven-server.service &&
+       [ "$(curl -sk --noproxy '*' --max-time 3 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$PORT/api/health")" = 200 ]; then
+      return 0
+    fi
+    sleep 2; i=$((i + 1))
+  done
+  return 1
+}
+apt_install() {
+  DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none \
+    apt-get -o DPkg::Lock::Timeout=300 install -y -q --allow-downgrades "$1" >"$WORK/apt.log" 2>&1
+}
+
+status installing "Installing $TARGET. The server restarts; the console reconnects by itself."
+if apt_install "$WORK/new.deb"; then
+  status restarting "Installed $TARGET. Waiting for the server to answer."
+  if healthy; then
+    status done "Updated from $CURRENT to $TARGET." true
+    cleanup; exit 0
+  fi
+  WHY="$TARGET was installed but the server didn't answer within a minute."
+else
+  WHY="Installing $TARGET failed: $(tail -n 3 "$WORK/apt.log" | tr '\n' ' ')"
+fi
+
+[ -n "$ROLLBACK" ] || fail "$WHY $CURRENT couldn't be downloaded to go back to. Restore the backup made before the update, or reinstall $CURRENT."
+status rolling-back "$WHY Putting $CURRENT back."
+if apt_install "$ROLLBACK" && healthy; then
+  status rolled-back "$WHY $CURRENT is back and running. Nothing was lost; the backup made before the update is in Backup and restore." false
+  cleanup; exit 1
+fi
+fail "$WHY Putting $CURRENT back didn't work either. Restore the backup made before the update (sudo devicehaven-server restore)."

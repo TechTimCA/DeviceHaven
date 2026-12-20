@@ -1,0 +1,9 @@
+[Unit]
+Description=DeviceHaven Server: install an update asked for in the console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/devicehaven/devicehaven-update
+TimeoutStartSec=30min

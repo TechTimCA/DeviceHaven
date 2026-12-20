@@ -74,6 +74,9 @@ public sealed class ServerOptions
     /// </summary>
     public bool VulnerabilityFeeds { get; set; } = true;
 
+    /// <summary>Looks for a new DeviceHaven release on GitHub every 6 hours. Tests switch it off.</summary>
+    public bool UpdateChecks { get; set; } = true;
+
     public string ResolveDataDirectory()
     {
         var dir = DataDirectory;
