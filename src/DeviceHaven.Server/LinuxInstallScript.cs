@@ -6,7 +6,8 @@ namespace DeviceHaven.Server;
 
 /// <summary>
 /// The shell script behind the one-line Linux install:
-///   curl -fsSk --pinnedpubkey sha256//... https://server:8443/api/agent/install/linux.sh | sudo sh -s -- --code CODE
+///   curl -fsSk --pinnedpubkey sha256//... https://server:8443/api/agent/install/linux.sh | $(command -v sudo) sh -s -- --code CODE
+/// "$(command -v sudo)" is sudo where there is one and nothing where there isn't (Proxmox, containers: already root).
 /// The pin makes curl refuse any server but this one, and the script checks the agent it downloads against
 /// the checksum written into it, so nothing can be swapped on the way. Plain POSIX sh: works with bash, dash and busybox.
 /// </summary>
@@ -16,7 +17,7 @@ public static partial class LinuxInstallScript
 
     /// <summary>The curl line people paste on a Linux computer.</summary>
     public static string Command(string serverUrl, string pin, string code) =>
-        $"curl -fsSk --pinnedpubkey {pin} {serverUrl.TrimEnd('/')}/api/agent/install/linux.sh | sudo sh -s -- --code {code}";
+        $"curl -fsSk --pinnedpubkey {pin} {serverUrl.TrimEnd('/')}/api/agent/install/linux.sh | $(command -v sudo) sh -s -- --code {code}";
 
     /// <summary>The script, or null when the values aren't safe to write into it.</summary>
     public static string? Build(string serverUrl, string fingerprint, string pin, string version, IReadOnlyDictionary<string, string> sha256ByRuntime)
@@ -80,7 +81,7 @@ public static partial class LinuxInstallScript
         case "$ALLOW" in ''|0|1) ;; *) fail "--allow-scripts takes 0 or 1." ;; esac
 
         [ "$(uname -s)" = Linux ] || fail "This installer is for Linux."
-        [ "$(id -u)" -eq 0 ] || fail "This needs root. Run it again with sudo before sh: ... | sudo sh -s -- --code CODE"
+        [ "$(id -u)" -eq 0 ] || fail "This needs root. Sign in as root, or install sudo, and run it again."
         if [ -z "$CODE" ] && [ ! -f "$DATA/agent.json" ]; then
           fail "Add --code with an enrolment code from the console (Devices > Add devices)."
         fi

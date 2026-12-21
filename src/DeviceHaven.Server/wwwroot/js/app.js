@@ -2847,8 +2847,8 @@
     ];
     const linuxSteps = (intro) => [el('p', {}, intro),
       el('p', {}, `Make a code on `, el('strong', {}, 'Add devices'), ', copy the command under Linux computers, and paste it in a terminal on it. It looks like this; the real one, with your code and server filled in, is shown once the code is made:'),
-      el('pre', { class: 'wrap' }, 'curl -fsSk --pinnedpubkey sha256//<key> https://<your server>/api/agent/install/linux.sh | sudo sh -s -- --code <code>'),
-      el('p', { class: 'muted small' }, 'Signed in as root (a Proxmox shell, or pct enter <ID> for a container)? Leave out sudo.')];
+      el('pre', { class: 'wrap' }, 'curl -fsSk --pinnedpubkey sha256//<key> https://<your server>/api/agent/install/linux.sh | $(command -v sudo) sh -s -- --code <code>'),
+      el('p', { class: 'muted small' }, 'Paste it as it is, as root (a Proxmox shell, or pct enter <ID> for a container) or as a user with sudo.')];
     const other = {
       linux: linuxSteps(`${name} looks like a Linux computer (it answers on SSH). Install the DeviceHaven agent for Linux on it with an enrolment code.`),
       proxmox: [el('p', {}, `${name} is a Proxmox host (its web console answers on port 8006, at `, el('a', { href: `https://${d.ip}:8006`, target: '_blank', rel: 'noopener' }, `https://${d.ip}:8006`), ').'),

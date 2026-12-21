@@ -182,7 +182,7 @@ public sealed class LinuxInstallTests : IDisposable
         using var admin = _factory.CreateAdminClient();
         var code = (await (await admin.PostAsJsonAsync("/api/admin/enrollment-codes", new { validHours = 1 })).Content.ReadFromJsonAsync<EnrollmentCodeResponse>())!;
         var certs = _factory.Services.GetRequiredService<Security.CertificateProvider>();
-        Assert.Matches(@"^curl -fsSk --pinnedpubkey sha256//[A-Za-z0-9+/]{43}= https://\S+/api/agent/install/linux\.sh \| sudo sh -s -- --code [A-Z0-9-]+$", code.LinuxInstallCommand);
+        Assert.Matches(@"^curl -fsSk --pinnedpubkey sha256//[A-Za-z0-9+/]{43}= https://\S+/api/agent/install/linux\.sh \| \$\(command -v sudo\) sh -s -- --code [A-Z0-9-]+$", code.LinuxInstallCommand);
         Assert.Contains(certs.PublicKeyPin, code.LinuxInstallCommand);
         Assert.EndsWith(code.Code, code.LinuxInstallCommand);
 

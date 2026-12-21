@@ -579,7 +579,7 @@
               </div>
               <ul class="muted small tight">
                 <li>Works on Ubuntu, Debian, Raspberry Pi OS, Fedora, Rocky, Alma, Arch, openSUSE, Alpine and Proxmox: 64-bit Intel, AMD and ARM, with systemd or OpenRC.</li>
-                <li>Already signed in as root (as in a Proxmox shell or a container)? Leave out <code>sudo</code>.</li>
+                <li>Works as root (a Proxmox shell, or <code>pct enter</code> for a container) and as a normal user with sudo: the command uses sudo only where there is one.</li>
                 <li>No curl yet? <code>sudo apt install curl</code>, <code>sudo dnf install curl</code> or <code>apk add curl</code>.</li>
                 <li>To take it off again: <code>sudo devicehaven-agent uninstall</code>.</li>
               </ul>
