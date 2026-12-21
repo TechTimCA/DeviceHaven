@@ -414,7 +414,9 @@ public static class ScriptLibrary
                 $bai = Get-CimInstance -Namespace root\dcim\sysman\biosattributes -ClassName BIOSAttributeInterface -ErrorAction SilentlyContinue
                 if (-not $bai) { 'BIOS: Dell BIOS WMI not available on this model; use Dell Command | Configure'; $failed = $true }
                 else {
+                    $names = @(Get-CimInstance -Namespace root\dcim\sysman\biosattributes -ClassName EnumerationAttribute -ErrorAction SilentlyContinue | ForEach-Object { $_.AttributeName })
                     foreach ($s in @(@('WakeOnLan', 'LanOnly'), @('DeepSleepCtrl', 'Disabled'))) {
+                        if ($names -and $names -notcontains $s[0]) { "BIOS $($s[0]): not on this model, skipped"; continue }
                         $r = Invoke-CimMethod -InputObject $bai -MethodName SetAttribute -Arguments @{ SecType = [uint32]0; SecHndCount = [uint32]0; SecHandle = [byte[]]@(); AttributeName = $s[0]; AttributeValue = $s[1] } -ErrorAction SilentlyContinue
                         $code = if ($r) { $r.Status } else { 'no answer' }
                         $text = switch ("$code") { '0' { 'done' } '2' { 'not on this model' } '3' { 'BIOS password needed' } default { "failed ($code)" } }
@@ -439,7 +441,9 @@ public static class ScriptLibrary
             foreach ($n in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.MediaType -eq '802.3' })) {
                 Set-NetAdapterPowerManagement -Name $n.Name -WakeOnMagicPacket Enabled -ErrorAction SilentlyContinue
                 Set-NetAdapterAdvancedProperty -Name $n.Name -DisplayName 'Wake on Magic Packet' -DisplayValue 'Enabled' -ErrorAction SilentlyContinue
-                "Network $($n.Name): magic packet wake on"
+                $now = (Get-NetAdapterPowerManagement -Name $n.Name -ErrorAction SilentlyContinue).WakeOnMagicPacket
+                if ("$now" -eq 'Enabled') { "Network $($n.Name): magic packet wake on" }
+                else { "Network $($n.Name): magic packet wake is still $(if ($now) { $now } else { 'unknown' }); check the network driver"; $failed = $true }
             }
             Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -Type DWord
             'Fast Startup: off'
