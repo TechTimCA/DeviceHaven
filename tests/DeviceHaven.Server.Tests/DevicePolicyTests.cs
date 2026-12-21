@@ -841,7 +841,7 @@ public sealed class DevicePolicyTests : IDisposable
         }
         finally
         {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            new Database(folder).ClosePool();
             try { Directory.Delete(folder, recursive: true); } catch (IOException) { }
         }
     }

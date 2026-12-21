@@ -63,7 +63,7 @@ to do, and your data never leaves your network.**
 Every release is built by GitHub from this repository, and you can prove it.
 
 - `SHA256SUMS` on the release lists every file's hash. The server and the Proxmox script check it before installing.
-- From v0.13.159, each file also has a build attestation: a statement signed by GitHub that this exact file was built
+- From v0.13.160, each file also has a build attestation: a statement signed by GitHub that this exact file was built
   by this repository's workflow, and from which commit. With the [GitHub CLI](https://cli.github.com):
   `gh attestation verify DeviceHaven-Server.msi --repo TechTimCA/DeviceHaven`
 

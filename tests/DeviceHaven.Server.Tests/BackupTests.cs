@@ -141,6 +141,29 @@ public sealed class BackupTests : IDisposable
     }
 
     [Fact]
+    public async Task Two_backups_in_the_same_minute_dont_write_over_each_other()
+    {
+        using var factory = new TestServerFactory();
+        using var admin = factory.CreateAdminClient();
+        await admin.GetAsync("/api/admin/server");   // makes the certificate, as listening does on a real server
+        var folder = Path.Combine(factory.DataDirectory, "saved");
+        await admin.PutAsJsonAsync("/api/admin/backup/schedule", new { enabled = false, folder, hour = 3, keep = 5, includePackages = false, password = Password });
+        var made = await Task.WhenAll(Enumerable.Range(0, 3).Select(async _ =>
+        {
+            var r = await admin.PostAsync("/api/admin/backup/run", null);
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+            return (await r.Content.ReadFromJsonAsync<BackupFile>())!.Name;
+        }));
+        Assert.Equal(3, made.Distinct().Count());
+        Assert.Equal(3, Directory.GetFiles(folder).Length);
+        foreach (var name in made)
+        {
+            var test = await (await admin.PostAsJsonAsync($"/api/admin/backup/files/{name}/test", new { })).Content.ReadFromJsonAsync<BackupTest>();
+            Assert.True(test!.Ok, test.Message);
+        }
+    }
+
+    [Fact]
     public async Task A_saved_backup_can_be_tested_without_touching_the_server()
     {
         using var factory = new TestServerFactory();

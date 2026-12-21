@@ -72,7 +72,6 @@ public sealed partial class AppLibrary(string folder, IHttpClientFactory httpFac
                 entry.ExtractToFile(fresh, overwrite: true);
             }
             File.Delete(msix);
-            SqliteConnection.ClearAllPools();
             File.Move(fresh, IndexPath, overwrite: true);
             log.LogInformation("App library updated");
             return null;
@@ -85,9 +84,10 @@ public sealed partial class AppLibrary(string folder, IHttpClientFactory httpFac
         finally { _refresh.Release(); }
     }
 
+    // Not pooled, so nothing keeps the old list open when a new one takes its place.
     private SqliteConnection Open()
     {
-        var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = IndexPath, Mode = SqliteOpenMode.ReadOnly }.ToString());
+        var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = IndexPath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
         c.Open();
         return c;
     }

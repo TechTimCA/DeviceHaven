@@ -25,9 +25,22 @@ public sealed class Database
         }.ToString();
     }
 
-    public SqliteConnection Open()
+    public SqliteConnection Open() => Open(_connectionString);
+
+    /// <summary>A connection that shares nothing with the others and is really closed afterwards, for copying the database.</summary>
+    public SqliteConnection OpenAlone() =>
+        Open(new SqliteConnectionStringBuilder(_connectionString) { Cache = SqliteCacheMode.Private, Pooling = false }.ToString());
+
+    /// <summary>Closes this database's idle connections, so its files can be replaced or deleted. Only while nothing uses it.</summary>
+    public void ClosePool()
     {
-        var connection = new SqliteConnection(_connectionString);
+        using var c = new SqliteConnection(_connectionString);
+        SqliteConnection.ClearPool(c);
+    }
+
+    private static SqliteConnection Open(string connectionString)
+    {
+        var connection = new SqliteConnection(connectionString);
         connection.Open();
         using var pragma = connection.CreateCommand();
         pragma.CommandText = "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;";

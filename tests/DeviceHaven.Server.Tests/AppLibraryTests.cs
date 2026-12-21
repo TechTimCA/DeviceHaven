@@ -29,7 +29,7 @@ public sealed class AppLibraryTests : IDisposable
     internal static void MakeIndex(string path, params (string Id, string Name, string Version)[] apps)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        using var c = new SqliteConnection($"Data Source={path}");
+        using var c = new SqliteConnection($"Data Source={path};Pooling=False");
         c.Open();
         using (var cmd = c.CreateCommand())
         {
@@ -63,13 +63,12 @@ public sealed class AppLibraryTests : IDisposable
             cmd.ExecuteNonQuery();
             n += 10;
         }
-        SqliteConnection.ClearAllPools();
     }
 
     // Tags, as winget keeps them: one list per manifest.
     internal static void AddTags(string path, params (string Id, string[] Tags)[] apps)
     {
-        using var c = new SqliteConnection($"Data Source={path}");
+        using var c = new SqliteConnection($"Data Source={path};Pooling=False");
         c.Open();
         using (var cmd = c.CreateCommand())
         {
@@ -88,7 +87,6 @@ public sealed class AppLibraryTests : IDisposable
                 cmd.Parameters.AddWithValue("$id", id);
                 cmd.ExecuteNonQuery();
             }
-        SqliteConnection.ClearAllPools();
     }
 
     [Fact]
