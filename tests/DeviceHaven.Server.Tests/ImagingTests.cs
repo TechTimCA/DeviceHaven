@@ -1976,7 +1976,7 @@ public sealed class ImagingTests : IDisposable
             .Select(c => JsonSerializer.Deserialize(c.PayloadJson!, ProtocolJson.Default.ScriptPayload)!.Body).ToList();
         Assert.Contains(scripts, b => b.Contains("/VERYSILENT", StringComparison.Ordinal) && b.Contains("tp_t14_gen5_w11_24h2.exe", StringComparison.Ordinal));
         Assert.Contains(scripts, b => b.Contains("/s /e /f", StringComparison.Ordinal) && b.Contains("sp150001.exe", StringComparison.Ordinal));
-        var dellScript = scripts.Single(b => b.Contains("A12", StringComparison.Ordinal));
+        var dellScript = scripts.Single(b => b.Contains("_A12.exe", StringComparison.Ordinal));
         jobId = jobs.Single(j => j.GetProperty("vendor").GetString() == "Dell").GetProperty("id").GetGuid();
         token = System.Text.RegularExpressions.Regex.Match(dellScript, @"\$token = '([0-9A-F]{64})'").Groups[1].Value;
         Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Put, "pack", new ByteArrayContent(ZipOf("e1d2.inf")), token)).StatusCode);

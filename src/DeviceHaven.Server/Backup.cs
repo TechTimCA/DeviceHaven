@@ -63,14 +63,15 @@ public sealed class BackupService(string dataDirectory, Store store, TimeProvide
             {
                 // A consistent copy of the database while the server keeps running.
                 var dbCopy = Path.Combine(work, "devicehaven.db");
-                using (var c = store.Db.Open())
+                // On a connection of its own that really closes. Never ClearAllPools() here: closing pooled connections
+                // while others open and copy can deadlock inside SQLite, and then the whole server stands still.
+                using (var c = store.Db.OpenAlone())
                 using (var cmd = c.CreateCommand())
                 {
                     cmd.CommandText = "VACUUM INTO $p";
                     cmd.Parameters.AddWithValue("$p", dbCopy);
                     cmd.ExecuteNonQuery();
                 }
-                SqliteConnection.ClearAllPools();
                 zip.CreateEntryFromFile(dbCopy, "devicehaven.db", CompressionLevel.Optimal);
 
                 foreach (var name in new[] { "server-cert.pfx", "server-cert.key" })
@@ -375,7 +376,7 @@ public sealed class BackupService(string dataDirectory, Store store, TimeProvide
     {
         var pending = Path.Combine(dataDirectory, PendingFolder);
         if (!Directory.Exists(pending) || !File.Exists(Path.Combine(pending, "devicehaven.db"))) return null;
-        SqliteConnection.ClearAllPools();   // nothing may keep the old database open
+        new Database(dataDirectory).ClosePool();   // nothing may keep the old database open
         var aside = Path.Combine(dataDirectory, "before-restore-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
         Directory.CreateDirectory(aside);
         foreach (var name in new[] { "devicehaven.db", "devicehaven.db-wal", "devicehaven.db-shm", "server-cert.pfx", "server-cert.key" })
@@ -448,17 +449,31 @@ public sealed class BackupService(string dataDirectory, Store store, TimeProvide
     /// <summary>Makes a backup into the folder and removes the oldest ones beyond the number to keep.</summary>
     public async Task<BackupFile> RunScheduledAsync(BackupSchedule schedule, string password, CancellationToken ct)
     {
-        var folder = FolderFor(schedule);
-        Directory.CreateDirectory(folder);
-        var name = $"DeviceHaven-{time.GetLocalNow():yyyy-MM-dd-HHmm}{Extension}";
-        var path = Path.Combine(folder, name);
-        await using (var file = File.Create(path + ".tmp")) await CreateAsync(file, password, schedule.IncludePackages, ct);
-        File.Move(path + ".tmp", path, overwrite: true);
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        foreach (var old in List(schedule).Skip(schedule.Keep)) File.Delete(Path.Combine(folder, old.Name));
-        var info = new FileInfo(path);
-        return new BackupFile(name, info.Length, time.GetUtcNow());
+        // One at a time: "Back up now" and the scheduled one can come in the same minute.
+        while (Interlocked.CompareExchange(ref _running, 1, 0) != 0) await Task.Delay(100, ct);
+        try
+        {
+            var folder = FolderFor(schedule);
+            Directory.CreateDirectory(folder);
+            var stamp = $"DeviceHaven-{time.GetLocalNow():yyyy-MM-dd-HHmm}";
+            var name = stamp + Extension;
+            // Never over one made this minute: it may be being tested or downloaded.
+            for (var n = 2; File.Exists(Path.Combine(folder, name)); n++) name = $"{stamp}-{n}{Extension}";
+            var path = Path.Combine(folder, name);
+            await using (var file = File.Create(path + ".tmp")) await CreateAsync(file, password, schedule.IncludePackages, ct);
+            File.Move(path + ".tmp", path);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            foreach (var old in List(schedule).Where(b => b.Name != name).Skip(schedule.Keep - 1))
+            {
+                try { File.Delete(Path.Combine(folder, old.Name)); }
+                catch (IOException) { }   // in use on Windows: the next backup deletes it
+            }
+            return new BackupFile(name, new FileInfo(path).Length, time.GetUtcNow());
+        }
+        finally { Volatile.Write(ref _running, 0); }
     }
+
+    private int _running;
 }
 
 [System.Text.Json.Serialization.JsonSourceGenerationOptions(PropertyNamingPolicy = System.Text.Json.Serialization.JsonKnownNamingPolicy.CamelCase)]
