@@ -379,6 +379,72 @@ public static class ScriptLibrary
             w32tm /resync /force | Out-String
             w32tm /query /status | Out-String
             """, 120, Changes: true),
+
+        // ---------- Wake on LAN ----------
+        new("wol-status", "Wake on LAN", "Wake on LAN status",
+            "Shows whether this PC can be woken over the network: the BIOS setting (Dell and HP), the network adapter and Fast Startup.", """
+            $maker = (Get-CimInstance Win32_ComputerSystem).Manufacturer
+            "Maker: $maker"
+            if ($maker -match 'Dell') {
+                $attrs = Get-CimInstance -Namespace root\dcim\sysman\biosattributes -ClassName EnumerationAttribute -ErrorAction SilentlyContinue
+                if ($attrs) {
+                    foreach ($n in 'WakeOnLan', 'DeepSleepCtrl') { $a = $attrs | Where-Object AttributeName -eq $n; if ($a) { "BIOS $n = $($a.CurrentValue)" } }
+                } else { 'BIOS: Dell BIOS WMI not available on this model (older than about 2018)' }
+            } elseif ($maker -match 'HP|Hewlett') {
+                $set = Get-CimInstance -Namespace root\HP\InstrumentedBIOS -ClassName HP_BIOSEnumeration -ErrorAction SilentlyContinue
+                if ($set) {
+                    foreach ($n in 'Wake On LAN', 'S4/S5 Max Power Savings', 'S5 Maximum Power Savings') { $s = $set | Where-Object Name -eq $n; if ($s) { "BIOS $n = $($s.CurrentValue)" } }
+                } else { 'BIOS: HP BIOS WMI not available' }
+            } else { 'BIOS: only Dell and HP can be read from Windows' }
+            $wired = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.MediaType -eq '802.3' })
+            if (-not $wired) { 'Network: no wired adapter found' }
+            foreach ($n in $wired) {
+                $pm = Get-NetAdapterPowerManagement -Name $n.Name -ErrorAction SilentlyContinue
+                "Network $($n.Name): magic packet wake = $(if ($pm) { $pm.WakeOnMagicPacket } else { 'unknown' })"
+            }
+            $hb = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction SilentlyContinue).HiberbootEnabled
+            "Fast Startup: $(if ($hb -eq 0) { 'off (good)' } else { 'on (can stop waking from shut down)' })"
+            """, 60, Quick: true),
+
+        new("wol-enable", "Wake on LAN", "Turn on Wake on LAN",
+            "Turns on Wake on LAN in the BIOS (Dell and HP, no BIOS password), lets wired adapters wake the PC and turns off Fast Startup. BIOS changes apply after a restart.", """
+            $maker = (Get-CimInstance Win32_ComputerSystem).Manufacturer
+            $failed = $false
+            if ($maker -match 'Dell') {
+                $bai = Get-CimInstance -Namespace root\dcim\sysman\biosattributes -ClassName BIOSAttributeInterface -ErrorAction SilentlyContinue
+                if (-not $bai) { 'BIOS: Dell BIOS WMI not available on this model; use Dell Command | Configure'; $failed = $true }
+                else {
+                    foreach ($s in @(@('WakeOnLan', 'LanOnly'), @('DeepSleepCtrl', 'Disabled'))) {
+                        $r = Invoke-CimMethod -InputObject $bai -MethodName SetAttribute -Arguments @{ SecType = [uint32]0; SecHndCount = [uint32]0; SecHandle = [byte[]]@(); AttributeName = $s[0]; AttributeValue = $s[1] } -ErrorAction SilentlyContinue
+                        $code = if ($r) { $r.Status } else { 'no answer' }
+                        $text = switch ("$code") { '0' { 'done' } '2' { 'not on this model' } '3' { 'BIOS password needed' } default { "failed ($code)" } }
+                        "BIOS $($s[0]) = $($s[1]): $text"
+                        if ("$code" -notin '0', '2') { $failed = $true }
+                    }
+                }
+            } elseif ($maker -match 'HP|Hewlett') {
+                $bios = Get-WmiObject -Namespace root\HP\InstrumentedBIOS -Class HP_BIOSSettingInterface -ErrorAction SilentlyContinue
+                if (-not $bios) { 'BIOS: HP BIOS WMI not available'; $failed = $true }
+                else {
+                    $names = @(Get-WmiObject -Namespace root\HP\InstrumentedBIOS -Class HP_BIOSEnumeration | ForEach-Object { $_.Name })
+                    foreach ($s in @(@('Wake On LAN', 'Boot to Hard Drive'), @('S4/S5 Max Power Savings', 'Disable'), @('S5 Maximum Power Savings', 'Disable'))) {
+                        if ($names -notcontains $s[0]) { continue }
+                        $code = $bios.SetBIOSSetting($s[0], $s[1], '').Return
+                        $text = switch ("$code") { '0' { 'done' } '6' { 'BIOS password needed' } default { "failed ($code)" } }
+                        "BIOS $($s[0]) = $($s[1]): $text"
+                        if ("$code" -ne '0') { $failed = $true }
+                    }
+                }
+            } else { "BIOS: skipped ($maker); turn Wake on LAN on in its BIOS setup" }
+            foreach ($n in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.MediaType -eq '802.3' })) {
+                Set-NetAdapterPowerManagement -Name $n.Name -WakeOnMagicPacket Enabled -ErrorAction SilentlyContinue
+                Set-NetAdapterAdvancedProperty -Name $n.Name -DisplayName 'Wake on Magic Packet' -DisplayValue 'Enabled' -ErrorAction SilentlyContinue
+                "Network $($n.Name): magic packet wake on"
+            }
+            Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -Type DWord
+            'Fast Startup: off'
+            if ($failed) { exit 1 }
+            """, 120, Changes: true, NeedsRestart: true),
     ];
 
     public static LibraryScript? Find(string id) => Items.FirstOrDefault(s => s.Id == id);
