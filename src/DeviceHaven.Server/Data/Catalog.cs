@@ -255,12 +255,12 @@ public sealed partial class Store
         using var cmd = c.CreateCommand();
         cmd.CommandText = "SELECT value FROM settings WHERE key = $k";
         cmd.Parameters.AddWithValue("$k", AgentUpdateModeKey);
-        return cmd.ExecuteScalar() as string == "manual" ? "manual" : "auto";
+        return cmd.ExecuteScalar() is string and (AgentUpdateModes.Manual or AgentUpdateModes.Staged) and var mode ? mode : AgentUpdateModes.Automatic;
     }
 
     public void SetAgentUpdateMode(string mode) =>
         Execute("INSERT INTO settings (key, value) VALUES ($k, $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            ("$k", AgentUpdateModeKey), ("$v", mode == "manual" ? "manual" : "auto"));
+            ("$k", AgentUpdateModeKey), ("$v", mode is AgentUpdateModes.Manual or AgentUpdateModes.Staged ? mode : AgentUpdateModes.Automatic));
 
     public bool AgentUpdateRequested(Guid deviceId)
     {

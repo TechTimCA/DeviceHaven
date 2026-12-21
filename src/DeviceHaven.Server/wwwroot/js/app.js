@@ -310,7 +310,7 @@
 
   const titles = {
     overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', discovery: 'Network discovery', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
-    packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
+    packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', rollouts: 'Staged rollouts', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
     imaging: 'Imaging overview', images: 'Images', image: 'Image', install: 'Install', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
     isos: 'Windows ISOs', drivers: 'Drivers', winupdates: 'Windows updates', imagefiles: 'Files for images', refpcs: 'Reference PCs', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
     audit: 'Audit log', backup: 'Backup and restore', serverupdates: 'Server updates', defender: 'Defender', vulnerabilities: 'Vulnerabilities', approvals: 'Approvals', baselines: 'Security baselines',
@@ -321,7 +321,7 @@
   const areaOf = {
     overview: 'home', reports: 'reports', groups: 'groups',
     devices: 'devices', alerts: 'devices', discovery: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', rings: 'updates',
-    schedules: 'devices', automations: 'devices', add: 'devices',
+    schedules: 'devices', automations: 'devices', rollouts: 'devices', add: 'devices',
     imaging: 'imaging', images: 'imaging', install: 'imaging', netboot: 'imaging', usbdrives: 'imaging', prestaged: 'imaging', installs: 'imaging', netstarts: 'imaging',
     isos: 'imaging', drivers: 'imaging', winupdates: 'imaging', imagefiles: 'imaging', refpcs: 'imaging', image: 'imaging',
     apps: 'apps', app: 'apps', library: 'apps', packages: 'apps',
@@ -383,6 +383,7 @@
     if (view === 'settings') { fillSettings(); loadAgentUpdates().catch(() => {}); }
     if (view === 'updates') loadUpdates();
     if (view === 'rings') loadRings();
+    if (view === 'rollouts') loadRollouts();
     if (view === 'patching') loadPatching();
     if (view === 'quality') loadQuality(hash.includes('/') ? hash.slice(hash.indexOf('/') + 1) : '');
     if (view !== 'ring') ringPage = null;
@@ -1663,6 +1664,181 @@
     out.push(...inc.map((t) => el('div', {}, t.name ?? t.target)));
     out.push(...exc.map((t) => el('div', {}, el('span', { class: 'bad' }, 'Not '), t.name ?? t.target)));
     return out.length ? out : el('span', { class: 'muted' }, 'Nobody yet');
+  }
+
+  // ---------- Staged rollouts ----------
+
+  let rolloutsData = null;
+  let rolloutsTimer = 0;
+
+  /** The number on the menu: rollouts that are paused and need someone. */
+  function rolloutsBadge(list) {
+    const paused = list.filter((r) => r.state === 'paused').length;
+    $('nav-rollouts').textContent = paused;
+    $('nav-rollouts').hidden = !paused;
+  }
+
+  /** On an app's or GPO's page: a line saying its change hasn't reached every device yet. */
+  async function rolloutNote(kind, subject) {
+    const data = await api('rollouts').catch(() => null);
+    const r = data?.rollouts.find((x) => x.kind === kind && x.subject.toLowerCase() === subject.toLowerCase() && (x.state === 'running' || x.state === 'paused'));
+    if (!r) return null;
+    const total = r.stages.reduce((n, s) => n + s.total, 0);
+    const sent = r.stages.reduce((n, s) => n + s.sent, 0);
+    return el('div', { class: `callout rollout-note ${r.state === 'paused' ? 'warn' : ''}` }, icon(r.state === 'paused' ? 'pause' : 'list-checks'),
+      el('span', {}, r.state === 'paused' ? 'The last change is paused: ' : 'The last change is rolling out in stages: ', `${sent} of ${plural(total, 'device')} got it so far. `,
+        el('a', { href: '#rollouts' }, 'Open Staged rollouts')));
+  }
+
+  async function loadRollouts() {
+    clearTimeout(rolloutsTimer);
+    const needs = [api('rollouts')];
+    if (!state.groups.length) needs.push(api('groups').then((g) => { state.groups = g; }).catch(() => {}));
+    if (!state.devices.length) needs.push(api('devices').then((d) => { state.devices = d; }).catch(() => {}));
+    needs.push(api('smart-groups').then((g) => { state.smartGroups = g; }).catch(() => {}));
+    [rolloutsData] = await Promise.all(needs);
+    renderRollouts();
+    renderRolloutSettings();
+    againRollouts();
+  }
+
+  // The rollouts themselves are read again every 15 seconds; the settings form is left alone, someone may be typing in it.
+  function againRollouts() {
+    clearTimeout(rolloutsTimer);
+    rolloutsTimer = setTimeout(async () => {
+      if ($('view-rollouts').hidden) return;
+      try { rolloutsData.rollouts = (await api('rollouts')).rollouts; renderRollouts(); } catch { /* the next look tries again */ }
+      againRollouts();
+    }, 15000);
+  }
+
+  const rolloutKinds = { agent: ['Agent update', 'download'], app: ['App', 'app-window'], policy: ['Group Policy', 'scroll-text'] };
+  const stageNames = { 1: 'Test devices', 2: 'Second group', 3: 'Everyone else' };
+  const hoursText = (h) => (h % 24 === 0 ? plural(h / 24, 'day') : plural(h, 'hour'));
+
+  function renderRollouts() {
+    const list = rolloutsData.rollouts;
+    rolloutsBadge(list);
+    const live = list.filter((r) => r.state === 'running' || r.state === 'paused');
+    const past = list.filter((r) => !live.includes(r));
+    $('rollouts-live').replaceChildren(...(live.length ? live.map(rolloutCard) : [el('div', { class: 'card' }, el('div', { class: 'empty-state' }, icon('list-checks'),
+      el('strong', {}, 'Nothing is rolling out right now'), el('span', {}, 'The next change of a kind you switch on below shows here, stage by stage.')))]));
+    $('rollouts-past-card').hidden = !past.length;
+    $('rollouts-past').replaceChildren(...past.map((r) => {
+      const total = r.stages.reduce((n, s) => n + s.total, 0);
+      const done = r.stages.reduce((n, s) => n + s.done, 0);
+      return clickableRow(el('tr', {}, el('td', {}, el('strong', {}, r.title), el('span', { class: 'sub-line' }, rolloutKinds[r.kind]?.[0])),
+        el('td', {}, ago(r.createdAt), el('span', { class: 'sub-line' }, `by ${r.createdBy}`)),
+        el('td', {}, el('span', { class: `pill ${r.state === 'done' ? 'ok' : ''}`.trim() }, r.state === 'done' ? 'Finished' : 'Replaced'), r.reason ? el('span', { class: 'sub-line' }, r.reason) : null),
+        el('td', {}, `${done} of ${total}`)), () => openRollout(r.id));
+    }));
+  }
+
+  function rolloutCard(r) {
+    const [kind, ico] = rolloutKinds[r.kind] ?? ['Change', 'info'];
+    const paused = r.state === 'paused';
+    const here = r.stages.find((s) => s.stage === r.stage);
+    const act = async (path, done) => {
+      const res = await api(`rollouts/${r.id}/${path}`, { method: 'POST' });
+      toast(done(res), 'ok');
+      loadRollouts();
+    };
+    const waiting = !here ? '' : r.stage === 3 ? 'Devices that are switched off get it when they\'re back.'
+      : here.done === 0 ? (here.sent ? 'Waiting to hear how it went.' : 'Waiting for these devices to check in.')
+        : `The next stage starts once this has worked for ${hoursText(r.waitHours)}.`;
+    const last = r.stage === 3;
+    return el('div', { class: 'card rollout' },
+      el('div', { class: 'card-head' },
+        el('div', {}, el('h2', {}, icon(ico), ' ', r.title), el('p', { class: 'muted small' }, `${kind} · started ${ago(r.createdAt).toLowerCase()} by ${r.createdBy}`)),
+        el('span', { class: `pill ${paused ? 'warn' : 'info'}` }, paused ? 'Paused' : 'Rolling out')),
+      paused ? el('div', { class: 'callout warn' }, icon('triangle-alert'), el('span', {}, `${r.reason ?? 'Paused.'} No more devices get it until you decide.`,
+        r.kind === 'policy' ? ' To undo it everywhere, open the GPO and restore the last version in its History.' : '')) : null,
+      el('ol', { class: 'rollout-stages' }, ...r.stages.map((s) => {
+        const at = s.stage < r.stage ? 'past' : s.stage === r.stage ? 'now' : 'later';
+        return el('li', { class: at }, el('strong', {}, stageNames[s.stage]),
+          el('progress', { class: 'bar', max: s.total, value: s.done, 'aria-label': `${stageNames[s.stage]}: ${s.done} of ${s.total} done` }),
+          el('span', { class: 'small' }, `${s.done} of ${plural(s.total, 'device')} done`),
+          s.failed ? el('span', { class: 'small bad-text' }, `${s.failed} failed`) : null,
+          at === 'now' && !paused ? el('span', { class: 'small muted' }, waiting) : at === 'later' ? el('span', { class: 'small muted' }, 'Not started') : null);
+      })),
+      el('div', { class: 'row-actions left' },
+        el('button', { type: 'button', class: 'btn', onclick: () => openRollout(r.id) }, icon('list'), 'See devices'),
+        isFullAdmin() ? [
+          paused ? el('button', { type: 'button', class: 'btn', onclick: async () => {
+            if (await ask(`Continue ${r.title}?`, 'It goes on from this stage. The failures so far no longer count; new ones can pause it again.', { ok: 'Continue' })) act('resume', () => 'The rollout goes on.');
+          } }, icon('play'), 'Continue') : el('button', { type: 'button', class: 'btn', onclick: () => act('pause', () => 'Paused. No more devices get it.') }, icon('pause'), 'Pause'),
+          !last && !paused ? el('button', { type: 'button', class: 'btn', onclick: async () => {
+            if (await ask('Start the next stage now?', 'It doesn\'t wait to see how this stage does.', { ok: 'Start next stage' })) act('next', (x) => `Started for ${plural(x.devices, 'more device')}.`);
+          } }, icon('skip-forward'), 'Start next stage') : null,
+          !last || paused ? el('button', { type: 'button', class: 'btn', onclick: async () => {
+            if (await ask(`Give ${r.title} to every device now?`, 'It skips the remaining stages.', { ok: 'Give to everyone', danger: paused })) act('everyone', (x) => `Sent to ${plural(x.devices, 'more device')}.`);
+          } }, icon('send'), 'Give to everyone') : null] : null));
+  }
+
+  async function openRollout(id) {
+    const { rollout: r, devices } = await api(`rollouts/${id}`);
+    const status = (d) => (d.result === 'done' ? ['ok', 'Done'] : d.result === 'failed' ? ['bad', 'Failed'] : d.offeredAt ? ['info', 'Sent'] : ['', 'Waiting']);
+    openDrawer(el('div', {}, el('div', { class: 'table-wrap' }, el('table', {},
+      el('thead', {}, el('tr', {}, el('th', {}, 'Device'), el('th', {}, 'Stage'), el('th', {}, 'Status'), el('th', {}, 'Last seen'))),
+      el('tbody', {}, ...devices.map((d) => {
+        const [cls, text] = status(d);
+        return el('tr', {}, el('td', {}, el('a', { href: `#device/${d.deviceId}` }, d.hostname)), el('td', {}, stageNames[d.stage]),
+          el('td', {}, el('span', { class: `pill ${cls}`.trim() }, text), d.message ? el('span', { class: 'sub-line' }, d.message) : null), el('td', {}, ago(d.lastSeen)));
+      }))))), r.title, { wide: true });
+  }
+
+  function renderRolloutSettings() {
+    const s = rolloutsData.settings;
+    const admin = isFullAdmin();
+    let test = s.test.map((t) => ({ ...t }));
+    const off = admin ? null : '';
+    const check = (id, on, text, help) => el('label', { class: 'check' }, el('input', { type: 'checkbox', id, checked: on ? '' : null, disabled: off }), el('span', {}, text, help ? el('small', { class: 'sub-line' }, help) : null));
+    const num = (id, label, value, max, help) => el('label', {}, label, el('input', { type: 'number', id, min: 1, max, value, required: '', disabled: off }), el('small', {}, help));
+    const chips = el('div', { class: 'chips static' });
+    const pick = el('select', { id: 'ro-pick', disabled: off });
+    const draw = () => {
+      chips.replaceChildren(...(test.length ? test.map((t) => el('span', { class: 'pill' }, t.name, admin ? el('button', { type: 'button', class: 'pill-x', 'aria-label': `Remove ${t.name}`,
+        onclick: () => { test = test.filter((x) => x !== t); draw(); } }, '×') : null)) : [el('span', { class: 'muted small' }, 'DeviceHaven picks: a tenth of the devices, the ones seen most recently (at least one).')]));
+      const options = (kind, label, list) => {
+        const left = list.filter((o) => !test.some((t) => t.kind === kind && t.id === String(o.id)));
+        return left.length ? el('optgroup', { label }, ...left.map((o) => el('option', { value: `${kind}:${o.id}` }, o.name))) : null;
+      };
+      pick.replaceChildren(...[el('option', { value: '' }, 'Add a device or group…'),
+        options('device', 'Devices', state.devices.filter((d) => !d.revoked).map((d) => ({ id: d.id, name: d.displayName ?? d.hostname }))),
+        options('group', 'Groups', state.groups.map((g) => ({ id: g.id, name: g.name }))),
+        options('smart', 'Smart groups', (state.smartGroups ?? []).map((g) => ({ id: g.id, name: g.name })))].filter(Boolean));
+    };
+    pick.addEventListener('change', () => {
+      const at = pick.value.indexOf(':');
+      if (at < 0) return;
+      test.push({ kind: pick.value.slice(0, at), id: pick.value.slice(at + 1), name: pick.selectedOptions[0].textContent });
+      draw();
+    });
+    draw();
+    const form = $('rollouts-form');
+    form.replaceChildren(...[
+      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, 'Settings'), el('p', { class: 'muted small' }, 'Rollouts already going keep the settings they started with.'))),
+      el('div', { class: 'rollout-form' },
+        el('fieldset', {}, el('legend', {}, 'Roll out in stages'),
+          check('ro-agent', s.agentMode === 'staged', 'Agent updates', s.agentMode === 'manual' ? 'Now set to update only when you choose. Ticking this updates agents by themselves, in stages.' : 'New agent versions that come with a server update.'),
+          check('ro-apps', s.apps, 'Apps', 'Required apps, when you assign them to more devices or upload a new package version.'),
+          check('ro-policies', s.policies, 'Group Policy', 'Changes to a GPO. Devices keep the old settings until it\'s their turn. Undoing a change or switching a GPO off reaches every device at once.')),
+        el('div', { class: 'field' }, el('strong', {}, 'Test devices (first stage)'), chips, admin ? pick : null),
+        el('div', { class: 'grid2' },
+          num('ro-second', 'Second stage (% of the other devices)', s.secondPercent, 100, 'Skipped when fewer than 4 are left. Then everyone else.'),
+          num('ro-wait', 'Wait between stages (hours)', s.waitHours, 336, 'How long a change must work before the next stage starts.'),
+          num('ro-fail', 'Pause when this many fail (%)', s.maxFailPercent, 100, 'Of the devices that got it so far. You also get an alert.')),
+        admin ? el('div', { class: 'row-actions left' }, el('button', { type: 'submit', class: 'btn primary' }, 'Save')) : null)]);
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const agent = $('ro-agent').checked;
+      rolloutsData.settings = await api('rollouts/settings', { method: 'PUT', body: JSON.stringify({
+        agent, apps: $('ro-apps').checked, policies: $('ro-policies').checked, test: test.map(({ kind, id }) => ({ kind, id })),
+        secondPercent: Number($('ro-second').value), waitHours: Number($('ro-wait').value), maxFailPercent: Number($('ro-fail').value),
+      }) });
+      toast('Staged rollout settings saved.', 'ok');
+      renderRolloutSettings();
+    };
   }
 
   async function loadRings() {
@@ -3253,6 +3429,7 @@
     if (want !== appPage || $('view-app').hidden) return;
     appData = data;
     renderAppPage();
+    rolloutNote('app', data.app.key).then((n) => { if (want === appPage) $('app-rollout').replaceChildren(...(n ? [n] : [])); });
     // While PCs are still getting it, look again every few seconds.
     if (data.devices.some((d) => d.status === 'pending' || d.status === 'working')) appTimer = setTimeout(() => { if (!$('view-app').hidden) loadAppPage(false); }, 5000);
   }
@@ -7052,6 +7229,7 @@
     fill(root, 
       el('div', { class: 'page-head gpo-head' }, el('div', {}, title, sub)),
       cmdbar, unsaved, tabBar, ...Object.values(panes));
+    if (!isNew) rolloutNote('policy', String(detail.id)).then((n) => { if (n) cmdbar.after(n); });
     drawHead();
     showTab(gpoNextTab && panes[gpoNextTab] ? gpoNextTab : isNew && !work.name.trim() ? 'details' : 'settings');
     gpoNextTab = null;
@@ -10788,6 +10966,8 @@
     'discovery.forgotten': ['Forgot a device found on the network', 'trash-2'], 'discovery.vendor_ignored': ['Ignored a maker\'s devices', 'ban'], 'discovery.vendor_unignored': ['Stopped ignoring a maker\'s devices', 'eye'],
     'discovery.unifi_saved': ['Connected UniFi', 'network'], 'discovery.unifi_removed': ['Removed UniFi', 'trash-2'],
     'backup.created': ['Made a backup', 'database-backup'], 'backup.downloaded': ['Downloaded a backup', 'download'], 'backup.failed': ['A backup failed', 'circle-alert'],
+    'rollout.started': ['Started a staged rollout', 'play'], 'rollout.next_stage': ['Moved a rollout to its next stage', 'skip-forward'], 'rollout.finished': ['Finished a staged rollout', 'circle-check'],
+    'rollout.auto_paused': ['A rollout paused itself', 'circle-alert'], 'rollout.paused': ['Paused a rollout', 'pause'], 'rollout.resumed': ['Continued a rollout', 'play'], 'rollout.settings': ['Changed staged rollouts', 'settings'],
     'backup.tested': ['Tested a backup', 'circle-check'], 'backup.test_failed': ['A backup test failed', 'circle-alert'],
     'backup.restore_started': ['Started restoring a backup', 'rotate-ccw'], 'backup.restored': ['Restored a backup', 'rotate-ccw'],
     'backup.schedule_changed': ['Changed scheduled backups', 'calendar-clock'], 'bitlocker.key_viewed': ['Viewed a BitLocker recovery key', 'eye'],

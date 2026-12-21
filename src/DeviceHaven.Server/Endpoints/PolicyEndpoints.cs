@@ -444,6 +444,13 @@ public static class PolicyEndpoints
         _ => value,
     };
 
+    /// <summary>What a GPO does, without its name and notes.</summary>
+    private static string PolicyEffect(DevicePolicy p) => System.Text.Json.JsonSerializer.Serialize(new
+    {
+        Settings = p.Settings.OrderBy(s => s.Key, StringComparer.Ordinal), Custom = p.Custom ?? [], p.Targets, p.Status,
+        Links = p.Linked.Select(l => l with { Order = 0 }).OrderBy(l => l.Key, StringComparer.Ordinal),
+    });
+
     private static IResult Save(long? id, DevicePolicySave request, Store store, LiveHub live, string? restored = null)
     {
         var (save, error) = store.NormalizeDevicePolicy(request);
@@ -458,6 +465,8 @@ public static class PolicyEndpoints
         if (before is null) store.Audit(AdminEndpoints.Actor, "policy.created", after.Name, string.Join('\n', [.. lines, .. why]));
         else if (lines.Count > 0) store.Audit(AdminEndpoints.Actor, "policy.changed", after.Name, string.Join('\n', [.. lines, .. why]));
         if (before is null || lines.Count > 0) store.AddPolicyVersion(after.Id, AdminEndpoints.Actor, save.Reason, before is null ? ["Created", .. lines] : lines, before);
+        var acts = before is null || PolicyEffect(before) != PolicyEffect(after);
+        if (acts) store.StagePolicyChange(after.Id, before, AdminEndpoints.Actor, atOnce: restored is not null);
         // "next": PCs pick it up at their next check-in, as Windows does at its next Group Policy refresh.
         if (save.Apply != "next") Wake(live, Reached(store, after).Concat(before is null ? [] : Reached(store, before)).Distinct());
         return id is null ? Results.Created($"/api/admin/policies/{savedId}", new { id = savedId }) : Results.Ok(new { id = savedId });
@@ -488,7 +497,7 @@ public static class PolicyEndpoints
             var ranked = store.PoliciesFor(d.Id, d.GroupId, reach.SmartOf(d.Id), list, reach.Tree);
             if (ranked.All(r => r.Policy.Id != after.Id)) continue;
             reached.Add(d.Id);
-            var (effective, _) = store.ResolveDevicePolicy(d.Id, list, reach.Tree);
+            var (effective, _) = store.ResolveDevicePolicy(d.Id, list, reach.Tree, staged: false);
             foreach (var (setting, value) in after.Settings)
             {
                 var e = effective.FirstOrDefault(x => x.Id == setting);
@@ -836,6 +845,7 @@ public static class PolicyEndpoints
             {
                 store.Audit(AdminEndpoints.Actor, existing is null ? "policy.linked" : "policy.link_changed", p.Name, line);
                 store.AddPolicyVersion(id, AdminEndpoints.Actor, null, [line], p);
+                if (request.Enabled) store.StagePolicyChange(id, p, AdminEndpoints.Actor);
             }
             WakeAll(store, live);
             return Results.NoContent();

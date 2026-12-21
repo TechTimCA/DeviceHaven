@@ -377,6 +377,7 @@ public sealed partial class Store
         var now = Time.GetUtcNow();
         var programs = pc.Programs ?? [];
         var known = pc.Programs is not null;
+        var rollouts = LiveRollouts(RolloutKinds.App);
         var install = new List<CatalogEntry>();
         var remove = new List<CatalogEntry>();
         foreach (var e in effective)
@@ -389,6 +390,7 @@ public sealed partial class Store
                 if (!known && e.Intent == AppIntents.Uninstall) continue;
                 switch (AssignmentAction(e.Intent, sentApps.GetValueOrDefault(app.Id), found, false, pc.InventoryAt, now))
                 {
+                    case "install" when AppHeld(rollouts, e.AppKey, deviceId, !sentApps.ContainsKey(app.Id)): break;   // not its turn in the rollout yet
                     case "install": install.Add(app); break;
                     case "uninstall": remove.Add(app); break;
                 }
@@ -402,6 +404,7 @@ public sealed partial class Store
                 if (sent is null && e.Intent == AppIntents.Required) versionChanged = true;   // as before: send the approved version once
                 switch (AssignmentAction(e.Intent, sent, found, versionChanged, pc.InventoryAt, now))
                 {
+                    case "install" when AppHeld(rollouts, e.AppKey, deviceId, versionChanged): break;
                     case "install": QueuePackageJob(package, install: true, [deviceId], "app assignment"); break;
                     case "uninstall": QueuePackageJob(package, install: false, [deviceId], "app assignment"); break;
                 }

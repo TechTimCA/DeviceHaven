@@ -371,6 +371,7 @@ public sealed partial class Store
         using var tx = c.BeginTransaction();
         SavePolicyLinks(c, tx, policyId, links);
         tx.Commit();
+        if (!link.Enabled) DropLinkFromRollout(policyId, link.Key);
         return true;
     }
 
@@ -384,6 +385,7 @@ public sealed partial class Store
         cmd.Parameters.AddWithValue("$t", target ?? "");
         if (cmd.ExecuteNonQuery() == 0) return false;
         RenumberLinks(c, null);
+        DropLinkFromRollout(policyId, new PolicyLink(kind, target).Key);
         return true;
     }
 
@@ -495,6 +497,7 @@ public sealed partial class Store
         cmd.CommandText = "DELETE FROM policy_links WHERE policy_id = $id; DELETE FROM policy_versions WHERE policy_id = $id; DELETE FROM device_policies WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", id);
         if (cmd.ExecuteNonQuery() == 0) return false;
+        if (LiveRollout(RolloutKinds.Policy, id.ToString(CultureInfo.InvariantCulture)) is { } live) EndRollout(live.Id, RolloutStates.Replaced, "The GPO was deleted.");
         RenumberPolicies(c, null);
         return true;
     }
@@ -775,15 +778,18 @@ public sealed partial class Store
 
     /// <summary>
     /// The settings one PC gets, setting by setting: from the highest-priority policy that sets it, then the PC's
-    /// own values over those. And the payload the agent puts on the PC.
+    /// own values over those. And the payload the agent puts on the PC. A GPO change that's rolling out in stages
+    /// counts only once it was this PC's turn (staged false: as if it had reached everyone).
     /// </summary>
-    public (IReadOnlyList<EffectiveSetting> Settings, DevicePolicyPayload Payload) ResolveDevicePolicy(Guid deviceId, IReadOnlyList<DevicePolicy>? policies = null, GroupTree? tree = null)
+    public (IReadOnlyList<EffectiveSetting> Settings, DevicePolicyPayload Payload) ResolveDevicePolicy(Guid deviceId, IReadOnlyList<DevicePolicy>? policies = null, GroupTree? tree = null, bool staged = true)
     {
+        policies ??= ListDevicePolicies();
+        if (staged) policies = StagedFor(deviceId, policies);
         var (groupId, _, groupPolicy) = GetDeviceGroup(deviceId);
         var smart = SmartGroupsOf(deviceId);
         var chosen = new Dictionary<string, EffectiveSetting>(StringComparer.Ordinal);
         var custom = new Dictionary<string, (PolicyCustomSetting Setting, DevicePolicy Policy)>(StringComparer.Ordinal);
-        foreach (var policy in PoliciesFor(deviceId, groupId, smart, policies ?? ListDevicePolicies(), tree).Select(x => x.Policy))
+        foreach (var policy in PoliciesFor(deviceId, groupId, smart, policies, tree).Select(x => x.Policy))
         {
             // A GPO with its computer or user half switched off sends only the other half.
             bool On(bool user) => policy.Status switch

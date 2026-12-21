@@ -57,9 +57,11 @@ public static class AppEndpoints
     private static IResult SaveAssignments(Store store, string key, string name, AppAssignmentsRequest request, string? category, Func<ManagedApp?> reload)
     {
         var wanted = request.Assignments ?? [];
+        var had = store.RequiredOn(key);
         if (store.SetAppAssignments(key, wanted, AdminEndpoints.Actor!, category) is { } problem)
             return AgentEndpoints.Error(400, "invalid_assignments", problem);
         var app = reload();
+        store.StageAppChange(key, name, app?.PackageId is null ? null : app.Version, had, newVersion: false, AdminEndpoints.Actor);
         string Names(IReadOnlyList<AppTarget>? list) => list is { Count: > 0 } ? string.Join(", ", list.Select(t => t.Name)) : "none";
         store.Audit(AdminEndpoints.Actor, "apps.assignments", name, app is null ? null
             : $"Required: {Names(app.Required)}; Available: {Names(app.Available)}; Uninstall: {Names(app.Uninstall)}; Excluded: {Names(app.Excluded)}");

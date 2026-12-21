@@ -929,6 +929,40 @@ public sealed class Database
 
         MigrateAppAssignments(connection);
 
+        // 0.13.160: staged rollouts (a change goes to a few devices first). base: a GPO as it was, for devices still waiting.
+        using var rollouts = connection.CreateCommand();
+        rollouts.CommandText = """
+            CREATE TABLE IF NOT EXISTS rollouts (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind             TEXT NOT NULL,
+                subject          TEXT NOT NULL COLLATE NOCASE,
+                title            TEXT NOT NULL,
+                version          TEXT,
+                state            TEXT NOT NULL,
+                stage            INTEGER NOT NULL,
+                stage_started_at TEXT NOT NULL,
+                created_at       TEXT NOT NULL,
+                created_by       TEXT NOT NULL,
+                reason           TEXT,
+                ended_at         TEXT,
+                rules            TEXT NOT NULL,
+                base             TEXT
+            );
+            CREATE INDEX IF NOT EXISTS ix_rollouts_state ON rollouts (state);
+            CREATE TABLE IF NOT EXISTS rollout_devices (
+                rollout_id INTEGER NOT NULL REFERENCES rollouts (id) ON DELETE CASCADE,
+                device_id  TEXT NOT NULL,
+                stage      INTEGER NOT NULL,
+                offered_at TEXT,
+                result     TEXT,
+                result_at  TEXT,
+                message    TEXT,
+                ignored    INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (rollout_id, device_id)
+            );
+            """;
+        rollouts.ExecuteNonQuery();
+
         // 0.13.144: update rings (who gets updates when), and who each ring is for.
         using var rings = connection.CreateCommand();
         rings.CommandText = """

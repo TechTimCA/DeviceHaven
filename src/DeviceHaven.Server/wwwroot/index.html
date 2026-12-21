@@ -274,6 +274,7 @@
           <div class="nav-title">Automation</div>
           <a href="#schedules" data-view="schedules" class="full-admin-only"><svg class="i"><use href="#i-calendar-clock"/></svg><span>Schedules</span></a>
           <a href="#automations" data-view="automations" class="full-admin-only"><svg class="i"><use href="#i-zap"/></svg><span>Automations</span></a>
+          <a href="#rollouts" data-view="rollouts"><svg class="i"><use href="#i-list-checks"/></svg><span>Staged rollouts</span> <span id="nav-rollouts" class="badge warn" hidden></span></a>
           <div class="nav-title full-admin-only">Device onboarding</div>
           <a href="#add" data-view="add" class="full-admin-only"><svg class="i"><use href="#i-plus"/></svg><span>Enrolment</span></a>
         </div>
@@ -636,6 +637,21 @@
       </section>
 
       <!-- Update rings -->
+      <section id="view-rollouts" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Staged rollouts</h1><p>A change goes to a few devices first, and pauses by itself if too many fail.</p></div>
+        </div>
+        <div id="rollouts-live"></div>
+        <form class="card" id="rollouts-form"></form>
+        <div class="card" id="rollouts-past-card" hidden>
+          <div class="card-head"><div><h2>Finished</h2><p class="muted small">The latest 20.</p></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Change</th><th>Started</th><th>Result</th><th>Devices</th></tr></thead>
+            <tbody id="rollouts-past"></tbody>
+          </table></div>
+        </div>
+      </section>
+
       <section id="view-rings" class="view" hidden>
         <div class="page-head">
           <div><h1>Update rings</h1><p>Windows and app updates for every PC: who gets them when, deadlines and maintenance windows.</p></div>
@@ -1156,6 +1172,7 @@
           <div><h1 id="app-name"></h1><p class="muted" id="app-sub"></p></div>
         </div>
         <div class="cmdbar" id="app-cmds"></div>
+        <div id="app-rollout"></div>
         <div class="stats" id="app-stats"></div>
         <div class="card" id="app-assign-card">
           <div class="card-head"><div><h2>Assignments</h2><p class="muted small">Who gets it and how. A group includes the groups inside it.</p></div><div class="row-actions" id="app-assign-actions"></div></div>
@@ -2565,6 +2582,7 @@
               <div class="kv"><span>Available</span><span id="au-version">–</span></div>
               <div class="kv"><span>PCs on an older agent</span><span id="au-outdated">–</span></div>
               <label class="check"><input type="radio" name="au-mode" value="auto"> Update every PC automatically</label>
+              <label class="check"><input type="radio" name="au-mode" value="staged"> Update a few PCs first, then the rest (<a href="#rollouts">Staged rollouts</a>)</label>
               <label class="check"><input type="radio" name="au-mode" value="manual"> Only when I choose "Update agent" on a PC</label>
               <div class="row-actions left"><button type="submit" class="btn primary admin-only">Save</button><span id="au-saved" class="ok" hidden>Saved</span></div>
             </form>

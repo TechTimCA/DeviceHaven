@@ -95,8 +95,12 @@ public sealed class DeviceDiagnostics(Store store, LiveHub live, AgentPackage pa
         if (package.For(d.Platform == AgentPlatforms.Linux ? AgentRuntimes.Linux[0] : null) is not { } offer || !AgentUpdateOffer.IsNewer(offer.Version, d.AgentVersion))
             return new("agent", title, DiagnosticStates.Ok, $"{d.AgentVersion}, up to date.");
         return new("agent", title, DiagnosticStates.Warning, $"{d.AgentVersion}. The server has {offer.Version}.",
-            store.GetAgentUpdateMode() == AgentUpdateModes.Automatic ? "It updates itself at a coming check-in. If it stays on the old version, look in the agent's log on the PC."
-                : "Choose Update agent in the PC's More menu.");
+            store.GetAgentUpdateMode() switch
+            {
+                AgentUpdateModes.Automatic => "It updates itself at a coming check-in. If it stays on the old version, look in the agent's log on the PC.",
+                AgentUpdateModes.Staged => "Agent updates roll out in stages, so it may still be waiting for its turn: see Staged rollouts. To update it now, choose Update agent in its More menu.",
+                _ => "Choose Update agent in the PC's More menu.",
+            });
     }
 
     private static DiagnosticCheck Jobs(IReadOnlyList<CommandInfo> jobs, DateTimeOffset now, bool online)

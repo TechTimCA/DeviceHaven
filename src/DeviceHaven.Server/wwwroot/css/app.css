@@ -1922,3 +1922,23 @@ table.disc td.mono .sub-line { font-size: 11.5px; }
 table.disc td:first-child { max-width: 220px; overflow-wrap: anywhere; }
 table.disc td.disc-state { white-space: nowrap; }
 .disc-enrol-link { display: flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 12.5px; }
+
+/* ---------- Staged rollouts ---------- */
+.rollout { margin-bottom: 16px; }
+.rollout .callout { margin: 16px 20px 0; }
+.rollout .row-actions { padding: 0 20px 16px; }
+.rollout h2 .i { vertical-align: -3px; }
+.rollout-stages { list-style: none; margin: 0; padding: 16px 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.rollout-stages li { display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.rollout-stages li.now { border-color: var(--accent); }
+.rollout-stages li.later { color: var(--muted); }
+.rollout-stages progress.bar { width: 100%; }
+.rollout-stages .bad-text { color: var(--bad); }
+.rollout-note { margin: 12px 0; }
+.rollout-form { display: grid; gap: 20px; padding: 16px 20px 20px; max-width: 860px; }
+.rollout-form fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 10px; }
+.rollout-form legend { font-weight: 600; padding: 0 0 8px; }
+.rollout-form .field { display: grid; gap: 8px; justify-items: start; }
+.rollout-form .field select { max-width: 320px; }
+.chips .pill-x { border: 0; background: none; color: inherit; cursor: pointer; min-height: 0; height: auto; padding: 0 0 0 6px; font: inherit; }
+@media (max-width: 560px) { #top-update-text { display: none; } }

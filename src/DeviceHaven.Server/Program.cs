@@ -105,6 +105,8 @@ builder.Services.AddSingleton(sp => new Uploads(Path.Combine(dataDirectory, "upl
 builder.Services.AddSingleton<ServerAddresses>();
 builder.Services.AddSingleton<AgentPackage>();
 builder.Services.AddSingleton<AgentUpdateRules>();
+builder.Services.AddSingleton<RolloutMonitor>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RolloutMonitor>());
 builder.Services.AddSingleton<RemoteRelay>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AlertMonitor>());
 builder.Services.AddHttpClient(DeviceHaven.Server.Vulnerabilities.VulnFeeds.HttpClientName, c =>

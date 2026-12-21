@@ -254,8 +254,8 @@ public static class AdminEndpoints
 
         admin.MapPut("/agent-updates", (AgentUpdateModeRequest request, Store store) =>
         {
-            if (request.Mode is not (AgentUpdateModes.Automatic or AgentUpdateModes.Manual))
-                return AgentEndpoints.Error(400, "invalid_mode", "Choose auto or manual.");
+            if (request.Mode is not (AgentUpdateModes.Automatic or AgentUpdateModes.Staged or AgentUpdateModes.Manual))
+                return AgentEndpoints.Error(400, "invalid_mode", "Choose auto, staged or manual.");
             store.SetAgentUpdateMode(request.Mode);
             store.Audit(Actor, "agent_updates.mode", request.Mode);
             return Results.NoContent();
@@ -476,6 +476,7 @@ public static class AdminEndpoints
             if (saved is null) return AgentEndpoints.Error(400, "bad_file", error!);
             files.Keep(saved, id);
             store.ReplacePackageFile(id, fileName, kind, saved.Sha256, saved.SizeBytes, version);
+            store.StageAppChange(Store.PackageKey(id), package.Name, version, store.RequiredOn(Store.PackageKey(id)), newVersion: true, Actor);
             store.Audit(Actor, "package.new_version", package.Name, $"{package.Version} → {version}, SHA-256 {saved.Sha256}");
             return Results.Ok(store.GetPackage(id));
         });
@@ -488,7 +489,9 @@ public static class AdminEndpoints
                 Blank(request.InstallArgs), Blank(request.UninstallArgs), Blank(request.DetectName),
                 request.TimeoutMinutes ?? package.TimeoutMinutes, request.GroupIds ?? package.GroupIds);
             if (CheckPackageSettings(settings, package.Kind) is { } problem) return problem;
+            var had = store.RequiredOn(Store.PackageKey(id));
             store.UpdatePackage(id, settings);
+            store.StageAppChange(Store.PackageKey(id), settings.Name, settings.Version, had, newVersion: settings.Version != package.Version, Actor);
             store.Audit(Actor, "package.updated", settings.Name,
                 settings.GroupIds.Count > 0 ? $"assigned to group(s) {string.Join(", ", settings.GroupIds)}" : "not assigned to any group");
             return Results.Ok(store.GetPackage(id));
@@ -533,6 +536,7 @@ public static class AdminEndpoints
         RequestEndpoints.MapRequestAdmin(admin);
         SignInEndpoints.MapSignInAdmin(admin);
         BackupEndpoints.MapBackupAdmin(admin);
+        RolloutEndpoints.MapRolloutAdmin(admin);
         ServerUpdateEndpoints.Map(admin);
         ImagingEndpoints.MapNetworkBootAdmin(admin);
         DiscoveryEndpoints.MapDiscoveryAdmin(admin);

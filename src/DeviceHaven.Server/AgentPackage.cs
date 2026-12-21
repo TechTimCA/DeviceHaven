@@ -63,6 +63,7 @@ public sealed class AgentPackage
 public static class AgentUpdateModes
 {
     public const string Automatic = "auto";   // every PC updates at its next check-in
+    public const string Staged = "staged";    // a few PCs first, then the rest (see Data/Rollouts.cs)
     public const string Manual = "manual";    // only PCs you choose ("Update now")
 }
 
@@ -72,6 +73,12 @@ public sealed class AgentUpdateRules(Store store, AgentPackage package)
     public AgentUpdateOffer? OfferFor(Guid deviceId, string agentVersion, string? runtime = null)
     {
         if (package.For(runtime) is not { } offer || !AgentUpdateOffer.IsNewer(offer.Version, agentVersion)) return null;
-        return store.GetAgentUpdateMode() == AgentUpdateModes.Automatic || store.AgentUpdateRequested(deviceId) ? offer : null;
+        if (store.AgentUpdateRequested(deviceId)) return offer;   // "Update agent" never waits for a turn
+        return store.GetAgentUpdateMode() switch
+        {
+            AgentUpdateModes.Automatic => offer,
+            AgentUpdateModes.Staged when store.AgentRolloutTurn(offer.Version, deviceId, package.LinuxRuntimes.Count > 0) => offer,
+            _ => null,
+        };
     }
 }

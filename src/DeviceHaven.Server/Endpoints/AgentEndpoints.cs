@@ -85,6 +85,9 @@ public static class AgentEndpoints
             if (request.RecoveryKeys is { } keys) escrow.SaveRecoveryKeys(device.Id, keys, request.EscrowHash);
             else if (request.EscrowHash is { } held && !string.Equals(held, store.GetEscrowHash(device.Id), StringComparison.OrdinalIgnoreCase)) escrowRequested = true;
 
+            // GPO changes that roll out in stages: from here on this PC has those whose turn it is.
+            if (request.DevicePolicyHash is not null) store.OfferPolicyRollouts(device.Id);
+
             // The group's settings: send them when the PC holds a different set. Only agents that report keys know about them.
             if (request.PolicyResult is { } policyResult) store.SavePolicyResult(device.Id, policyResult);
             PolicyPayload? policy = null;
