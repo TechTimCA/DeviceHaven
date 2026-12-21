@@ -195,4 +195,4 @@ assets/                  Brand artwork, Windows icons and installer images
 
 ## Licence
 
-To be decided before the first public release.
+DeviceHaven is licensed under the [GNU Affero General Public License v3.0](LICENSE). You can use, change and share it; if you run a changed version for others, including as a hosted service, you must share your changes under the same licence.
