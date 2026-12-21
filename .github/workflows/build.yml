@@ -247,12 +247,17 @@ jobs:
           }
 
       - name: Install test (upgrade from the last release, then a fresh install)
-        timeout-minutes: 40
+        timeout-minutes: 25
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
+          # By default these wait forever: a server that stops answering must fail the test, not use up the whole job.
+          foreach ($cmd in 'Invoke-RestMethod', 'Invoke-WebRequest') {
+            $PSDefaultParameterValues["${cmd}:ConnectionTimeoutSeconds"] = 180
+            $PSDefaultParameterValues["${cmd}:OperationTimeoutSeconds"] = 180
+          }
           $msi = (Resolve-Path out/msi).Path
           New-Item -ItemType Directory -Force out/logs, out/old | Out-Null
           $logs = (Resolve-Path out/logs).Path
