@@ -2845,10 +2845,14 @@
       el('pre', { class: 'wrap' }, 'msiexec /i DeviceHaven-Agent.msi /qn SERVERURL="https://<your server>" ENROLLCODE="<code>" FINGERPRINT="<fingerprint>"'),
       el('p', { class: 'muted small' }, d.ports.includes(3389) ? `Remote Desktop is open on ${d.ip}, so you can sign in to it from here to run the command.` : `You can also push the MSI with your own tools, like Group Policy or Action1.`),
     ];
+    const linuxSteps = (intro) => [el('p', {}, intro),
+      el('p', {}, `Make a code on `, el('strong', {}, 'Add devices'), ', copy the command under Linux computers, and paste it in a terminal on it. It looks like this; the real one, with your code and server filled in, is shown once the code is made:'),
+      el('pre', { class: 'wrap' }, 'curl -fsSk --pinnedpubkey sha256//<key> https://<your server>/api/agent/install/linux.sh | sudo sh -s -- --code <code>'),
+      el('p', { class: 'muted small' }, 'Signed in as root (a Proxmox shell, or pct enter <ID> for a container)? Leave out sudo.')];
     const other = {
-      linux: [el('p', {}, `${name} looks like a Linux computer or something with SSH. The DeviceHaven agent for Linux is on its way; for now there's nothing to install.`),
-        el('p', { class: 'muted small' }, 'Ignore it to keep it out of Not managed until then.')],
-      proxmox: [el('p', {}, `${name} is a Proxmox host (its web console answers on port 8006, at `, el('a', { href: `https://${d.ip}:8006`, target: '_blank', rel: 'noopener' }, `https://${d.ip}:8006`), '). Proxmox hosts run Linux, and the Linux agent is on its way.')],
+      linux: linuxSteps(`${name} looks like a Linux computer (it answers on SSH). Install the DeviceHaven agent for Linux on it with an enrolment code.`),
+      proxmox: [el('p', {}, `${name} is a Proxmox host (its web console answers on port 8006, at `, el('a', { href: `https://${d.ip}:8006`, target: '_blank', rel: 'noopener' }, `https://${d.ip}:8006`), ').'),
+        ...linuxSteps('Install the DeviceHaven agent for Linux in its Shell (Datacenter > the node > Shell). Containers on it each get their own: pct enter <ID>, then the same command.')],
       apple: [el('p', {}, `${name} looks like an Apple device. Macs will get a DeviceHaven agent of their own; iPhones and iPads can't be managed by DeviceHaven.`)],
       unknown: [el('p', {}, `DeviceHaven can't tell what ${name} is. If it's a Windows PC, enrol it like any other:`), ...winSteps.slice(1)],
     };
@@ -2858,7 +2862,7 @@
       d.mac ? el('div', { class: 'kv' }, el('span', {}, 'MAC'), el('code', {}, d.mac)) : null,
       ...body,
       el('div', { class: 'row-actions left' },
-        d.kind === 'windows' || d.kind === 'unknown' ? el('button', { type: 'button', class: 'btn primary', onclick: go }, icon('user-plus'), 'Make an enrolment code') : null,
+        ['windows', 'unknown', 'linux', 'proxmox'].includes(d.kind) ? el('button', { type: 'button', class: 'btn primary', onclick: go }, icon('user-plus'), 'Make an enrolment code') : null,
         d.status === 'unmanaged' ? el('button', { type: 'button', class: 'btn', onclick: () => { closeDrawer(); discIgnore(d, true); } }, icon('ban'), 'Ignore it') : null,
         el('button', { type: 'button', class: 'btn', onclick: () => closeDrawer() }, 'Close')));
     openDrawer(node, `Enrol ${name}`, { wide: true });
