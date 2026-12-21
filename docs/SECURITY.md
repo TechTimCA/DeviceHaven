@@ -58,6 +58,21 @@ to do, and your data never leaves your network.**
 - Signed self-updates for both the server and the agents.
 - An outside security review before the first public release.
 
+## Checking a download
+
+Every release is built by GitHub from this repository, and you can prove it.
+
+- `SHA256SUMS` on the release lists every file's hash. The server and the Proxmox script check it before installing.
+- From v0.13.159, each file also has a build attestation: a statement signed by GitHub that this exact file was built
+  by this repository's workflow, and from which commit. With the [GitHub CLI](https://cli.github.com):
+  `gh attestation verify DeviceHaven-Server.msi --repo TechTimCA/DeviceHaven`
+
+Windows still says "unknown publisher", because the installers aren't code-signed yet.
+
+## Supported versions
+
+DeviceHaven is a preview: security fixes go into the newest release only. Keep the server up to date; it updates the agents.
+
 ## Reporting a problem
 
 Please don't open a public issue for security problems. Contact the maintainer

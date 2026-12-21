@@ -52,7 +52,7 @@ public static class AgentEndpoints
             }
 
             store.RecordCheckIn(device.Id, request.AgentVersion, ClientIp(http),
-                request.Inventory, storedHash);
+                request.Inventory, storedHash, request.AgentTime);
 
             if (request.Results is { Count: > 0 })
                 store.RecordResults(device.Id, request.Results);

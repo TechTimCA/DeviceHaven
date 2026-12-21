@@ -129,7 +129,7 @@ internal static class Program
                         await using var target = File.Create(zip);
                         await body.CopyToAsync(target).ConfigureAwait(false);
                     }
-                    if (await Sha256Async(zip) == d.Sha256.ToLowerInvariant()) zips.Add((d.Name, zip));
+                    if (string.Equals(await Sha256Async(zip), d.Sha256, StringComparison.OrdinalIgnoreCase)) zips.Add((d.Name, zip));
                     else Line($"   {d.Name} didn't match its fingerprint, so it wasn't used.");
                 }
                 catch (HttpRequestException ex) { Line($"   Couldn't download {d.Name}: {ex.Message}"); }
@@ -344,7 +344,7 @@ internal static class Program
             foreach (var d in packs)
             {
                 var zip = Path.Combine(root, "DeviceHaven", "drivers", Path.GetFileName(d.File));
-                if (File.Exists(zip) && await Sha256Async(zip) == d.Sha256.ToLowerInvariant()) zips.Add((d.Name, zip));
+                if (File.Exists(zip) && string.Equals(await Sha256Async(zip), d.Sha256, StringComparison.OrdinalIgnoreCase)) zips.Add((d.Name, zip));
                 else Line($"   {d.Name} is missing from the drive or damaged, so it wasn't used.");
             }
             await AddDriversAsync(zips).ConfigureAwait(false);

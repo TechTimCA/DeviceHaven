@@ -60,14 +60,14 @@ public static class AuthEndpoints
         auth.MapGet("/microsoft/callback", async (string? code, string? state, string? error, HttpContext http, EntraSignIn entra, AuthService users, Store store) =>
         {
             var result = await entra.CompleteAsync(http, code, state, error, http.RequestAborted);
-            if (result.Error is not null || result.UserId is not { } id)
+            if (result.Error is not null || result.UserId is not { } id || result.Username is not { } username)
             {
                 store.Audit("unknown", "signin.failed", null, $"Microsoft: {result.Error} ({Ip(http)})");
                 return Results.Redirect("/?signin_error=" + Uri.EscapeDataString(result.Error ?? "Sign-in failed."));
             }
             StartSession(http, users, id, SessionStage.Complete);
             users.RecordLogin(id);
-            store.Audit(result.Username, "signin.ok", null, $"Microsoft Entra ID ({Ip(http)})");
+            store.Audit(username, "signin.ok", null, $"Microsoft Entra ID ({Ip(http)})");
             return Results.Redirect("/");
         }).RequireRateLimiting(LoginRateLimit);
 

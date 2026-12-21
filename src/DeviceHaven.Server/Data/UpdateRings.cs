@@ -456,7 +456,7 @@ public sealed partial class Store
         cmd.ExecuteNonQuery();
     }
 
-    private static long ScalarLong(Microsoft.Data.Sqlite.SqliteConnection c, Microsoft.Data.Sqlite.SqliteTransaction tx, string sql, params (string Name, object? Value)[] args)
+    private static long ScalarLong(Microsoft.Data.Sqlite.SqliteConnection c, Microsoft.Data.Sqlite.SqliteTransaction? tx, string sql, params (string Name, object? Value)[] args)
     {
         using var cmd = c.CreateCommand();
         cmd.Transaction = tx;

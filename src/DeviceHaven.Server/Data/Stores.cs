@@ -203,18 +203,18 @@ public sealed partial class Store
             : null;
     }
 
-    public void RecordCheckIn(Guid id, string agentVersion, string? ip, InventorySnapshot? inventory, string? inventoryHash)
+    public void RecordCheckIn(Guid id, string agentVersion, string? ip, InventorySnapshot? inventory, string? inventoryHash, DateTimeOffset? agentTime = null)
     {
         using var c = _db.Open();
         using var cmd = c.CreateCommand();
         if (inventory is null)
         {
-            cmd.CommandText = "UPDATE devices SET last_seen = $now, last_ip = $ip, agent_version = $agent WHERE id = $id";
+            cmd.CommandText = "UPDATE devices SET last_seen = $now, last_ip = $ip, agent_version = $agent, clock_offset = $clock WHERE id = $id";
         }
         else
         {
             cmd.CommandText = """
-                UPDATE devices SET last_seen = $now, last_ip = $ip, agent_version = $agent,
+                UPDATE devices SET last_seen = $now, last_ip = $ip, agent_version = $agent, clock_offset = $clock,
                     hostname = $host, os_name = $os, os_version = $ver,
                     inventory_json = $inv, inventory_hash = $ihash, inventory_at = $now,
                     primary_ip = $pip, platform = $platform, kind = $kind
@@ -233,7 +233,18 @@ public sealed partial class Store
         cmd.Parameters.AddWithValue("$now", Now);
         cmd.Parameters.AddWithValue("$ip", (object?)ip ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$agent", Clip(agentVersion, 32));
+        cmd.Parameters.AddWithValue("$clock", agentTime is { } t ? (long)(t - _time.GetUtcNow()).TotalSeconds : DBNull.Value);
         cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Seconds the PC's clock was ahead of (or, negative, behind) the server's at its last check-in.</summary>
+    public long? GetClockOffset(Guid id)
+    {
+        using var c = _db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT clock_offset FROM devices WHERE id = $id";
+        cmd.Parameters.AddWithValue("$id", id.ToString());
+        return cmd.ExecuteScalar() as long?;
     }
 
     public IReadOnlyList<DeviceSummary> ListDevices()

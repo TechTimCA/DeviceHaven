@@ -55,7 +55,9 @@ public sealed class LinuxAgentInstaller(ILogger log) : IAgentInstaller
 /// restart, no prompts. A version that fails three times is left alone for
 /// a day, so a bad package can't loop.
 /// </summary>
+#pragma warning disable CA1001 // A SemaphoreSlim whose wait handle is never used holds nothing to dispose.
 public sealed class SelfUpdater(AgentStore store, IAgentInstaller? installer, ILogger log)
+#pragma warning restore CA1001
 {
     private const long MaxPackageBytes = 300L * 1024 * 1024;
     private readonly SemaphoreSlim _busy = new(1, 1);

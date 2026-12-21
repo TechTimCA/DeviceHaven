@@ -18,6 +18,9 @@ public sealed record BackupFile(string Name, long SizeBytes, DateTimeOffset Crea
 
 public sealed record BackupManifest(int Format, string ServerVersion, DateTimeOffset CreatedAt, string Machine, bool Packages, int Devices);
 
+/// <summary>How the last test of a backup went.</summary>
+public sealed record BackupTest(string File, DateTimeOffset At, bool Ok, string Message, int? Devices = null, DateTimeOffset? BackupMadeAt = null);
+
 public sealed class BackupException(string message) : Exception(message);
 
 /// <summary>
@@ -32,6 +35,7 @@ public sealed class BackupService(string dataDirectory, Store store, TimeProvide
     public const string Extension = ".dhbackup";
     private const string ScheduleKey = "backup.schedule";
     private const string PasswordKey = "backup.password";
+    private const string TestKey = "backup.lastTest";
     private const string PendingFolder = "restore-pending";
     private static readonly byte[] Magic = "DHBK"u8.ToArray();
     private const int Iterations = 600_000;
@@ -245,45 +249,122 @@ public sealed class BackupService(string dataDirectory, Store store, TimeProvide
         Directory.CreateDirectory(staging);
         try
         {
-            var zipPath = Path.Combine(staging, "backup.zip");
+            var manifest = await OpenAsync(input, staging, password, ct);
+            Directory.Move(staging, pending);
+            log.LogWarning("Restore of a backup from {Machine} ({At:u}) is ready; it is applied when the server restarts", manifest.Machine, manifest.CreatedAt);
+            return manifest;
+        }
+        finally
+        {
+            if (Directory.Exists(staging)) try { Directory.Delete(staging, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>Decrypts a backup into <paramref name="folder"/> and checks its files and database. Nothing else is touched.</summary>
+    private static async Task<BackupManifest> OpenAsync(Stream input, string folder, string password, CancellationToken ct)
+    {
+        try
+        {
+            var zipPath = Path.Combine(folder, "backup.zip");
             await using (var zipFile = File.Create(zipPath)) await DecryptAsync(input, zipFile, password, ct);
             BackupManifest manifest;
             using (var zip = ZipFile.OpenRead(zipPath))
             {
-                var root = Path.GetFullPath(staging) + Path.DirectorySeparatorChar;
+                var root = Path.GetFullPath(folder) + Path.DirectorySeparatorChar;
                 foreach (var entry in zip.Entries.Where(e => e.Name.Length > 0))
                 {
-                    var target = Path.GetFullPath(Path.Combine(staging, entry.FullName));
+                    var target = Path.GetFullPath(Path.Combine(folder, entry.FullName));
                     if (!target.StartsWith(root, StringComparison.Ordinal) || entry.FullName.Contains("..", StringComparison.Ordinal))
                         throw new BackupException("That backup file is damaged.");
                     Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                     entry.ExtractToFile(target);
                 }
-                await using var m = File.OpenRead(Path.Combine(staging, "manifest.json"));
+                await using var m = File.OpenRead(Path.Combine(folder, "manifest.json"));
                 manifest = await JsonSerializer.DeserializeAsync(m, BackupJson.Default.BackupManifest, ct) ?? throw new BackupException("That backup file is damaged.");
             }
             File.Delete(zipPath);
-            if (!File.Exists(Path.Combine(staging, "devicehaven.db"))) throw new BackupException("That backup has no database in it.");
+            if (!File.Exists(Path.Combine(folder, "devicehaven.db"))) throw new BackupException("That backup has no database in it.");
 
-            using (var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(staging, "devicehaven.db"), Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
+            using (var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(folder, "devicehaven.db"), Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
             {
                 c.Open();
                 using var cmd = c.CreateCommand();
                 cmd.CommandText = "PRAGMA quick_check";
                 if (cmd.ExecuteScalar() as string != "ok") throw new BackupException("The database in that backup is damaged.");
             }
-            Directory.Move(staging, pending);
-            log.LogWarning("Restore of a backup from {Machine} ({At:u}) is ready; it is applied when the server restarts", manifest.Machine, manifest.CreatedAt);
             return manifest;
         }
-        catch (Exception ex) when (ex is InvalidDataException or JsonException)
+        catch (Exception ex) when (ex is InvalidDataException or JsonException or FileNotFoundException or SqliteException)
         {
             throw new BackupException("That backup file is damaged.");
         }
+    }
+
+    // ---------- Testing a backup ----------
+
+    /// <summary>
+    /// Proves a backup can be restored, without touching this server: opens it in a folder of its own, brings its
+    /// database up to this version, and unlocks its certificate and secrets with its own keys. The folder is deleted after.
+    /// </summary>
+    public async Task<BackupTest> TestAsync(Stream input, string name, string password, CancellationToken ct)
+    {
+        var work = Path.Combine(dataDirectory, "backup-test-" + Guid.NewGuid().ToString("N"));
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(work);
+        else Directory.CreateDirectory(work, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        BackupTest result;
+        try
+        {
+            var manifest = await OpenAsync(input, work, password, ct);
+            var devices = OpenAsServer(work);
+            result = new BackupTest(name, time.GetUtcNow(), true, "Opened, and its database, certificate and saved secrets all work.", devices, manifest.CreatedAt);
+        }
+        catch (BackupException ex) { result = new BackupTest(name, time.GetUtcNow(), false, ex.Message); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            result = new BackupTest(name, time.GetUtcNow(), false, $"The test couldn't run: {ex.Message}");
+        }
         finally
         {
-            if (Directory.Exists(staging)) try { Directory.Delete(staging, recursive: true); } catch (IOException) { }
+            try { Directory.Delete(work, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
+        store.SetSettingJson(TestKey, JsonSerializer.Serialize(result, BackupJson.Default.BackupTest));
+        if (!result.Ok) log.LogError("The test of backup {Name} failed: {Message}", name, result.Message);
+        return result;
+    }
+
+    public BackupTest? LastTest =>
+        store.GetSettingJson(TestKey) is { } json ? JsonSerializer.Deserialize(json, BackupJson.Default.BackupTest) : null;
+
+    /// <summary>What a server started on these files would do first. Returns how many devices it would have.</summary>
+    private int OpenAsServer(string folder)
+    {
+        int devices;
+        Store copy;
+        try
+        {
+            var db = new Database(folder, pooling: false);
+            db.Migrate();
+            copy = new Store(db, time);
+            devices = copy.ListDevices().Count(d => !d.Revoked);
+        }
+        catch (SqliteException ex) { throw new BackupException($"This version of DeviceHaven can't open the backup's database: {ex.Message}"); }
+
+        var protection = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(folder, "keys")),
+            b => b.SetApplicationName("DeviceHaven.Server").DisableAutomaticKeyGeneration());
+        try { Security.CertificateProvider.Check(folder, protection); }
+        catch (Exception ex) when (ex is CryptographicException or IOException)
+        {
+            throw new BackupException("The backup's certificate can't be opened with its keys, so agents wouldn't trust a server restored from it.");
+        }
+        try
+        {
+            var escrow = new Security.EscrowService(copy, protection, Microsoft.Extensions.Logging.Abstractions.NullLogger<Security.EscrowService>.Instance);
+            foreach (var d in copy.ListDevices())
+                if (copy.ListRecoveryKeys(d.Id) is [var key, ..] && escrow.RevealRecoveryKey(d.Id, key.ProtectorId) is null)
+                    throw new BackupException("The BitLocker keys in the backup can't be unlocked.");
+        }
+        catch (CryptographicException) { throw new BackupException("The saved secrets in the backup can't be unlocked with its keys."); }
+        return devices;
     }
 
     /// <summary>
@@ -383,10 +464,15 @@ public sealed class BackupService(string dataDirectory, Store store, TimeProvide
 [System.Text.Json.Serialization.JsonSourceGenerationOptions(PropertyNamingPolicy = System.Text.Json.Serialization.JsonKnownNamingPolicy.CamelCase)]
 [System.Text.Json.Serialization.JsonSerializable(typeof(BackupManifest))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(BackupSchedule))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(BackupTest))]
 internal sealed partial class BackupJson : System.Text.Json.Serialization.JsonSerializerContext;
 
-/// <summary>Runs the scheduled backup once a day at the chosen hour (server time).</summary>
-public sealed class BackupScheduler(BackupService backups, Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection, Store store, TimeProvider time, ILogger<BackupScheduler> log) : BackgroundService
+/// <summary>
+/// Runs the scheduled backup once a day at the chosen hour (server time), then tests that it can be restored.
+/// A backup or test that fails goes to your alert destinations.
+/// </summary>
+public sealed class BackupScheduler(BackupService backups, IDataProtectionProvider protection, Store store, AlertDestinations destinations, IAlertSender sender,
+    ServerAddresses addresses, TimeProvider time, ILogger<BackupScheduler> log) : BackgroundService
 {
     public static string Purpose => "DeviceHaven.BackupPassword.v1";
     private DateOnly? _lastRun;
@@ -400,13 +486,25 @@ public sealed class BackupScheduler(BackupService backups, Microsoft.AspNetCore.
             {
                 log.LogError(ex, "Scheduled backup failed");
                 store.Audit("backup", "backup.failed", null, ex.Message);
+                await AlertAsync("The scheduled backup failed", ex.Message, stoppingToken);
             }
             try { await Task.Delay(TimeSpan.FromMinutes(1), time, stoppingToken); }
             catch (OperationCanceledException) { return; }
         }
     }
 
-    private async Task RunIfDueAsync(CancellationToken ct)
+    private async Task AlertAsync(string title, string message, CancellationToken ct)
+    {
+        try
+        {
+            var alert = new AlertMessage("problem", null, "DeviceHaven server", "backup_failed", title, message, time.GetUtcNow(), addresses.HomeUrl + "/#backup");
+            foreach (var (info, config) in destinations.ListWithSecrets())
+                if (info.Enabled) await sender.SendAsync(info.Kind, config, alert, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { log.LogError(ex, "Couldn't send the backup alert"); }
+    }
+
+    internal async Task RunIfDueAsync(CancellationToken ct)
     {
         var schedule = backups.GetSchedule();
         var now = time.GetLocalNow();
@@ -416,5 +514,10 @@ public sealed class BackupScheduler(BackupService backups, Microsoft.AspNetCore.
         var password = protection.CreateProtector(Purpose).Unprotect(secret);
         var file = await backups.RunScheduledAsync(schedule, password, ct);
         store.Audit("backup", "backup.created", file.Name, $"{file.SizeBytes / 1024 / 1024} MB in {backups.FolderFor(schedule)}");
+
+        await using var made = File.OpenRead(Path.Combine(backups.FolderFor(schedule), file.Name));
+        var test = await backups.TestAsync(made, file.Name, password, ct);
+        store.Audit("backup", test.Ok ? "backup.tested" : "backup.test_failed", file.Name, test.Message);
+        if (!test.Ok) await AlertAsync("The last backup can't be restored", $"{file.Name}: {test.Message}", ct);
     }
 }

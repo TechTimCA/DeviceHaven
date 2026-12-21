@@ -82,7 +82,9 @@ public sealed class AgentWorker : BackgroundService
             _ = Task.Run(async () =>
             {
                 await Task.Delay(TimeSpan.FromSeconds(justUpdated ? 5 : 60), stoppingToken).ConfigureAwait(false);
+#pragma warning disable CA1416 // Checked above; the analyzer doesn't follow the check into this lambda.
                 TrayLauncher.EnsureRunning(_log);
+#pragma warning restore CA1416
             }, stoppingToken);
         }
         var jobs = Task.Run(() => _runner.RunAsync(stoppingToken), stoppingToken);

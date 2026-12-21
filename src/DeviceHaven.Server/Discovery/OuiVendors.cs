@@ -7,7 +7,9 @@ namespace DeviceHaven.Server.Discovery;
 /// Who made a network card, from the first half of its MAC address. The list is the IEEE's public registry, downloaded
 /// by the server when it's first needed and once a month after that; it isn't shipped with DeviceHaven.
 /// </summary>
+#pragma warning disable CA1001 // A SemaphoreSlim whose wait handle is never used holds nothing to dispose.
 public sealed class OuiVendors(string folder, IHttpClientFactory http, IHostEnvironment environment, TimeProvider time, ILogger<OuiVendors> log)
+#pragma warning restore CA1001
 {
     public const string HttpClientName = "oui";
     public const string Source = "https://standards-oui.ieee.org/oui/oui.csv";

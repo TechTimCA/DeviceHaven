@@ -22,7 +22,9 @@ internal enum RemoteSessionRole { Full, Screen, Companion }
 /// keyboard. Runs on its own threads; ends when either side closes or the
 /// person presses End on the banner.
 /// </summary>
+#pragma warning disable CA1001 // Run() disposes the pipe; the semaphores hold nothing to dispose.
 internal sealed unsafe class RemoteSession
+#pragma warning restore CA1001
 {
     private const int FrameMs = 120;
     private const long MaxFileBytes = 200L * 1024 * 1024;
@@ -675,7 +677,9 @@ internal sealed unsafe class RemoteSession
     }
 
     /// <summary>Collects the areas of one capture into batches of at most a few MB each.</summary>
+#pragma warning disable CA1001 // A MemoryStream holds nothing to dispose.
     private sealed class BatchWriter(RemoteSession session)
+#pragma warning restore CA1001
     {
         private MemoryStream? _stream;
         private int _count;

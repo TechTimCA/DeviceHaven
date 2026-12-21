@@ -11,7 +11,9 @@ public sealed class Database
 {
     private readonly string _connectionString;
 
-    public Database(string dataDirectory)
+    /// <param name="dataDirectory">The folder the database file is in.</param>
+    /// <param name="pooling">Off for a copy that's deleted afterwards: pooled connections would keep the file open.</param>
+    public Database(string dataDirectory, bool pooling = true)
     {
         _connectionString = new SqliteConnectionStringBuilder
         {
@@ -19,6 +21,7 @@ public sealed class Database
             Mode = SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Shared,
             ForeignKeys = true,
+            Pooling = pooling,
         }.ToString();
     }
 
@@ -970,6 +973,9 @@ public sealed class Database
             ) WITHOUT ROWID;
             """;
         marks.ExecuteNonQuery();
+
+        // How far each PC's clock is from the server's, in seconds (ahead is positive), at its last check-in.
+        AddColumnIfMissing(connection, "devices", "clock_offset", "INTEGER");
 
         // Network discovery: devices seen on your networks, by network card (or address when the card isn't known).
         using var discovered = connection.CreateCommand();

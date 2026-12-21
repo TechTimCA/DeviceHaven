@@ -953,6 +953,10 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [windows, linux]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write       # the Releases page
+      id-token: write       # the two below: a signed statement of where the files were built
+      attestations: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -963,13 +967,23 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      - name: Add the Proxmox script
+        run: cp src/installer/Linux/proxmox-devicehaven.sh out/
+      # GitHub signs that these exact files were built by this workflow from this commit. Check one with:
+      #   gh attestation verify <file> --repo TechTimCA/DeviceHaven
+      - name: Attest where the files were built
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            out/*.msi
+            out/*.deb
+            out/proxmox-devicehaven.sh
       - name: Publish on the Releases page
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp src/installer/Linux/proxmox-devicehaven.sh out/
           (cd out && sha256sum *.msi *.deb proxmox-devicehaven.sh > SHA256SUMS && cat SHA256SUMS)
           ls -la out
-          NOTES="Preview build. Windows server: DeviceHaven-Server.msi. Linux server (Debian/Ubuntu, Proxmox LXC): devicehaven-server_${VERSION}_amd64.deb, or run proxmox-devicehaven.sh on the Proxmox host to make the container and install it. SHA256SUMS lists every file's hash. Each PC: DeviceHaven-Agent.msi. See the README and docs/INTERNET.md."
+          NOTES="Preview build. Windows server: DeviceHaven-Server.msi. Linux server (Debian/Ubuntu, Proxmox LXC): devicehaven-server_${VERSION}_amd64.deb, or run proxmox-devicehaven.sh on the Proxmox host to make the container and install it. SHA256SUMS lists every file's hash, and 'gh attestation verify FILE --repo TechTimCA/DeviceHaven' proves a file was built from this code. Each PC: DeviceHaven-Agent.msi. See the README and docs/INTERNET.md."
           gh release create "v$VERSION" out/*.msi out/*.deb out/proxmox-devicehaven.sh out/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --title "DeviceHaven $VERSION (preview)" --notes "$NOTES" --generate-notes --prerelease --target "$GITHUB_SHA"

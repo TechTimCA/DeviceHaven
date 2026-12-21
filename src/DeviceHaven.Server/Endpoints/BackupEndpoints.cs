@@ -9,6 +9,8 @@ public sealed record BackupRequest(string? Password, bool IncludePackages);
 
 public sealed record BackupScheduleRequest(bool Enabled, string? Folder, int Hour, int Keep, bool IncludePackages, string? Password);
 
+public sealed record BackupTestRequest(string? Password);
+
 /// <summary>Backups you download, scheduled backups to a folder, and restoring one.</summary>
 public static partial class BackupEndpoints
 {
@@ -30,7 +32,7 @@ public static partial class BackupEndpoints
         admin.MapGet("/backup/schedule", (BackupService backups) =>
         {
             var schedule = backups.GetSchedule();
-            return Results.Ok(new { schedule, hasPassword = backups.HasSavedPassword, folder = backups.FolderFor(schedule), files = SafeList(backups, schedule) });
+            return Results.Ok(new { schedule, hasPassword = backups.HasSavedPassword, folder = backups.FolderFor(schedule), files = SafeList(backups, schedule), lastTest = backups.LastTest });
         });
 
         admin.MapPut("/backup/schedule", (BackupScheduleRequest request, BackupService backups, IDataProtectionProvider protection, Store store) =>
@@ -75,6 +77,22 @@ public static partial class BackupEndpoints
             if (!File.Exists(path)) return Results.NotFound();
             store.Audit(AdminEndpoints.Actor, "backup.downloaded", name, "saved backup");
             return Results.File(path, "application/octet-stream", name);
+        });
+
+        // Test a saved backup: opens it apart from this server, to prove it can be restored. A password is only
+        // needed when it isn't the saved one (the backup is from before the password changed).
+        admin.MapPost("/backup/files/{name}/test", async (string name, BackupTestRequest? request, BackupService backups, IDataProtectionProvider protection, Store store, CancellationToken ct) =>
+        {
+            if (!FileName().IsMatch(name)) return Results.NotFound();
+            var path = Path.Combine(backups.FolderFor(backups.GetSchedule()), name);
+            if (!File.Exists(path)) return Results.NotFound();
+            var password = request?.Password is { Length: > 0 } given ? given
+                : backups.GetProtectedPassword() is { } secret ? protection.CreateProtector(BackupScheduler.Purpose).Unprotect(secret) : null;
+            if (password is null) return AgentEndpoints.Error(409, "password_needed", "Enter the backup's password.");
+            await using var file = File.OpenRead(path);
+            var test = await backups.TestAsync(file, name, password, ct);
+            store.Audit(AdminEndpoints.Actor, test.Ok ? "backup.tested" : "backup.test_failed", name, test.Message);
+            return Results.Ok(test);
         });
 
         // Restore: the backup file is the request body, its password in a header. The server restarts to finish.
@@ -122,6 +140,7 @@ public static partial class BackupEndpoints
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
     }
 
-    [GeneratedRegex(@"^DeviceHaven-[0-9-]{10,20}\.dhbackup$")]
+    // The date and time, and "-before-0.13.150" on the ones made before a server update.
+    [GeneratedRegex(@"^DeviceHaven-[0-9-]{10,20}(-before-[0-9]{1,6}(\.[0-9]{1,6}){1,3})?\.dhbackup$")]
     private static partial Regex FileName();
 }

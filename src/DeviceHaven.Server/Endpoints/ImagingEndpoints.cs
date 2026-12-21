@@ -1510,7 +1510,7 @@ public static partial class ImagingEndpoints
             {
                 var side = Path.Combine(files.IncomingDir(id), f.Name + ".sha256");
                 var parts = ImageRules.IsOutputName(f.Name) && File.Exists(side) ? File.ReadAllText(side).Split(' ') : [];
-                if (parts.Length != 2 || parts[0] != f.Sha256.ToLowerInvariant() || parts[1] != f.SizeBytes.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                if (parts.Length != 2 || !string.Equals(parts[0], f.Sha256, StringComparison.OrdinalIgnoreCase) || parts[1] != f.SizeBytes.ToString(System.Globalization.CultureInfo.InvariantCulture))
                 {
                     files.ClearIncoming(id);
                     store.FinishImageBuild(id, false, $"{f.Name} didn't arrive intact. Build it again.", null, null, false);

@@ -10,9 +10,11 @@ namespace DeviceHaven.Agent;
 /// so a long Windows Update install never holds up check-ins. Results are
 /// saved until the server confirms it has them.
 /// </summary>
+#pragma warning disable CA1001 // A SemaphoreSlim whose wait handle is never used holds nothing to dispose.
 public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILogger<CommandRunner> log, IRemoteTools? tools = null, PackageInstaller? packages = null, ImageBuilder? images = null,
     IPcSecurity? security = null, Func<ServerClient>? server = null, IMonitor? monitor = null, ILostDevice? lost = null, ISystemActions? system = null,
     IVendorUpdates? vendor = null)
+#pragma warning restore CA1001
 {
     private readonly Channel<AgentCommand> _queue = Channel.CreateUnbounded<AgentCommand>();
     private readonly HashSet<Guid> _seen = [];
@@ -337,7 +339,9 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             case CommandKinds.BuildImage:
             {
                 if (images is null) return new CommandResult(command.Id, false, "Images can only be built on Windows.", now);
+#pragma warning disable CA1416 // Only Windows agents are given an image builder.
                 return await images.RunAsync(command, Parse(command, ProtocolJson.Default.ImageBuildPayload), ct).ConfigureAwait(false);
+#pragma warning restore CA1416
             }
 
             case CommandKinds.LostOn:

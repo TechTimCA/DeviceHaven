@@ -125,7 +125,7 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
         store.Audit(session.Admin, $"{prefix}.ended", session.Hostname, $"{minutes} min");
         await CloseAsync(viewer, "Session ended").ConfigureAwait(false);
         await CloseAsync(pc, "Session ended").ConfigureAwait(false);
-        session.Pc.TrySetCanceled();
+        session.Pc.TrySetCanceled(CancellationToken.None);
     }
 
     /// <summary>The PC's side: hands its socket to the waiting viewer and stays open until the session ends.</summary>

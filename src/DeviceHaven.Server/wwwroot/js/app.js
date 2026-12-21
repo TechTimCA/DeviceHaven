@@ -10252,7 +10252,7 @@
     const apps = inv?.apps ?? [];
     const tabs = [
       ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['vulns', factsOf(d.id)?.vulnerabilities ? `Vulnerabilities (${factsOf(d.id).vulnerabilities})` : 'Vulnerabilities'], ['configs', 'Configurations'], ['policy', 'Group Policy'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
-      ['software', `Software${apps.length ? ` (${apps.length})` : ''}`], ['hardware', 'Hardware'],
+      ['software', `Software${apps.length ? ` (${apps.length})` : ''}`], ['hardware', 'Hardware'], ['diagnostics', 'Diagnostics'],
       admin ? ['tools', 'Remote tools'] : null, ['activity', 'Activity'],
     ].filter(Boolean);
     if (!tabs.some(([k]) => k === deviceTab)) deviceTab = 'overview';
@@ -10266,6 +10266,7 @@
       updates: updatesPane(d, upd),
       software: softwarePane(inv),
       hardware: hardwarePane(inv),
+      diagnostics: diagnosticsPane(d),
       tools: admin ? el('div', {}, livePanel(d), el('div', { class: 'card pad' }, ...remoteTools(d))) : null,
       activity: activityPane(jobs),
     };
@@ -10464,6 +10465,30 @@
       el('td', {}, n.gateway ?? '–'), el('td', {}, n.macAddress ?? '–'),
       el('td', {}, n.speedMbps ? (n.speedMbps >= 1000 ? `${n.speedMbps / 1000} Gbps` : `${n.speedMbps} Mbps`) : '–'))))));
     return el('div', {}, ...cards);
+  }
+
+  /** Is this PC healthy, and if not, why? Loaded on its own, so the rest of the page doesn't wait for it. */
+  function diagnosticsPane(d) {
+    const pane = el('div', {}, el('div', { class: 'card' }, el('p', { class: 'empty' }, 'Checking…')));
+    const looks = { ok: ['circle-check', 'ico-ok', 'Healthy'], warning: ['triangle-alert', 'ico-warn', 'Warning'], problem: ['circle-x', 'ico-bad', 'Problem'], unknown: ['circle-dashed', '', 'Not known'] };
+    const load = async () => {
+      const r = await api(`devices/${d.id}/diagnostics`).catch(() => null);
+      if (!r) { pane.replaceChildren(el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The checks couldn\'t be loaded.'))); return; }
+      const order = { problem: 0, warning: 1, unknown: 2, ok: 3 };
+      const head = el('div', { class: 'card-head' },
+        el('div', {}, el('h2', {}, r.summary), el('p', { class: 'muted small' }, 'From what the server knows about this PC. Works while it\'s off, too.')),
+        el('button', { type: 'button', class: 'btn small', onclick: load }, icon('refresh-cw'), 'Check again'));
+      pane.replaceChildren(
+        el('div', { class: 'card' }, head, el('div', { class: 'list-rows diag' }, ...[...r.checks].sort((a, b) => order[a.state] - order[b.state]).map((c) => {
+          const [name, cls, label] = looks[c.state] ?? looks.unknown;
+          return el('div', { class: 'list-row' }, icon(name, cls), el('div', { class: 'grow' },
+            el('strong', {}, c.title, el('span', { class: 'sr-only' }, ` (${label})`)), el('span', { class: 'sub-line' }, c.detail), c.fix ? el('span', { class: 'sub-line fix' }, c.fix) : null));
+        }))),
+        r.failedJobs.length ? cardWith('Failed jobs', 'In the last 14 days, newest first.', simpleTable(['When', 'Job', 'Why'], r.failedJobs.map((j) =>
+          el('tr', {}, el('td', {}, ago(j.at)), el('td', { class: 'name' }, jobNames[j.kind] ?? j.kind), el('td', {}, j.message ?? 'No reason given'))))) : '');
+    };
+    load();
+    return pane;
   }
 
   function activityPane(jobs) {
@@ -10763,6 +10788,7 @@
     'discovery.forgotten': ['Forgot a device found on the network', 'trash-2'], 'discovery.vendor_ignored': ['Ignored a maker\'s devices', 'ban'], 'discovery.vendor_unignored': ['Stopped ignoring a maker\'s devices', 'eye'],
     'discovery.unifi_saved': ['Connected UniFi', 'network'], 'discovery.unifi_removed': ['Removed UniFi', 'trash-2'],
     'backup.created': ['Made a backup', 'database-backup'], 'backup.downloaded': ['Downloaded a backup', 'download'], 'backup.failed': ['A backup failed', 'circle-alert'],
+    'backup.tested': ['Tested a backup', 'circle-check'], 'backup.test_failed': ['A backup test failed', 'circle-alert'],
     'backup.restore_started': ['Started restoring a backup', 'rotate-ccw'], 'backup.restored': ['Restored a backup', 'rotate-ccw'],
     'backup.schedule_changed': ['Changed scheduled backups', 'calendar-clock'], 'bitlocker.key_viewed': ['Viewed a BitLocker recovery key', 'eye'],
     'catalog.added': ['Added an app to the catalog', 'plus'], 'catalog.removed': ['Took an app out of the catalog', 'trash-2'],
@@ -10899,10 +10925,39 @@
     $('bs-password').value = '';
     $('bs-password').placeholder = r.hasPassword ? 'Unchanged' : 'At least 12 characters';
     $('bs-password-hint').textContent = r.hasPassword ? 'Saved (encrypted). Type a new one to change it.' : 'Needed for scheduled backups. Keep a copy: you need it to restore.';
+    showBackupTest(r.lastTest);
     $('bs-files').replaceChildren(...(r.files.length ? r.files.map((f) => el('tr', {},
       el('td', {}, f.name), el('td', {}, bytes(f.sizeBytes)), el('td', {}, ago(f.createdAt)),
-      el('td', { class: 'actions-cell' }, el('a', { class: 'btn small', href: `/api/admin/backup/files/${encodeURIComponent(f.name)}`, download: f.name }, icon('download'), 'Download'))))
+      el('td', { class: 'actions-cell' }, el('button', { type: 'button', class: 'btn small', onclick: (e) => testBackup(f.name, e.currentTarget) }, icon('circle-check'), 'Test'), ' ',
+        el('a', { class: 'btn small', href: `/api/admin/backup/files/${encodeURIComponent(f.name)}`, download: f.name }, icon('download'), 'Download'))))
       : [el('tr', {}, el('td', { colspan: 4, class: 'muted' }, 'None yet.'))]));
+  }
+
+  function showBackupTest(t) {
+    $('bs-test').hidden = !t;
+    if (!t) return;
+    $('bs-test').className = `callout ${t.ok ? 'info' : 'bad'}`;
+    $('bs-test').replaceChildren(icon(t.ok ? 'circle-check' : 'circle-alert', 'sm'), el('span', {},
+      el('strong', {}, t.ok ? 'The last test passed. ' : 'The last test failed. '),
+      `${t.file}, tested ${ago(t.at).toLowerCase()}: ${t.message}${t.devices != null ? ` ${plural(t.devices, 'device')} in it.` : ''}`));
+  }
+
+  /** Proves a saved backup can be restored. Asks for its password only when the saved one doesn't open it. */
+  async function testBackup(name, button) {
+    button.disabled = true;
+    const run = (password) => api(`backup/files/${encodeURIComponent(name)}/test`, { method: 'POST', body: JSON.stringify({ password }) });
+    try {
+      let t = await run(null);
+      if (!t.ok && /^Wrong password/.test(t.message)) {
+        const answer = askText('This backup has another password', 'Its password');
+        $('cf-text').querySelector('input').type = 'password';
+        $('cf-ok').textContent = 'Test';
+        const password = await answer;
+        if (password) t = await run(password);
+      }
+      showBackupTest(t);
+      toast(t.ok ? 'This backup can be restored.' : `This backup can't be restored: ${t.message}`, t.ok ? 'ok' : 'error');
+    } finally { button.disabled = false; }
   }
 
   $('backup-now').addEventListener('submit', async (e) => {

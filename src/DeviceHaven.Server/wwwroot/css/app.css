@@ -511,7 +511,11 @@ a.list-row:hover { background: var(--hover); text-decoration: none; }
 .list-row .grow { flex: 1; min-width: 0; }
 .list-row .sub-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .list-row svg.i { color: var(--muted); }
-.list-row .ico-bad { color: var(--bad); } .list-row .ico-warn { color: var(--warn); }
+.list-rows.diag .list-row { align-items: flex-start; }
+.list-rows.diag .sub-line { white-space: normal; }
+.list-rows.diag .fix { color: var(--ink); }
+.list-row svg.ico-ok { color: var(--ok); }
+.list-row svg.ico-bad { color: var(--bad); } .list-row svg.ico-warn { color: var(--warn); }
 .bars { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px 18px; }
 .bar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; font-size: 13px; }
 .bar-row .track { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; }

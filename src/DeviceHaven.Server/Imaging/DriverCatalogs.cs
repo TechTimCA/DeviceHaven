@@ -21,7 +21,9 @@ public sealed record VendorPack(
 /// The driver pack catalogs Dell, HP and Lenovo publish for deploying Windows. DeviceHaven keeps a copy (checked once a
 /// day, or when asked), finds the pack for each PC model, and says when a newer one is out.
 /// </summary>
+#pragma warning disable CA1001 // A SemaphoreSlim whose wait handle is never used holds nothing to dispose.
 public sealed class DriverCatalogs(ImagingFiles files, IHttpClientFactory http, ILogger<DriverCatalogs> log)
+#pragma warning restore CA1001
 {
     public const string HttpClientName = "driver-catalogs";
     public static readonly string[] Vendors = ["Dell", "HP", "Lenovo"];

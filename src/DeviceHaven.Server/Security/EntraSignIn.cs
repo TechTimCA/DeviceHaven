@@ -182,7 +182,7 @@ public sealed class EntraSignIn(Store store, Database db, IHttpClientFactory htt
             using var r = find.ExecuteReader();
             if (r.Read()) (id, username, current) = (r.GetInt64(0), r.GetString(1), r.GetString(2));
         }
-        if (id is null)
+        if (id is null || username is null)
         {
             if (role is null) return new(null, null, $"{upn} isn't allowed to use DeviceHaven. Ask an admin to give you a DeviceHaven role in Entra ID or add an account for you.");
             if (AuthService.UsernameProblem(upn) is not null) return new(null, null, "Your Microsoft username can't be used as a DeviceHaven username.");

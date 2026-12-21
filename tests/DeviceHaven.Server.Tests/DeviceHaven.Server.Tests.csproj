@@ -4,7 +4,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
-    <NoWarn>$(NoWarn);CA1707;CA2234;CA1001;CA2000;CA1859;CA1822</NoWarn>
+    <!-- CA1416: some Windows parts of the agent are tested everywhere, where they only touch files and state. -->
+    <NoWarn>$(NoWarn);CA1707;CA2234;CA1001;CA2000;CA1859;CA1822;CA1416</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

@@ -575,7 +575,7 @@ public sealed class ImageBuilder(AgentStore store, Func<ServerClient> client, IL
     // ---------- Running tools ----------
 
     private async Task<string> DismAsync(CancellationToken ct, params string[] args) =>
-        await RunCheckedAsync(Dism, ["/English", .. args], $"DISM {args.FirstOrDefault(a => a.StartsWith("/", StringComparison.Ordinal) && !a.StartsWith("/Image:", StringComparison.Ordinal))}", ct).ConfigureAwait(false);
+        await RunCheckedAsync(Dism, ["/English", .. args], $"DISM {args.FirstOrDefault(a => a.StartsWith('/') && !a.StartsWith("/Image:", StringComparison.Ordinal))}", ct).ConfigureAwait(false);
 
     private async Task<string> RunCheckedAsync(string file, IReadOnlyList<string> args, string what, CancellationToken ct)
     {

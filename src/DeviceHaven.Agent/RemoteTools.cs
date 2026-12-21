@@ -120,17 +120,17 @@ public sealed class WindowsRemoteTools(string dataDirectory, ILogger<WindowsRemo
         return $"{s.DisplayName} is now {s.Status.ToString().ToLowerInvariant()}";
     }
 
-    public IReadOnlyList<EventInfo> ReadEvents(EventLogPayload q)
+    public IReadOnlyList<EventInfo> ReadEvents(EventLogPayload query)
     {
-        var levels = q.ErrorsOnly ? "(Level=1 or Level=2 or Level=3)" : "(Level>=0)";
-        var ms = (long)TimeSpan.FromHours(Math.Clamp(q.Hours, 1, 720)).TotalMilliseconds;
-        var query = new EventLogQuery(q.Log, PathType.LogName, $"*[System[{levels} and TimeCreated[timediff(@SystemTime) <= {ms}]]]")
+        var levels = query.ErrorsOnly ? "(Level=1 or Level=2 or Level=3)" : "(Level>=0)";
+        var ms = (long)TimeSpan.FromHours(Math.Clamp(query.Hours, 1, 720)).TotalMilliseconds;
+        var log = new EventLogQuery(query.Log, PathType.LogName, $"*[System[{levels} and TimeCreated[timediff(@SystemTime) <= {ms}]]]")
         {
             ReverseDirection = true,   // newest first
         };
         var list = new List<EventInfo>();
-        using var reader = new EventLogReader(query);
-        var max = Math.Clamp(q.MaxEvents, 1, 500);
+        using var reader = new EventLogReader(log);
+        var max = Math.Clamp(query.MaxEvents, 1, 500);
         while (list.Count < max && reader.ReadEvent() is { } e)
         {
             using (e)

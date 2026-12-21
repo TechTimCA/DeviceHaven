@@ -27,6 +27,7 @@ builder.Services.AddWindowsService(o => o.ServiceName = "DeviceHavenAgent");
 builder.Services.AddSystemd();   // Linux: log lines the journal understands, and a clean stop when systemd asks
 builder.Services.AddSingleton(new AgentStore());
 builder.Services.AddSingleton(sp => InventoryCollectorFactory.Create(sp.GetRequiredService<ILoggerFactory>()));
+#pragma warning disable CA1416 // Each part runs behind an OperatingSystem check; the analyzer doesn't follow it into the lambdas.
 if (OperatingSystem.IsLinux())
 {
     builder.Services.AddSingleton<IRemoteTools>(sp => new DeviceHaven.Agent.Linux.LinuxRemoteTools(
@@ -104,6 +105,7 @@ if (OperatingSystem.IsWindows())
     builder.Services.AddSingleton<IRemoteTools>(sp => new WindowsRemoteTools(
         sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<WindowsRemoteTools>>()));
 }
+#pragma warning restore CA1416
 builder.Services.AddSingleton<CommandRunner>();
 builder.Services.AddHostedService(sp => new AgentWorker(
     sp.GetRequiredService<AgentStore>(),

@@ -582,7 +582,7 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         Assert.Equal(HttpStatusCode.Conflict, (await _admin.DeleteAsync("/api/admin/groups/1")).StatusCode);
 
         var devices = await _admin.GetFromJsonAsync<List<DeviceSummary>>("/api/admin/devices");
-        Assert.Equal((1L, "Everyone"), (devices!.Single().GroupId, devices.Single().GroupName));
+        Assert.Equal((1L, "Everyone"), (devices!.Single().GroupId, devices!.Single().GroupName));
         var groups = await _admin.GetFromJsonAsync<List<GroupInfo>>("/api/admin/groups");
         Assert.Equal(1, groups!.Single().DeviceCount);
     }

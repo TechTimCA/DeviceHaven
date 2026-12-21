@@ -364,6 +364,10 @@ public static class AdminEndpoints
             return Results.NoContent();
         });
 
+        // Is this PC healthy, and if not, why: the Diagnostics tab.
+        admin.MapGet("/devices/{id:guid}/diagnostics", (Guid id, DeviceDiagnostics diagnostics) =>
+            diagnostics.For(id) is { } report ? Results.Ok(report) : Results.NotFound());
+
         admin.MapGet("/devices/{id:guid}/updates", (Guid id, Store store) => store.GetDeviceUpdates(id));
 
         admin.MapGet("/devices/{id:guid}/commands", (Guid id, Store store) => store.ListCommands(id));

@@ -14,6 +14,7 @@ public sealed class CertificateProvider
 {
     private const string CertFile = "server-cert.pfx";
     private const string PasswordFile = "server-cert.key";
+    private const string Purpose = "DeviceHaven.ServerCertificate.v1";
 
     private readonly string _directory;
     private readonly IDataProtector _protector;
@@ -23,7 +24,7 @@ public sealed class CertificateProvider
     public CertificateProvider(string dataDirectory, IDataProtectionProvider dataProtection, ILogger<CertificateProvider> log)
     {
         _directory = dataDirectory;
-        _protector = dataProtection.CreateProtector("DeviceHaven.ServerCertificate.v1");
+        _protector = dataProtection.CreateProtector(Purpose);
         _log = log;
     }
 
@@ -36,6 +37,14 @@ public sealed class CertificateProvider
 
     public static string PinOf(X509Certificate2 certificate) =>
         "sha256//" + Convert.ToBase64String(SHA256.HashData(certificate.PublicKey.ExportSubjectPublicKeyInfo()));
+
+    /// <summary>Opens the certificate saved in a folder with these keys, to prove it can be. Throws if it can't; changes nothing.</summary>
+    internal static void Check(string directory, IDataProtectionProvider keys)
+    {
+        var password = keys.CreateProtector(Purpose).Unprotect(File.ReadAllText(Path.Combine(directory, PasswordFile)));
+        using var certificate = X509CertificateLoader.LoadPkcs12FromFile(Path.Combine(directory, CertFile), password, X509KeyStorageFlags.EphemeralKeySet);
+        if (!certificate.HasPrivateKey) throw new CryptographicException("The certificate has no private key.");
+    }
 
     private X509Certificate2 LoadOrCreate()
     {

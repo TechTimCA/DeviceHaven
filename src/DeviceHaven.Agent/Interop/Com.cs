@@ -93,13 +93,17 @@ internal unsafe struct Variant
 
     public static Variant Of(int value) => new() { Type = VT_I4, I4 = value };
     public static Variant Of(bool value) => new() { Type = VT_BOOL, I2 = (short)(value ? -1 : 0) };
+#pragma warning disable CA1416 // Variants with text only exist where COM does: on Windows.
     public static Variant Of(string value) => new() { Type = VT_BSTR, Pointer = Com.SysAllocString(value) };
+#pragma warning restore CA1416
     public static Variant OfDispatch(nint obj) => new() { Type = VT_DISPATCH, Pointer = obj };
 
     /// <summary>Plain .NET value: string, bool, number, or null for anything else (arrays, objects).</summary>
     public readonly object? ToObject() => Type switch
     {
+#pragma warning disable CA1416 // Variants with text only exist where COM does: on Windows.
         VT_BSTR => Com.FromBstr(Pointer),
+#pragma warning restore CA1416
         VT_BOOL => I2 != 0,
         VT_I1 => (sbyte)U1,
         VT_UI1 => U1,

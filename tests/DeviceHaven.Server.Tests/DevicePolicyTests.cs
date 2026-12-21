@@ -364,7 +364,7 @@ public sealed class DevicePolicyTests : IDisposable
         Assert.Contains("Lock after no use: 10 minutes → 15 minutes", changed);
         Assert.Contains("Copilot in Windows: Off → Not configured", changed);
         Assert.Contains("YouTube Restricted Mode: Not configured → Strict", changed);
-        Assert.DoesNotContain(changed, l => l.StartsWith("For:"));
+        Assert.DoesNotContain(changed, l => l!.StartsWith("For:"));
         var created = changes.Single(c => c.Action == "policy.created").Lines;
         Assert.Equal(["Lock after no use: 10 minutes", "Copilot in Windows: Off", "Linked to: Every PC"], created);
 

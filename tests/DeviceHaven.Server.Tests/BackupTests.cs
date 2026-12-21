@@ -139,4 +139,66 @@ public sealed class BackupTests : IDisposable
         using var viewer = factory.CreateAdminClient("viewer");
         Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync("/api/admin/backup", new { password = Password })).StatusCode);
     }
+
+    [Fact]
+    public async Task A_saved_backup_can_be_tested_without_touching_the_server()
+    {
+        using var factory = new TestServerFactory();
+        using var admin = factory.CreateAdminClient();
+        var fingerprint = (await admin.GetFromJsonAsync<JsonElement>("/api/admin/server")).GetProperty("fingerprint").GetString();
+        var enrolled = await (await admin.PostAsJsonAsync("/api/agent/enroll", new EnrollRequest(await factory.CreateCodeAsync(), "PC-1", "Windows 11 Pro", "10.0.26200", "0.10.0")))
+            .Content.ReadFromJsonAsync(ProtocolJson.Default.EnrollResponse);
+        using (var checkIn = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
+        {
+            Content = JsonContent.Create(new CheckInRequest("0.10.0", DateTimeOffset.UtcNow, null, null, EscrowHash: "H",
+                RecoveryKeys: [new RecoveryKey("C:", "{6A1B2C3D-0000-4E5F-8A9B-0C1D2E3F4A5B}", "111111-222222-333333-444444-555555-666666-777777-888888")]), ProtocolJson.Default.CheckInRequest),
+        })
+        {
+            checkIn.Headers.Authorization = new("Bearer", enrolled!.DeviceToken);
+            Assert.Equal(HttpStatusCode.OK, (await admin.SendAsync(checkIn)).StatusCode);
+        }
+        var folder = Path.Combine(factory.DataDirectory, "saved");
+        await admin.PutAsJsonAsync("/api/admin/backup/schedule", new { enabled = true, folder, hour = 18, keep = 5, includePackages = false, password = Password });
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsync("/api/admin/backup/run", null)).StatusCode);
+        var file = Directory.GetFiles(folder).Single();
+        var name = Path.GetFileName(file);
+
+        async Task<BackupTest> TestAsync(string n, string? password = null)
+        {
+            var response = await admin.PostAsJsonAsync($"/api/admin/backup/files/{n}/test", new { password });
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<BackupTest>())!;
+        }
+
+        var good = await TestAsync(name);
+        Assert.True(good.Ok, good.Message);
+        Assert.Equal(1, good.Devices);
+        Assert.Contains("Wrong password", (await TestAsync(name, "some other password")).Message);
+        Assert.Empty(Directory.GetDirectories(factory.DataDirectory, "backup-test-*"));      // nothing left behind
+        Assert.Empty(Directory.GetDirectories(factory.DataDirectory, "restore-pending*"));   // and nothing about to be restored
+        Assert.Equal(fingerprint, (await admin.GetFromJsonAsync<JsonElement>("/api/admin/server")).GetProperty("fingerprint").GetString());
+
+        // Backups made before a server update can be tested and downloaded too.
+        var before = "DeviceHaven-2026-11-25-1800-before-0.13.150.dhbackup";
+        var bytes = await File.ReadAllBytesAsync(file);
+        await File.WriteAllBytesAsync(Path.Combine(folder, before), bytes);
+        Assert.True((await TestAsync(before)).Ok);
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync($"/api/admin/backup/files/{before}")).StatusCode);
+
+        // A damaged one fails, and the page remembers it.
+        bytes[^20] ^= 0xFF;
+        await File.WriteAllBytesAsync(Path.Combine(folder, before), bytes);
+        Assert.False((await TestAsync(before)).Ok);
+        Assert.False((await admin.GetFromJsonAsync<JsonElement>("/api/admin/backup/schedule")).GetProperty("lastTest").GetProperty("ok").GetBoolean());
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.PostAsJsonAsync("/api/admin/backup/files/..%2Fdevicehaven.db/test", new { })).StatusCode);
+
+        // A backup whose certificate doesn't belong to its keys is caught: agents wouldn't trust the restored server.
+        await File.WriteAllTextAsync(Path.Combine(factory.DataDirectory, "server-cert.key"), "not a password these keys made");
+        factory.Time.Advance(TimeSpan.FromMinutes(5));
+        var broken = await (await admin.PostAsync("/api/admin/backup/run", null)).Content.ReadFromJsonAsync<BackupFile>();
+        Assert.Contains("certificate", (await TestAsync(broken!.Name)).Message);
+
+        using var viewer = factory.CreateAdminClient("viewer");
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync($"/api/admin/backup/files/{name}/test", new { })).StatusCode);
+    }
 }

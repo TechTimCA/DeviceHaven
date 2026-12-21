@@ -2388,7 +2388,7 @@
             </form>
           </div>
           <div class="settings-row">
-            <div><h2>Scheduled backups</h2><p>A backup every day, kept in a folder on the server. A folder on another disk or a network share is safer.</p></div>
+            <div><h2>Scheduled backups</h2><p>A backup every day, kept in a folder on the server. A folder on another disk or a network share is safer. Each one is then tested to prove it can be restored; if a backup or its test fails, your alert destinations are told.</p></div>
             <form class="card pad" id="backup-schedule">
               <label class="check"><input type="checkbox" id="bs-on"> Make a backup every day</label>
               <div class="grid2">
@@ -2405,6 +2405,7 @@
                 <button class="btn" type="button" id="bs-run">Back up now</button>
                 <span id="bs-saved" class="ok" hidden>Saved</span>
               </div>
+              <div id="bs-test" class="callout" hidden></div>
               <div class="table-wrap bordered"><table>
                 <thead><tr><th>Saved backups</th><th>Size</th><th>Made</th><th></th></tr></thead>
                 <tbody id="bs-files"></tbody>

@@ -25,7 +25,7 @@ public sealed partial class PolicyTemplateCollector(ILogger log, Func<HttpClient
         {
             Timeout = TimeSpan.FromMinutes(10),
         };
-        if (!client.DefaultRequestHeaders.UserAgent.Any()) client.DefaultRequestHeaders.UserAgent.ParseAdd(Agent);
+        if (client.DefaultRequestHeaders.UserAgent.Count == 0) client.DefaultRequestHeaders.UserAgent.ParseAdd(Agent);
         return client;
     }
 
