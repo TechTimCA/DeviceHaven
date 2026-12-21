@@ -942,7 +942,7 @@ public sealed class Database
 
         MigrateAppAssignments(connection);
 
-        // 0.13.160: staged rollouts (a change goes to a few devices first). base: a GPO as it was, for devices still waiting.
+        // 0.13.161: staged rollouts (a change goes to a few devices first). base: a GPO as it was, for devices still waiting.
         using var rollouts = connection.CreateCommand();
         rollouts.CommandText = """
             CREATE TABLE IF NOT EXISTS rollouts (
