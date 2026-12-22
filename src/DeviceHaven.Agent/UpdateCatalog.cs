@@ -17,7 +17,7 @@ public static partial class UpdateCatalog
     /// <summary>Feature update names, so the right row is picked when one KB covers several versions.</summary>
     private static readonly Dictionary<int, string> Versions = new()
     {
-        [19045] = "22H2", [22621] = "22H2", [22631] = "23H2", [26100] = "24H2", [26200] = "25H2",
+        [19045] = "22H2", [22621] = "22H2", [22631] = "23H2", [26100] = "24H2", [26200] = "25H2", [26300] = "26H2",
     };
 
     public sealed record Found(string Title, IReadOnlyList<Uri> Files);

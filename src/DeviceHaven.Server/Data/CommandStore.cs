@@ -364,9 +364,11 @@ public sealed partial class Store
         {
             meta.Transaction = tx;
             meta.CommandText = """
-                UPDATE devices SET updates_hash = $h, updates_at = $at, reboot_pending = $rb, updates_error = $err WHERE id = $d
+                UPDATE devices SET updates_hash = $h, updates_at = $at, reboot_pending = $rb, updates_error = $err, version_holds = $holds WHERE id = $d
                 """;
             meta.Parameters.AddWithValue("$h", hash);
+            meta.Parameters.AddWithValue("$holds", report.Holds is { Count: > 0 } holds
+                ? string.Join('|', holds.Take(20).Select(h => $"{Clip(h.Version, 20)}={Clip(h.Id, 100)}".Replace("|", "", StringComparison.Ordinal))) : DBNull.Value);
             meta.Parameters.AddWithValue("$at", report.ScannedAt.ToString("O", CultureInfo.InvariantCulture));
             meta.Parameters.AddWithValue("$rb", report.RebootPending ? 1 : 0);
             var error = string.Join(" ", new[] { report.AppScanError, report.WindowsScanError }.Where(e => !string.IsNullOrWhiteSpace(e)));

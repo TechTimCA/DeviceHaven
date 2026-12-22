@@ -172,6 +172,30 @@ public sealed class WindowsUpdateClient(ILogger log)
             || lm.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending") is not null;
     }
 
+    /// <summary>
+    /// The Windows versions Microsoft holds back from this PC because of a known problem with its hardware or apps.
+    /// Windows' compatibility check writes them here; GStatus 2 means no hold is in effect.
+    /// </summary>
+    public static IReadOnlyList<VersionHold>? ReadHolds()
+    {
+        try
+        {
+            using var root = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TargetVersionUpgradeExperienceIndicators");
+            if (root is null) return null;
+            var holds = new List<VersionHold>();
+            foreach (var name in root.GetSubKeyNames())
+            {
+                using var key = root.OpenSubKey(name);
+                var id = key?.GetValue("GatedBlockId") switch { string s => s, string[] many => string.Join(", ", many), int n => n.ToString(CultureInfo.InvariantCulture), _ => null };
+                if (string.IsNullOrWhiteSpace(id) || id.Equals("None", StringComparison.OrdinalIgnoreCase) || id == "0") continue;
+                if (Convert.ToString(key!.GetValue("GStatus"), CultureInfo.InvariantCulture) == "2") continue;
+                holds.Add(new VersionHold(name, id.Length > 100 ? id[..100] : id));
+            }
+            return holds.Count == 0 ? null : holds;
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or IOException or UnauthorizedAccessException) { return null; }
+    }
+
     private static Dispatch CreateSession()
     {
         var session = Dispatch.Create(UpdateSessionClsid);

@@ -820,6 +820,11 @@ public sealed partial class Store
                 settings.Add(e with { Skipped = "DeviceHaven installs Windows updates on this PC (Windows Update control), so Windows' own automatic updates stay off." });
                 continue;
             }
+            if (def.Id == "stay-on-version" && RingFor(deviceId).Ring is { Settings.WindowsVersion: { } ringVersion } versionRing)
+            {
+                settings.Add(e with { Skipped = $"Overruled by the {versionRing.Name} update ring, which keeps this PC on Windows 11 {ringVersion}." });
+                continue;
+            }
             settings.Add(e);
             payload.Add(new PolicySettingPayload(def.Id, def.Title, def.ValuesFor(e.Value).Where(PolicyValueRules.IsValid).ToList()));
         }
@@ -847,9 +852,11 @@ public sealed partial class Store
         Func<WifiNetwork, string?>? openWifi = null, IReadOnlyList<DevicePolicy>? policies = null)
     {
         var payload = Imaging.PolicyCatalog.Resolve(effective, openWifi);
-        if (!takesDevicePolicies) return payload;
+        var version = RingFor(deviceId).Ring?.Settings.WindowsVersion;
+        if (!takesDevicePolicies) return Imaging.PolicyCatalog.WithVersion(payload, version);
         var taken = ResolveDevicePolicy(deviceId, policies).Payload.Settings.SelectMany(s => s.Values).Select(v => v.Id).ToHashSet(StringComparer.Ordinal);
-        return Imaging.PolicyCatalog.Without(payload, taken);
+        // The update ring's Windows version, unless a GPO's own registry settings already say one.
+        return Imaging.PolicyCatalog.WithVersion(Imaging.PolicyCatalog.Without(payload, taken), Imaging.PolicyCatalog.SetsVersion(taken) ? null : version);
     }
 
     /// <summary>A fingerprint of exactly what the PC should have.</summary>

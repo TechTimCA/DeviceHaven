@@ -517,6 +517,28 @@ public static partial class PolicyCatalog
         };
     }
 
+    private static RegistryValue[] VersionValues(string version) =>
+        [M(Wu, "TargetReleaseVersion", 1), MS(Wu, "ProductVersion", "Windows 11"), MS(Wu, "TargetReleaseVersionInfo", version)];
+
+    /// <summary>Does a device policy on this PC already say which Windows version to be on?</summary>
+    public static bool SetsVersion(IReadOnlySet<string> taken) => VersionValues("").Any(v => taken.Contains(DevicePolicyId(v)));
+
+    /// <summary>
+    /// The settings plus the Windows version from the PC's update ring: Windows Update offers that version, and none newer.
+    /// It replaces any version set another way.
+    /// </summary>
+    public static PolicyPayload WithVersion(PolicyPayload payload, string? version)
+    {
+        if (version is null) return payload;
+        var wanted = VersionValues(version);
+        var ids = wanted.Select(DevicePolicyId).ToHashSet(StringComparer.Ordinal);
+        return payload with
+        {
+            Hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{payload.Hash}\nversion|{version}")))[..32],
+            Values = [.. payload.Values.Where(v => !ids.Contains(DevicePolicyId(v))), .. wanted],
+        };
+    }
+
     /// <summary>The registry values a group's PCs should have, and a fingerprint of the set.</summary>
     /// <param name="openWifi">Decrypts a network's password for the PC; without it, only the fingerprint is right.</param>
     public static PolicyPayload Resolve(UpdatePolicy policy, Func<WifiNetwork, string?>? openWifi = null)

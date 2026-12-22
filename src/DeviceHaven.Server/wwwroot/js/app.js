@@ -309,7 +309,7 @@
   // ---------- Views ----------
 
   const titles = {
-    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', discovery: 'Network discovery', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', driverupdates: 'Drivers and firmware', behind: 'PCs behind and why', restarts: 'Restarts', updatehistory: 'Update history', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
+    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', discovery: 'Network discovery', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', featureupdates: 'Feature updates', driverupdates: 'Drivers and firmware', behind: 'PCs behind and why', restarts: 'Restarts', updatehistory: 'Update history', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', rollouts: 'Staged rollouts', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
     imaging: 'Imaging overview', images: 'Images', image: 'Image', install: 'Install', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
     isos: 'Windows ISOs', drivers: 'Drivers', winupdates: 'Windows updates', imagefiles: 'Files for images', refpcs: 'Reference PCs', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
@@ -320,7 +320,7 @@
   // Each page belongs to one area of the left menu; an area with more than one page has its own menu beside the page.
   const areaOf = {
     overview: 'home', reports: 'reports', groups: 'groups',
-    devices: 'devices', alerts: 'devices', discovery: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', driverupdates: 'updates', behind: 'updates', restarts: 'updates', updatehistory: 'updates', rings: 'updates',
+    devices: 'devices', alerts: 'devices', discovery: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', featureupdates: 'updates', driverupdates: 'updates', behind: 'updates', restarts: 'updates', updatehistory: 'updates', rings: 'updates',
     schedules: 'devices', automations: 'devices', rollouts: 'devices', add: 'devices',
     imaging: 'imaging', images: 'imaging', install: 'imaging', netboot: 'imaging', usbdrives: 'imaging', prestaged: 'imaging', installs: 'imaging', netstarts: 'imaging',
     isos: 'imaging', drivers: 'imaging', winupdates: 'imaging', imagefiles: 'imaging', refpcs: 'imaging', image: 'imaging',
@@ -386,6 +386,7 @@
     if (view === 'rollouts') loadRollouts();
     if (view === 'patching') loadPatching();
     if (view === 'quality') loadQuality(hash.includes('/') ? hash.slice(hash.indexOf('/') + 1) : '');
+    if (view === 'featureupdates') loadFeatureUpdates(arg);
     if (view === 'driverupdates') loadDriverUpdates(arg);
     if (view === 'behind') loadBehind(arg);
     if (view === 'restarts') loadRestarts();
@@ -1428,6 +1429,76 @@
     loadPatching();
   }
 
+  // ----- Feature updates -----
+
+  const READY = {
+    ready: ['Ready', 'ok'], waiting: ['Not offered yet', ''], installing: ['Installing', ''], restart: ['Restart needed', 'warn'], failed: ['Failed', 'bad'],
+    disk: ['Low disk', 'bad'], held: ['Held by Microsoft', 'warn'], hardware: ['Hardware', 'bad'], offline: ['Offline', ''], there: ['On it', 'ok'], none: ['No version picked', ''],
+  };
+  let featureData = null;
+  let featureTab = 'moving';
+  const featurePicks = new Set();
+
+  const featureShown = () => featureData.pcs.filter((p) => featureTab === 'moving' ? !['there', 'none'].includes(p.state) : featureTab === 'all' || p.state === featureTab);
+  const longDay = (d) => new Date(`${d}T12:00:00`).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+
+  async function loadFeatureUpdates(tab) {
+    if (tab === 'all' || READY[tab]) featureTab = tab;
+    featureData = await api('updates/features');
+    renderFeatureUpdates();
+  }
+
+  function renderFeatureUpdates() {
+    const { versions, rings, pcs } = featureData;
+    const can = canApproveUpdates();
+    const most = Math.max(1, ...versions.map((v) => v.pcs));
+    const support = { ok: (v) => `Security updates until ${longDay(v.ends)}`, ending: (v) => `Security updates end ${longDay(v.ends)}`, ended: (v) => `No security updates since ${longDay(v.ends)}`, unknown: () => 'Support dates not known' };
+    $('fu-versions').replaceChildren(...versions.map((v) => {
+      const fill = el('i', { class: { ended: 'bad', ending: 'warn', unknown: 'muted' }[v.state] ?? '' });
+      fill.style.width = `${Math.round(v.pcs / most * 100)}%`;
+      return el('div', { class: 'bar-row' }, el('span', {}, el('strong', {}, v.name), ' ', el('span', { class: v.state === 'ended' ? 'why bad' : v.state === 'ending' ? 'why warn' : 'muted' }, support[v.state](v))), el('span', {}, plural(v.pcs, 'PC')), el('span', { class: 'track' }, fill));
+    }), versions.length ? '' : el('p', { class: 'muted small' }, 'No Windows PCs yet.'));
+
+    $('fu-rings').replaceChildren(...rings.map((r) => el('tr', {},
+      el('td', {}, el('a', { href: `#ring/${r.id}` }, r.name)),
+      el('td', {}, r.version ? `Windows 11 ${r.version}` : 'The version they have'),
+      el('td', {}, r.version ? `${r.there} of ${r.pcs}` : plural(r.pcs, 'PC')),
+      el('td', {}, !r.version ? '–' : r.gateRingId ? `After ${rings.find((x) => x.id === r.gateRingId)?.name ?? 'another ring'}` : 'When the ring\'s wait is over'))));
+
+    const rows = featureShown();
+    pickAll($('fu-all'), featurePicks, rows);
+    const picked = rows.filter((p) => featurePicks.has(p.id));
+    const ready = picked.filter((p) => ['ready', 'failed', 'disk'].includes(p.state));
+    const fixes = Object.keys(FIXES).map((k) => [k, picked.filter((p) => p.fix === k)]).filter(([, l]) => l.length);
+    $('fu-cmds').replaceChildren(...[
+      can ? updateCmd(ready.length ? `Upgrade now (${ready.length})` : 'Upgrade now', 'arrow-up', async () => {
+        const low = ready.filter((p) => p.state === 'disk').length;
+        if (!await ask(`Upgrade ${plural(ready.length, 'PC')} now?`, `The download is about 4 GB and installing can take an hour or more. People can keep working, and it finishes when they restart.${low ? ` ${plural(low, 'PC')} may not have enough disk space.` : ''}`, { ok: 'Upgrade' })) return;
+        const r = await api('updates/features/upgrade', { method: 'POST', body: JSON.stringify({ deviceIds: ready.map((p) => p.id) }) });
+        toast(`Upgrade approved for ${plural(r.installs, 'PC')}.`, 'ok');
+        featurePicks.clear();
+        loadFeatureUpdates();
+      }, !ready.length) : null,
+      ...(can ? fixes.map(([k, l]) => updateCmd(`${FIXES[k].label} (${l.length})`, FIXES[k].icon, async () => { if (await runFix(k, l.map((p) => p.id))) { featurePicks.clear(); loadFeatureUpdates(); } })) : []),
+      can ? updateCmd('Check PCs now', 'refresh-cw', checkPcsNow) : null,
+      updateCmd('Export', 'download', () => csvDownload('windows-versions', [['PC', 'Ring', 'Has now', 'Moving to', 'Status', 'Details', 'Free disk (GB)'],
+        ...rows.map((p) => [p.hostname, p.ring ?? '', p.windows, p.target ?? '', p.why, p.detail ?? '', p.diskFreeGb ?? ''])])),
+    ].filter(Boolean));
+    const moving = pcs.filter((p) => !['there', 'none'].includes(p.state)).length;
+    $('fu-tabs').replaceChildren(...[['moving', 'To move', moving], ...Object.entries(READY).map(([k, [label]]) => [k, label, pcs.filter((p) => p.state === k).length]), ['all', 'All', pcs.length]]
+      .filter(([k, , n]) => n || k === 'moving' || k === featureTab)
+      .map(([k, label, n]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(k === featureTab), onclick: () => { featureTab = k; renderFeatureUpdates(); } }, label, el('span', { class: 'count' }, ` (${n})`))));
+    $('fu-rows').replaceChildren(...rows.map((p) => el('tr', { class: featurePicks.has(p.id) ? 'picked' : null },
+      pickCell(featurePicks, p, p.hostname, renderFeatureUpdates),
+      pcCell(p.id, p.hostname, p.ring),
+      el('td', {}, p.windows), el('td', {}, p.target ?? 'Stays'),
+      el('td', {}, el('strong', { class: `why ${READY[p.state][1]}` }, p.why), p.detail ? el('span', { class: 'sub-line' }, p.detail) : null),
+      el('td', { class: 'row-links' }, can && FIXES[p.fix] ? el('button', { type: 'button', class: 'link-btn', onclick: async () => { if (await runFix(p.fix, [p.id])) loadFeatureUpdates(); } }, icon(FIXES[p.fix].icon, 'sm'), FIXES[p.fix].label) : ''))));
+    $('fu-empty').hidden = rows.length > 0;
+    $('fu-empty').textContent = featureTab !== 'moving' ? 'No PCs here.' : rings.some((r) => r.version) ? 'Every PC is on the version its ring keeps it on.' : 'No ring has a version picked, so PCs stay on the version they have. Pick one in a ring, under Windows updates.';
+  }
+  $('fu-all').addEventListener('change', (e) => { featurePicks.clear(); if (e.target.checked) featureShown().forEach((p) => featurePicks.add(p.id)); renderFeatureUpdates(); });
+
   // ----- Drivers and firmware -----
 
   const DRIVER_TABS = [['waiting', 'Waiting'], ['approval', 'Waiting for approval'], ['firmware', 'BIOS and firmware'], ['drivers', 'Drivers'], ['declined', 'Declined'], ['all', 'All']];
@@ -1892,7 +1963,7 @@
       main = gate ? `After ${gate.name}${wait ? `, ${wait}` : ''}` : wait ? `After ${plural(s.qualityDelayDays, 'day')}` : 'Right away';
       if (s.quality === 'security') main += ', security only';
     }
-    return [main, el('span', { class: 'sub-line' }, s.qualityDeadlineDays ? `deadline ${plural(s.qualityDeadlineDays, 'day')}` : 'no deadline')];
+    return [main, el('span', { class: 'sub-line' }, s.qualityDeadlineDays ? `deadline ${plural(s.qualityDeadlineDays, 'day')}` : 'no deadline'), s.windowsVersion ? el('span', { class: 'sub-line' }, `keeps PCs on ${s.windowsVersion}`) : null];
   }
 
   function ringAppsText(s) {
@@ -2261,8 +2332,11 @@
           el('small', { class: 'muted' }, 'Installs happen in the maintenance window first. At the deadline they install at the PC\'s next check-in, window or not. Restarts are never forced: people get reminders.')),
         off ? null : ringRow(`Timeline for ${new Date().toLocaleDateString([], { month: 'long' })}'s update`, null, ringTimeline(s))),
       ringSec('monitor', 'New Windows versions', 'Feature updates such as Windows 11 25H2, once a year',
-        ringRow('Held', 'PCs never move to a newer version by themselves',
-          el('p', { class: 'small' }, 'New Windows versions are never approved by a ring. PCs stay on the version they have until you approve the upgrade on Updates waiting. Choosing the version for each ring comes with Feature updates.'))),
+        ringRow('Keep PCs on', 'Older PCs move to it. None go past it',
+          ringSelect([['', 'The version they have'], ...['26H2', '25H2', '24H2'].concat(s.windowsVersion && !['26H2', '25H2', '24H2'].includes(s.windowsVersion) ? [s.windowsVersion] : []).map((v) => [v, `Windows 11 ${v}`])],
+            s.windowsVersion, (v) => { s.windowsVersion = v || null; ringChanged(true); }),
+          el('small', { class: 'muted' }, s.windowsVersion ? `After the same wait as monthly updates, PCs on older versions, Windows 10 included, install ${s.windowsVersion}. ` : 'PCs only move when you approve an upgrade on Updates waiting. ',
+            el('a', { href: '#featureupdates' }, 'See which PCs are ready')))),
       el('div', { class: 'callout info' }, icon('info', 'sm'), el('span', {}, el('strong', {}, 'Defender virus definitions'), ' always install as soon as PCs find them, in every ring, even a paused one. They never need a restart.')));
   }
 
@@ -2497,6 +2571,7 @@
     if (sa.quality !== sb.quality) out.push(`Install automatically: ${RING_QUALITY.find((q) => q.key === sb.quality).title}`);
     if (sa.qualityDelayDays !== sb.qualityDelayDays) out.push(`Wait after release: ${plural(sa.qualityDelayDays, 'day')} → ${plural(sb.qualityDelayDays, 'day')}`);
     if (sa.qualityDeadlineDays !== sb.qualityDeadlineDays) out.push(`Deadline: ${sb.qualityDeadlineDays ? plural(sb.qualityDeadlineDays, 'day') : 'none'}`);
+    if ((sa.windowsVersion ?? null) !== (sb.windowsVersion ?? null)) out.push(sb.windowsVersion ? `Windows version: PCs move to Windows 11 ${sb.windowsVersion} and stay there` : 'Windows version: PCs stay on the one they have');
     if (sa.drivers !== sb.drivers) out.push(`Drivers: ${DRIVER_MODES[sb.drivers].toLowerCase()}`);
     if (sa.firmware !== sb.firmware) out.push(`BIOS and firmware: ${DRIVER_MODES[sb.firmware].toLowerCase()}`);
     if ((sa.driverDelayDays ?? sa.qualityDelayDays) !== (sb.driverDelayDays ?? sb.qualityDelayDays)) out.push(`Drivers and firmware wait: ${plural(sb.driverDelayDays ?? sb.qualityDelayDays, 'day')}`);

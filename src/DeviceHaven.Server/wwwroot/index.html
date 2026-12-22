@@ -290,6 +290,7 @@
           <a href="#rings" data-view="rings"><svg class="i"><use href="#i-layers"/></svg><span>Update rings</span></a>
           <div class="nav-title">Windows</div>
           <a href="#quality" data-view="quality"><svg class="i"><use href="#i-shield-check"/></svg><span>Quality updates</span></a>
+          <a href="#featureupdates" data-view="featureupdates"><svg class="i"><use href="#i-monitor"/></svg><span>Feature updates</span></a>
           <a href="#driverupdates" data-view="driverupdates"><svg class="i"><use href="#i-cpu"/></svg><span>Drivers and firmware</span></a>
           <div class="nav-title">Everything else</div>
           <a href="#updates" data-view="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates waiting</span> <span id="nav-updates" class="badge" hidden></span></a>
@@ -616,6 +617,36 @@
         <div class="patch-grid">
           <div class="card" id="patching-behind"></div>
           <div class="card" id="patching-coming"></div>
+        </div>
+      </section>
+
+      <!-- Feature updates -->
+      <section id="view-featureupdates" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Feature updates</h1><p>New Windows versions, once a year. Pick the version for each ring, see which PCs are ready, and move them.</p></div>
+        </div>
+        <div class="card upd-page">
+          <h2>Windows versions in use</h2>
+          <div id="fu-versions" class="fu-versions"></div>
+        </div>
+        <div class="card upd-page">
+          <h2>By ring</h2>
+          <div class="table-wrap"><table class="quality">
+            <thead><tr><th>Ring</th><th>Keeps PCs on</th><th>PCs on it</th><th>Starts</th></tr></thead>
+            <tbody id="fu-rings"></tbody>
+          </table></div>
+          <p class="muted small">Windows Update offers the version you pick and none newer. Security updates keep coming. PCs already on a newer version stay there.</p>
+        </div>
+        <div class="card upd-page">
+          <h2>PCs</h2>
+          <div class="cmdbar" id="fu-cmds"></div>
+          <div class="tabs" id="fu-tabs" role="tablist" aria-label="Readiness"></div>
+          <div class="table-wrap"><table class="quality upd-table">
+            <thead><tr><th class="pick"><input type="checkbox" id="fu-all" aria-label="Pick every PC shown"></th><th>PC</th><th>Has now</th><th>Moving to</th><th>Ready?</th><th>Fix</th></tr></thead>
+            <tbody id="fu-rows"></tbody>
+          </table></div>
+          <p class="muted small" id="fu-empty" hidden></p>
+          <p class="muted small">Moving keeps files, apps and settings. DeviceHaven never forces the restart that finishes it.</p>
         </div>
       </section>
 

@@ -2,6 +2,7 @@ using DeviceHaven.Server.Data;
 
 namespace DeviceHaven.Server.Endpoints;
 
+public sealed record UpgradeRequest(IReadOnlyList<Guid>? DeviceIds);
 public sealed record UpdateKeyRequest(string? Key);
 public sealed record UpdateFixRequest(IReadOnlyList<Guid>? DeviceIds, string? Fix);
 public sealed record UpdatePauseRequest(string? Key, bool Paused);
@@ -63,6 +64,17 @@ public static class QualityUpdateEndpoints
             var pcs = store.ScanMakerTools(AdminEndpoints.Actor!);
             store.Audit(AdminEndpoints.Actor, "updates.maker_scan", null, $"Asked {pcs} Dell and HP PC(s) to list their maker's updates");
             return Results.Ok(new { pcs });
+        });
+
+        admin.MapGet("/updates/features", (Store store) => store.ListFeatureUpdates());
+
+        admin.MapPost("/updates/features/upgrade", (UpgradeRequest request, Store store) =>
+        {
+            if (request.DeviceIds is not { Count: > 0 } ids || ids.Count > 500) return AgentEndpoints.Error(400, "no_pcs", "Pick up to 500 PCs.");
+            var count = store.UpgradeNow(ids, AdminEndpoints.Actor!);
+            if (count == 0) return AgentEndpoints.Error(409, "not_offered", "Windows Update hasn't offered the new version to any of these PCs yet. Ask them to check for updates first.");
+            store.Audit(AdminEndpoints.Actor, "updates.upgrade", null, $"New Windows version approved for {count} PC(s)");
+            return Results.Ok(new { installs = count });
         });
 
         admin.MapGet("/updates/restarts", (Store store) => store.ListRestarts());

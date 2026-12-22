@@ -1949,8 +1949,8 @@ table.disc td.disc-state { white-space: nowrap; }
 .upd-page .tabs { margin: 12px 0 8px; }
 table.quality.upd-table td:nth-child(2) { min-width: 150px; }
 table.quality.upd-table td:nth-child(3), table.quality.upd-table td:nth-child(4) { min-width: 170px; }
-.upd-table .why.bad { color: var(--bad); }
-.upd-table .why.warn { color: var(--warn); }
+.upd-table .why.bad, .fu-versions .why.bad { color: var(--bad); }
+.upd-table .why.warn, .fu-versions .why.warn { color: var(--warn); }
 table.quality.upd-table td:nth-child(4) { min-width: 200px; }
 @media (max-width: 640px) {
   /* A card per PC: the reason and the fix must not hide off to the side. */
@@ -1963,3 +1963,7 @@ table.quality.upd-table td:nth-child(4) { min-width: 200px; }
   table.quality.upd-table tbody td { display: block; min-width: 0; padding: 2px 0; border: 0; text-align: left; }
   table.quality.upd-table tbody td.pick { float: right; width: auto; }
 }
+
+/* Feature updates */
+.fu-versions { display: grid; gap: 12px; }
+.fu-versions .why { font-size: 13px; }

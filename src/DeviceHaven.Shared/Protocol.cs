@@ -229,7 +229,11 @@ public sealed record UpdateReport(
     DateTimeOffset ScannedAt,
     bool RebootPending,
     string? AppScanError = null,
-    string? WindowsScanError = null);
+    string? WindowsScanError = null,
+    IReadOnlyList<VersionHold>? Holds = null);
+
+/// <summary>Microsoft is holding a Windows version back from this PC (a "safeguard hold"): <see cref="Version"/> is Windows' own name for it, such as GE25H2.</summary>
+public sealed record VersionHold(string Version, string Id);
 
 /// <summary>An app with a newer version available. <see cref="Id"/> is the winget package id.</summary>
 public sealed record AppUpdate(string Id, string Name, string CurrentVersion, string AvailableVersion, string? Source);

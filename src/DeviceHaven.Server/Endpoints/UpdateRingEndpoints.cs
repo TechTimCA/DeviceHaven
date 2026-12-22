@@ -100,6 +100,7 @@ public static class UpdateRingEndpoints
         if (a.Drivers != b.Drivers) changes.Add($"Drivers {Mode(b.Drivers)}");
         if (a.Firmware != b.Firmware) changes.Add($"BIOS and firmware {Mode(b.Firmware)}");
         if (a.DriverDelayDays != b.DriverDelayDays) changes.Add($"Drivers wait {b.DriverDelayDays ?? b.QualityDelayDays}d");
+        if (a.WindowsVersion != b.WindowsVersion) changes.Add(b.WindowsVersion is { } wv ? $"Moves PCs to Windows 11 {wv} and keeps them there" : "PCs stay on the Windows version they have");
         if (a.AppsAuto != b.AppsAuto || a.AppDelayDays != b.AppDelayDays || !(a.AppAllowList ?? []).SequenceEqual(b.AppAllowList ?? []))
             changes.Add($"Apps {b.AppsAuto} after {b.AppDelayDays}d");
         if (a.Window?.Describe() != b.Window?.Describe()) changes.Add($"Window {b.Window?.Describe() ?? "any time"}");

@@ -49,7 +49,8 @@ public sealed record RingSettings(
     RestartRules? Restarts = null,
     int? RestartDeadlineHours = null,
     string Firmware = DriverModes.Off,
-    int? DriverDelayDays = null)
+    int? DriverDelayDays = null,
+    string? WindowsVersion = null)
 {
     /// <summary>How long this kind of update waits after it's first seen. Drivers follow the monthly updates until they get their own wait.</summary>
     public int DelayFor(IEnumerable<string> categories) => Store.IsDriver(categories) ? DriverDelayDays ?? QualityDelayDays : QualityDelayDays;
@@ -62,6 +63,7 @@ public sealed record RingSettings(
         Drivers = DriverModes.Values.Contains(Drivers) ? Drivers : DriverModes.Off,
         Firmware = DriverModes.Values.Contains(Firmware) ? Firmware : DriverModes.Off,
         DriverDelayDays = DriverDelayDays is { } wait ? Math.Clamp(wait, 0, 60) : null,
+        WindowsVersion = WindowsVersions.IsVersion(WindowsVersion) ? WindowsVersion!.ToUpperInvariant() : null,
         AppsAuto = AppsAuto is AutoModes.Listed or AutoModes.All ? AppsAuto : AutoModes.Off,
         AppAllowList = (AppAllowList ?? []).Select(a => a.Trim()).Where(a => a.Length is > 0 and <= 128)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList(),
@@ -574,6 +576,10 @@ public sealed partial class Store
     internal static bool IsUpgrade(IEnumerable<string> categories) =>
         categories.Any(c => c.Contains("Upgrade", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>A new Windows version, by its category or (for the small "enablement" upgrades) its title.</summary>
+    internal static bool IsUpgrade(IEnumerable<string> categories, string? title) =>
+        IsUpgrade(categories) || title?.StartsWith("Feature update to Windows", StringComparison.OrdinalIgnoreCase) == true;
+
     internal static bool IsDefinition(IEnumerable<string> categories) =>
         categories.Any(c => c.Contains("Definition", StringComparison.OrdinalIgnoreCase));
 
@@ -582,7 +588,7 @@ public sealed partial class Store
 
     /// <summary>
     /// Whether a ring installs a waiting Windows update by itself, before the gate. Virus definitions always do (and
-    /// never wait); new Windows versions never do; drivers follow the ring's driver setting; the rest its quality setting.
+    /// never wait); new Windows versions only when the ring is set to that version; drivers follow the ring's driver setting; the rest its quality setting.
     /// </summary>
     /// <summary>
     /// Whether a ring installs a Windows update by itself. Previews (Microsoft's optional early look at next month's
@@ -591,7 +597,10 @@ public sealed partial class Store
     internal static bool RingAllows(RingSettings ring, string? severity, string[] categories, TimeSpan age, string? title = null)
     {
         if (IsDefinition(categories)) return true;
-        if (ring.Paused || IsUpgrade(categories) || IsPreview(title)) return false;
+        if (ring.Paused) return false;
+        // A new Windows version goes in only when it's the one picked for the ring.
+        if (IsUpgrade(categories, title)) return WindowsVersions.Mentions(title, ring.WindowsVersion);
+        if (IsPreview(title)) return false;
         var allowed = IsDriver(categories)
             ? (IsFirmware(categories) ? ring.Firmware : ring.Drivers) == DriverModes.Auto
             : ring.Quality switch

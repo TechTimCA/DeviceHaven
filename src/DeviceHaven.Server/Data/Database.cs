@@ -538,6 +538,7 @@ public sealed class Database
         // Version 0.13.162: who approved each install, and the restart each PC is waiting for (Updates, Monitor pages).
         AddColumnIfMissing(connection, "update_history", "approved_by", "TEXT");
         AddColumnIfMissing(connection, "devices", "restart_plan", "TEXT");
+        AddColumnIfMissing(connection, "devices", "version_holds", "TEXT");
         using (var index = connection.CreateCommand())
         {
             index.CommandText = "CREATE INDEX IF NOT EXISTS update_history_at ON update_history (at)";

@@ -58,7 +58,7 @@ public sealed partial class Store
     private const string Paused = "paused", Pushed = "pushed", RolledBack = "rolled_back";
 
     internal static string Classify(string title, string? severity, IReadOnlyCollection<string> categories) =>
-        IsUpgrade(categories) ? UpdateClasses.Version
+        IsUpgrade(categories, title) ? UpdateClasses.Version
         : IsDriver(categories) ? UpdateClasses.Driver
         : title.Contains("Preview", StringComparison.OrdinalIgnoreCase) ? UpdateClasses.Preview
         : IsSecurity(severity, categories) ? UpdateClasses.Security
@@ -163,9 +163,9 @@ public sealed partial class Store
         r.Settings.Drivers, r.Settings.Firmware, r.Settings.DriverDelayDays ?? r.Settings.QualityDelayDays);
 
     /// <summary>Every Windows update PCs have been offered (virus definitions left out: they always install straight away), ring by ring.</summary>
-    public QualityUpdatesView ListQualityUpdates() => ListWindowsUpdates(f => !IsDriver(f));
+    public QualityUpdatesView ListQualityUpdates() => ListWindowsUpdates(f => !IsDriver(f.Categories) && !IsUpgrade(f.Categories, f.Title));
 
-    private QualityUpdatesView ListWindowsUpdates(Func<string[], bool> include)
+    private QualityUpdatesView ListWindowsUpdates(Func<UpdateFacts, bool> include)
     {
         var rings = ListRings();
         var resolver = RingResolver();
@@ -179,7 +179,7 @@ public sealed partial class Store
         foreach (var (key, states) in pcs)
         {
             var f = facts.GetValueOrDefault(key) ?? new UpdateFacts("", null, null, [], false, null);
-            if (IsDefinition(f.Categories) || !include(f.Categories)) continue;
+            if (IsDefinition(f.Categories) || !include(f)) continue;
             var title = string.IsNullOrWhiteSpace(f.Title) ? (f.Kb is null ? "Windows update" : $"Update KB{f.Kb.TrimStart('K', 'B', 'k', 'b')}") : f.Title;
             var paused = marks.GetValueOrDefault((key, Paused));
             var pushed = marks.GetValueOrDefault((key, Pushed));
@@ -202,7 +202,7 @@ public sealed partial class Store
                     else if (pushed is not null) { state = "installing"; note = "Pushed to all now"; }
                     else if (paused is not null) state = "paused";
                     else if (settings.Paused) state = "ring-paused";
-                    else if (IsUpgrade(f.Categories)) state = "held";
+                    else if (IsUpgrade(f.Categories, title) && !WindowsVersions.Mentions(title, settings.WindowsVersion)) state = "held";
                     else if (IsDriver(f.Categories) && (IsFirmware(f.Categories) ? settings.Firmware : settings.Drivers) == DriverModes.Never) state = "off";
                     else if (!RingAllows(settings with { QualityDelayDays = 0, DriverDelayDays = 0 }, f.Severity, f.Categories, TimeSpan.MaxValue, title)) state = "approve";
                     else if (age < TimeSpan.FromDays(delay))

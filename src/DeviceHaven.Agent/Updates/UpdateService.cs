@@ -25,6 +25,7 @@ public sealed class UpdateService(ILogger<UpdateService> log, AgentStore? store 
         IReadOnlyList<WindowsUpdate> windows = [];
         string? appError = null, windowsError = null;
         var reboot = false;
+        IReadOnlyList<VersionHold>? holds = null;
 
         // Linux and Mac packages arrive in a later step; there's no winget to ask.
         if (!OperatingSystem.IsWindows()) return new UpdateReport(apps, windows, DateTimeOffset.UtcNow, false);
@@ -42,6 +43,7 @@ public sealed class UpdateService(ILogger<UpdateService> log, AgentStore? store 
                 // The Windows Update Agent is slow and blocking; keep it off the check-in path.
                 windows = await Task.Run(() => OperatingSystem.IsWindows() ? new WindowsUpdateClient(log).Search() : [], ct).ConfigureAwait(false);
                 reboot = WindowsUpdateClient.IsRebootPending();
+                holds = WindowsUpdateClient.ReadHolds();
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -63,7 +65,7 @@ public sealed class UpdateService(ILogger<UpdateService> log, AgentStore? store 
             windowsError = "Windows Update: not available on this operating system.";
         }
 
-        return new UpdateReport(apps, windows, DateTimeOffset.UtcNow, reboot, appError, windowsError);
+        return new UpdateReport(apps, windows, DateTimeOffset.UtcNow, reboot, appError, windowsError, holds);
     }
 
     public Task<IReadOnlyList<ItemResult>> InstallAppsAsync(IReadOnlyList<string> ids, CancellationToken ct) =>

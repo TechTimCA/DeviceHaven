@@ -18,7 +18,7 @@ public sealed partial class Store
 {
     public DriverUpdatesView ListDriverUpdates()
     {
-        var view = ListWindowsUpdates(IsDriver);
+        var view = ListWindowsUpdates(f => IsDriver(f.Categories));
         var (_, pcs, devices, _, _) = ReadQuality();
         var facts = ListDeviceFacts().ToDictionary(f => f.Id);
         var list = view.Updates.Select(u => new DriverUpdate(u,
