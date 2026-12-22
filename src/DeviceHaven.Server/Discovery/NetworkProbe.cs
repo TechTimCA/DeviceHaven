@@ -34,6 +34,9 @@ public sealed class SystemNetworkProbe(ILogger<SystemNetworkProbe> log) : INetwo
     private static readonly string[] VirtualAdapters = ["docker", "br-", "veth", "virbr", "cni", "flannel", "lxcbr", "vmnet", "vboxnet", "podman", "tailscale", "zt"];
     private bool _pingWarned;
 
+    /// <summary>A container, VM or VPN network by its name, not one a cable or Wi-Fi is on.</summary>
+    public static bool IsVirtual(string name) => VirtualAdapters.Any(v => name.StartsWith(v, StringComparison.OrdinalIgnoreCase));
+
     public async Task<ProbeHit> ProbeAsync(IPAddress address, IReadOnlyList<int> ports, CancellationToken ct)
     {
         var ping = PingAsync(address);
@@ -109,7 +112,7 @@ public sealed class SystemNetworkProbe(ILogger<SystemNetworkProbe> log) : INetwo
             foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
-                if (VirtualAdapters.Any(v => nic.Name.StartsWith(v, StringComparison.OrdinalIgnoreCase))) continue;
+                if (IsVirtual(nic.Name)) continue;
                 foreach (var u in nic.GetIPProperties().UnicastAddresses)
                     if (u.Address.AddressFamily == AddressFamily.InterNetwork && WakeOnLan.IsPrivate(u.Address)) list.Add((u.Address, u.PrefixLength));
             }

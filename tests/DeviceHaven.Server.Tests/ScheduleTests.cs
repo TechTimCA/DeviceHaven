@@ -35,7 +35,7 @@ public sealed class ScheduleTests : IDisposable
         return pc;
     }
 
-    private async Task<CheckInResponse> CheckInAsync(Pc pc, InventorySnapshot? inventory = null)
+    private async Task<CheckInResponse> CheckInAsync(Pc pc, InventorySnapshot? inventory = null, string? fromIp = null)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, "/api/agent/checkin")
         {
@@ -43,6 +43,7 @@ public sealed class ScheduleTests : IDisposable
                 ProtocolJson.Default.CheckInRequest),
         };
         message.Headers.Authorization = new("Bearer", pc.Token);
+        if (fromIp is not null) message.Headers.Add(TestServerFactory.RemoteIpHeader, fromIp);
         return (await (await _admin.SendAsync(message)).Content.ReadFromJsonAsync(ProtocolJson.Default.CheckInResponse))!;
     }
 
@@ -160,6 +161,32 @@ public sealed class ScheduleTests : IDisposable
         r = await _admin.PostAsync($"/api/admin/devices/{alone.DeviceId}/wake", null);
         Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
         Assert.Contains("no other PC there is online", await r.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_host_on_a_vpn_is_woken_by_a_pc_on_its_own_network_not_by_the_server()
+    {
+        // Reaches the server over a VPN (a private address), while its own network is 192.168.10.x.
+        var host = await EnrollAsync("PVE2");
+        await CheckInAsync(host, ServerSecurityTests.SampleInventory() with { Hostname = "PVE2" }, "10.99.0.2");
+        _factory.Time.Advance(TimeSpan.FromMinutes(20));
+        var r = await _admin.PostAsync($"/api/admin/devices/{host.DeviceId}/wake", null);
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);   // it used to say "Wake-up sent by the server"
+
+        var laptop = await EnrollAsync("DAD-PC");
+        await CheckInAsync(laptop, ServerSecurityTests.SampleInventory() with { Hostname = "DAD-PC" }, "203.0.113.9");
+        r = await _admin.PostAsync($"/api/admin/devices/{host.DeviceId}/wake", null);
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        Assert.Contains("by DAD-PC", await r.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Single((await CheckInAsync(laptop, null, "203.0.113.9")).Commands, c => c.Kind == CommandKinds.SendWake);
+
+        // The same addresses behind another internet connection are another place.
+        var far = await EnrollAsync("FAR");
+        await CheckInAsync(far, ServerSecurityTests.SampleInventory() with { Hostname = "FAR" }, "198.51.100.7");
+        _factory.Time.Advance(TimeSpan.FromMinutes(20));
+        await CheckInAsync(laptop, null, "203.0.113.9");
+        r = await _admin.PostAsync($"/api/admin/devices/{far.DeviceId}/wake", null);
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
     }
 
     [Fact]
