@@ -154,16 +154,24 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
 
             case CommandKinds.InstallAppUpdates:
             {
-                var keys = ValidKeys(Parse(command, ProtocolJson.Default.InstallUpdatesPayload));
+                var job = Parse(command, ProtocolJson.Default.InstallUpdatesPayload);
+                var keys = ValidKeys(job);
                 var known = store.ReadState().Updates?.Apps.ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase) ?? [];
+                string NameOf(string id) => known.TryGetValue(id, out var a) ? a.Name : id;
+                var open = job.IfOpen is null ? [] : updates.FindOpen(keys.Where(known.ContainsKey).Select(k => known[k]).ToList(), job.IfOpen == OpenAppModes.Close);
+                var held = open.Select(k => new ItemResult(k, false, $"Waiting for {NameOf(k)} to be closed.", Waiting: true)).ToList();
+                if (job.IfOpen == OpenAppModes.Ask) AskToClose(open, NameOf);
+                keys = keys.Except(open, StringComparer.OrdinalIgnoreCase).ToList();
+                if (keys.Count == 0) return new CommandResult(command.Id, true, held.Count == 0 ? "Nothing to update" : string.Join(" ", held.Select(h => h.Message)), now, held);
                 store.Update(s => s.Notify(NotificationKinds.UpdatesInstalling, "Updating apps",
                     Summarise(keys.Select(k => known.TryGetValue(k, out var a) ? a.Name : k).ToList()) + ". Some apps may close briefly."));
                 var items = await updates.InstallAppsAsync(keys, ct).ConfigureAwait(false);
+                var tried = items.Count;
                 var installed = items.Where(i => i.Success).Select(i => known.TryGetValue(i.Key, out var a) ? a.Name : i.Key).ToList();
                 if (installed.Count > 0)
                     store.Update(s => s.Notify(NotificationKinds.UpdatesInstalled, "Apps updated", Summarise(installed)));
                 await ScanUpdatesAsync(ct).ConfigureAwait(false);
-                return new CommandResult(command.Id, items.All(i => i.Success), $"{installed.Count} of {items.Count} updated", DateTimeOffset.UtcNow, items);
+                return new CommandResult(command.Id, items.All(i => i.Success), $"{installed.Count} of {tried} updated{(held.Count > 0 ? $"; {held.Count} waiting for the app to be closed" : "")}", DateTimeOffset.UtcNow, [.. items, .. held]);
             }
 
             case CommandKinds.InstallWindowsUpdates:
@@ -522,6 +530,19 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             s.Notify(NotificationKinds.Restart, "Restart needed",
                 $"{reason} Pick a time that suits you before {deadline.ToLocalTime():ddd h:mm tt}, or restart now.");
         });
+    }
+
+    private readonly Dictionary<string, DateTimeOffset> _asked = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A notice asking to close the apps, at most once a day for each one.</summary>
+    private void AskToClose(IReadOnlyList<string> open, Func<string, string> nameOf)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var ask = open.Where(k => !_asked.TryGetValue(k, out var at) || now - at > TimeSpan.FromHours(20)).ToList();
+        if (ask.Count == 0) return;
+        foreach (var k in ask) _asked[k] = now;
+        var names = Summarise(ask.Select(nameOf).ToList());
+        store.Update(s => s.Notify(NotificationKinds.UpdatesInstalling, $"Please close {names}", "There's an update for it. Save your work and close it when it suits you, and it updates by itself within the hour."));
     }
 
     private static T Parse<T>(AgentCommand command, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type) =>

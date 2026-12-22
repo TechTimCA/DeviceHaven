@@ -167,7 +167,22 @@ public sealed record LostModePayload(string Message, bool BitLockerLock = false)
 public sealed record ShutdownPayload(int WarningMinutes, string? Message = null, bool SkipIfSignedIn = false);
 
 /// <summary>Payloads, one per command kind.</summary>
-public sealed record InstallUpdatesPayload(IReadOnlyList<string> Keys);
+/// <summary>Updates to install. <see cref="IfOpen"/>, for apps, is one of the <see cref="OpenAppModes"/>; none updates them open or not.</summary>
+public sealed record InstallUpdatesPayload(IReadOnlyList<string> Keys, string? IfOpen = null);
+
+/// <summary>What an app update does when somebody has the app open.</summary>
+public static class OpenAppModes
+{
+    /// <summary>Wait until it's closed, then update quietly.</summary>
+    public const string Wait = "wait";
+    /// <summary>Wait too, and show a notice asking them to close it.</summary>
+    public const string Ask = "ask";
+    /// <summary>Close it and update.</summary>
+    public const string Close = "close";
+
+    public static readonly IReadOnlyList<string> All = [Wait, Ask, Close];
+}
+
 public sealed record NotifyPayload(string Title, string Message);
 
 /// <summary>
@@ -220,7 +235,8 @@ public sealed record CommandResult(
     string? Output = null);
 
 /// <summary>The outcome for one update inside an install command.</summary>
-public sealed record ItemResult(string Key, bool Success, string? Message);
+/// <param name="Waiting">Nothing was tried yet: somebody has the app open. The server sends the job again later.</param>
+public sealed record ItemResult(string Key, bool Success, string? Message, bool Waiting = false);
 
 /// <summary>Updates waiting on a PC: apps through winget, and Windows Update.</summary>
 public sealed record UpdateReport(

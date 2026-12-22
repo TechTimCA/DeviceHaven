@@ -30,6 +30,21 @@ public static class DriverModes
     public static readonly IReadOnlyList<string> Values = [Auto, Off, Never];
 }
 
+/// <summary>One app that a ring treats differently.</summary>
+public sealed record RingAppRule(string Id, string Mode, int Days = 0, string? Note = null);
+
+public static class RingAppModes
+{
+    /// <summary>As soon as a PC reports it: no wait, and not after the ring before.</summary>
+    public const string Now = "now";
+    /// <summary>Only when someone approves it.</summary>
+    public const string Approve = "approve";
+    /// <summary>After its own number of days.</summary>
+    public const string Wait = "wait";
+
+    public static readonly IReadOnlyList<string> All = [Now, Approve, Wait];
+}
+
 /// <summary>
 /// What an update ring does. <see cref="GateRingId"/> is the ring this one waits for: updates start here once
 /// they've installed on <see cref="GatePercent"/>% of the PCs there that tried them.
@@ -50,7 +65,9 @@ public sealed record RingSettings(
     int? RestartDeadlineHours = null,
     string Firmware = DriverModes.Off,
     int? DriverDelayDays = null,
-    string? WindowsVersion = null)
+    string? WindowsVersion = null,
+    string IfAppOpen = OpenAppModes.Wait,
+    IReadOnlyList<RingAppRule>? AppExceptions = null)
 {
     /// <summary>How long this kind of update waits after it's first seen. Drivers follow the monthly updates until they get their own wait.</summary>
     public int DelayFor(IEnumerable<string> categories) => Store.IsDriver(categories) ? DriverDelayDays ?? QualityDelayDays : QualityDelayDays;
@@ -68,6 +85,10 @@ public sealed record RingSettings(
         AppAllowList = (AppAllowList ?? []).Select(a => a.Trim()).Where(a => a.Length is > 0 and <= 128)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList(),
         AppDelayDays = Math.Clamp(AppDelayDays, 0, 60),
+        IfAppOpen = OpenAppModes.All.Contains(IfAppOpen) ? IfAppOpen : OpenAppModes.Wait,
+        AppExceptions = (AppExceptions ?? []).Where(x => PackageIds.IsValid(x.Id) && RingAppModes.All.Contains(x.Mode)).DistinctBy(x => x.Id, StringComparer.OrdinalIgnoreCase).Take(200)
+            .Select(x => new RingAppRule(x.Id, x.Mode, x.Mode == RingAppModes.Wait ? Math.Clamp(x.Days, 0, 60) : 0, string.IsNullOrWhiteSpace(x.Note) ? null : x.Note.Trim()[..Math.Min(x.Note.Trim().Length, 120)]))
+            .ToList() is { Count: > 0 } rules ? rules : null,
         Window = Window is { Days.Count: > 0 } w
             ? new MaintenanceWindow(w.Days.Where(d => d is >= 0 and <= 6).Distinct().Order().ToList(), Math.Clamp(w.StartHour, 0, 23), Math.Clamp(w.EndHour, 0, 23))
             : null,
@@ -614,13 +635,26 @@ public sealed partial class Store
 
     internal static bool IsPreview(string? title) => title?.Contains("Preview", StringComparison.OrdinalIgnoreCase) == true;
 
-    internal static bool RingAllowsApp(RingSettings ring, string wingetId, TimeSpan age) =>
-        !ring.Paused && ring.AppsAuto switch
+    internal static RingAppRule? AppRule(RingSettings ring, string wingetId) =>
+        ring.AppExceptions?.FirstOrDefault(x => x.Id.Equals(wingetId, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Whether a ring updates this app by itself. An exception for the app decides over the ring's own choice.</summary>
+    internal static bool RingAllowsApp(RingSettings ring, string wingetId, TimeSpan age)
+    {
+        if (ring.Paused) return false;
+        return AppRule(ring, wingetId) switch
         {
-            AutoModes.All => true,
-            AutoModes.Listed => (ring.AppAllowList ?? []).Contains(wingetId, StringComparer.OrdinalIgnoreCase),
-            _ => false,
-        } && age >= TimeSpan.FromDays(ring.AppDelayDays);
+            { Mode: RingAppModes.Now } => true,
+            { Mode: RingAppModes.Wait } rule => age >= TimeSpan.FromDays(rule.Days),
+            { } => false,
+            null => ring.AppsAuto switch
+            {
+                AutoModes.All => true,
+                AutoModes.Listed => (ring.AppAllowList ?? []).Contains(wingetId, StringComparer.OrdinalIgnoreCase),
+                _ => false,
+            } && age >= TimeSpan.FromDays(ring.AppDelayDays),
+        };
+    }
 
     /// <summary>The audit log for one ring, newest first.</summary>
     public IReadOnlyList<AuditEntry> RingHistory(long id, int take = 100)

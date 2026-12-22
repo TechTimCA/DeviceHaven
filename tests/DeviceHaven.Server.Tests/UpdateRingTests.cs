@@ -87,6 +87,23 @@ public sealed class UpdateRingTests : IDisposable
     }
 
     [Fact]
+    public void An_exception_for_an_app_beats_the_rings_own_choice()
+    {
+        var ring = new RingSettings(AppsAuto: AutoModes.All, AppDelayDays: 3, IfAppOpen: "nonsense",
+            AppExceptions: [new("Zoom.Zoom", "now", 9), new("Adobe.Reader", "wait", 7, " prints badly "), new("Acme.Books", "approve"), new("bad id", "now"), new("X.Y", "maybe")]).Normalize();
+        Assert.Equal(3, ring.AppExceptions!.Count);
+        Assert.Equal(OpenAppModes.Wait, ring.IfAppOpen);
+        Assert.Equal("prints badly", ring.AppExceptions[1].Note);
+        bool Allows(string id, int days) => Store.RingAllowsApp(ring, id, TimeSpan.FromDays(days));
+        Assert.Equal((false, true), (Allows("Google.Chrome", 2), Allows("Google.Chrome", 3)));
+        Assert.True(Allows("zoom.zoom", 0));
+        Assert.Equal((false, true), (Allows("Adobe.Reader", 6), Allows("Adobe.Reader", 7)));
+        Assert.False(Allows("Acme.Books", 100));
+        Assert.True(Store.RingAllowsApp(ring with { AppsAuto = AutoModes.Off }, "Zoom.Zoom", TimeSpan.Zero));
+        Assert.False(Store.RingAllowsApp(ring with { Paused = true }, "Zoom.Zoom", TimeSpan.Zero));
+    }
+
+    [Fact]
     public async Task A_pc_gets_the_closest_ring_and_excluded_wins()
     {
         var office = Group("Office");

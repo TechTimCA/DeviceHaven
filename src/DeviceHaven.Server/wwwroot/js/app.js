@@ -112,6 +112,16 @@
     return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true }));
   }
 
+  /** ask(), with a small form in it. */
+  function askWith(title, node, opts) {
+    const answer = ask(title, '', opts);
+    const enter = (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); $('cf-ok').click(); } };
+    node.addEventListener('keydown', enter);
+    $('cf-text').after(node);
+    (node.querySelector('input:not([readonly]), select') ?? $('cf-ok')).focus();
+    return answer.finally(() => node.remove());
+  }
+
   // ---------- Side panel (drawer) ----------
   // Forms live in the page, hidden. Opening one moves it into a panel on the right; closing moves it back.
 
@@ -1969,7 +1979,7 @@
   function ringAppsText(s) {
     if (s.appsAuto === 'off') return 'You approve';
     const what = s.appsAuto === 'all' ? 'All apps' : plural((s.appAllowList ?? []).length, 'listed app');
-    return `${what}, ${s.appDelayDays ? `after ${plural(s.appDelayDays, 'day')}` : 'right away'}`;
+    return `${what}, ${s.appDelayDays ? `after ${plural(s.appDelayDays, 'day')}` : 'right away'}${s.appExceptions?.length ? `, ${plural(s.appExceptions.length, 'exception')}` : ''}`;
   }
 
   function ringAssignedCell(r) {
@@ -2381,6 +2391,71 @@
       el('div', { class: 'callout info' }, icon('info', 'sm'), 'BIOS and firmware install only on mains power, suspend BitLocker for one restart, and finish when the person restarts.'));
   }
 
+  const APP_RULES = { now: 'Update right away', approve: 'Only versions I approve', wait: 'Wait' };
+  const appRuleText = (x) => x.mode === 'wait' ? `Wait ${plural(x.days, 'day')}` : APP_RULES[x.mode];
+  const ringAppName = (id) => (state.updates ?? []).find((u) => u.kind === 'app' && u.key === id)?.title ?? id;
+
+  function ringExceptions(s) {
+    const admin = isFullAdmin();
+    const rules = s.appExceptions ?? [];
+    return el('div', {},
+      rules.length ? el('div', { class: 'table-wrap' }, el('table', { class: 'ring-apps' },
+        el('thead', {}, el('tr', {}, el('th', {}, 'App'), el('th', {}, 'In this ring'), el('th', {}, el('span', { class: 'sr' }, 'Actions')))),
+        el('tbody', {}, ...rules.map((x) => el('tr', {},
+          el('td', {}, el('strong', { class: 'name' }, ringAppName(x.id)), ringAppName(x.id) === x.id ? null : el('span', { class: 'sub-line' }, x.id)),
+          el('td', {}, appRuleText(x), x.note ? el('span', { class: 'sub-line' }, x.note) : null),
+          el('td', { class: 'row-links' }, admin ? [el('button', { type: 'button', class: 'link-btn', onclick: () => editAppRule(s, x) }, 'Edit'), ' ',
+            el('button', { type: 'button', class: 'link-btn', 'aria-label': `Remove the exception for ${ringAppName(x.id)}`, onclick: () => { s.appExceptions = rules.filter((r) => r !== x); ringChanged(true); } }, 'Remove')] : '')))))) : null,
+      admin ? el('button', { type: 'button', class: 'link-btn', onclick: () => editAppRule(s) }, icon('plus', 'sm'), 'Add an exception') : rules.length ? null : el('span', { class: 'muted' }, 'None'));
+  }
+
+  async function editAppRule(s, rule) {
+    const known = [...new Map((state.updates ?? []).filter((u) => u.kind === 'app').map((u) => [u.key, u.title]))];
+    const id = el('input', { type: 'text', maxlength: 128, spellcheck: 'false', list: 'rule-apps', placeholder: 'Zoom.Zoom', value: rule?.id ?? '', readonly: rule ? '' : null });
+    const mode = el('select', {}, ...Object.entries(APP_RULES).map(([k, label]) => el('option', { value: k, selected: (rule?.mode ?? 'now') === k ? '' : null }, k === 'wait' ? 'Wait a number of days' : label)));
+    const days = el('input', { type: 'number', class: 'num', min: 0, max: 60, value: rule?.days || 7 });
+    const daysRow = el('label', { class: 'field' }, el('span', {}, 'Days to wait'), days);
+    const note = el('input', { type: 'text', maxlength: 120, placeholder: 'Why (optional)', value: rule?.note ?? '' });
+    const show = () => { daysRow.hidden = mode.value !== 'wait'; };
+    mode.addEventListener('change', show);
+    show();
+    const ok = await askWith(rule ? `Exception for ${ringAppName(rule.id)}` : 'Add an exception', el('div', { class: 'ask-form' },
+      el('label', { class: 'field' }, el('span', {}, 'App (winget ID)'), id), el('datalist', { id: 'rule-apps' }, ...known.map(([k, t]) => el('option', { value: k }, t))),
+      el('label', { class: 'field' }, el('span', {}, 'In this ring'), mode), daysRow, el('label', { class: 'field' }, el('span', {}, 'Note'), note)), { ok: rule ? 'Change' : 'Add' });
+    if (!ok) return;
+    const key = id.value.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9.\-_+]{0,127}$/.test(key)) { toast('That isn\'t a winget ID. They look like Zoom.Zoom.', 'error'); return; }
+    const made = { id: key, mode: mode.value, days: mode.value === 'wait' ? Math.min(60, Math.max(0, Number(days.value) || 0)) : 0, note: note.value.trim() || null };
+    s.appExceptions = [...(s.appExceptions ?? []).filter((x) => x.id.toLowerCase() !== key.toLowerCase()), made].sort((a, b) => a.id.localeCompare(b.id));
+    ringChanged(true);
+  }
+
+  /** What's happening with app updates in this ring now, by the saved settings. */
+  function ringRecentApps() {
+    const body = el('tbody', {}, el('tr', {}, el('td', { colspan: 3, class: 'muted' }, 'Loading…')));
+    const status = (a) => {
+      const of = `${a.updated} of ${a.total} updated`;
+      switch (a.state) {
+        case 'done': return ['ok', of];
+        case 'failed': return ['bad', `${a.failed} failed`, `${of}. ${a.detail ?? ''}`];
+        case 'open': return ['paused', `Open on ${plural(a.open, 'PC')}`, `${of}. The rest update once people close it.`];
+        case 'installing': return ['', 'Installing', of];
+        case 'after': return ['', `After ${a.detail}`, 'Waits until it works there'];
+        case 'approve': return ['paused', 'Waits for you', null, '#updates'];
+        case 'paused': return ['paused', 'Ring paused'];
+        default: return ['', a.starts && new Date(a.starts) > new Date() ? `Starts ${monthDay(a.starts)}` : 'Starts at the next check-in', of];
+      }
+    };
+    api(`update-rings/${ringPage.id}/apps`).then((rows) => body.replaceChildren(...(rows.length ? rows.map((a) => {
+      const [cls, text, sub, href] = status(a);
+      return el('tr', {}, el('td', {}, el('div', { class: 'inline' }, appIcon(a), el('strong', { class: 'name' }, a.name))),
+        el('td', {}, [a.from, a.version].filter(Boolean).join(' → ') || '–'),
+        el('td', {}, href ? el('a', { href }, text) : el('span', { class: `pill ${cls}` }, text), sub ? el('span', { class: 'sub-line' }, sub) : null));
+    }) : [el('tr', {}, el('td', { colspan: 3, class: 'muted' }, 'No app updates in the last 30 days.'))]))).catch(() => body.replaceChildren(el('tr', {}, el('td', { colspan: 3 }, 'Couldn\'t load them.'))));
+    return ringSec('history', 'Recent app updates in this ring', 'Last 30 days',
+      el('div', { class: 'table-wrap' }, el('table', { class: 'ring-apps' }, el('thead', {}, el('tr', {}, el('th', {}, 'App'), el('th', {}, 'Version'), el('th', {}, 'Status in this ring'))), body)));
+  }
+
   function ringAppsPane() {
     const s = ringPage.draft.settings;
     const list = el('textarea', { rows: '6', spellcheck: 'false', placeholder: 'Google.Chrome\nMozilla.Firefox\n7zip.7zip', disabled: isFullAdmin() ? null : '' });
@@ -2397,7 +2472,14 @@
         s.appsAuto === 'listed' ? ringRow('Apps to keep up to date', 'winget IDs, one per line', list,
           waiting.length ? el('small', { class: 'muted' }, `Apps with updates waiting right now: ${waiting.slice(0, 12).join(', ')}`) : null) : null,
         s.appsAuto === 'off' ? null : ringRow('Wait after release', null,
-          el('div', { class: 'inline' }, ringNumber(s.appDelayDays, 0, 60, (n) => { s.appDelayDays = n; }), el('span', {}, 'days after the new version appears')))),
+          el('div', { class: 'inline' }, ringNumber(s.appDelayDays, 0, 60, (n) => { s.appDelayDays = n; }), el('span', {}, 'days after the new version appears'))),
+        ringRow('If the app is open', 'Also for updates you approve yourself', ringRadios('rao', [
+          { key: 'wait', title: 'Wait until it\'s closed, then update quietly', text: 'Checks about once an hour. After 7 days, people are asked to close it' },
+          { key: 'ask', title: 'Ask the person to close it', text: 'A notice once a day. It updates by itself once it\'s closed' },
+          { key: 'close', title: 'Close it and update', text: 'Unsaved work is lost. Only for apps people don\'t keep work open in' },
+        ], s.ifAppOpen ?? 'wait', (k) => { s.ifAppOpen = k; ringChanged(true); })),
+        ringRow('Exceptions', 'Apps this ring treats differently', ringExceptions(s))),
+      ringRecentApps(),
       el('div', { class: 'callout info' }, icon('info', 'sm'), 'Apps set to Always latest on the Apps page keep updating as they do now.'));
   }
 
@@ -2576,6 +2658,8 @@
     if (sa.firmware !== sb.firmware) out.push(`BIOS and firmware: ${DRIVER_MODES[sb.firmware].toLowerCase()}`);
     if ((sa.driverDelayDays ?? sa.qualityDelayDays) !== (sb.driverDelayDays ?? sb.qualityDelayDays)) out.push(`Drivers and firmware wait: ${plural(sb.driverDelayDays ?? sb.qualityDelayDays, 'day')}`);
     if (sa.appsAuto !== sb.appsAuto || sa.appDelayDays !== sb.appDelayDays || JSON.stringify(sa.appAllowList ?? []) !== JSON.stringify(sb.appAllowList ?? [])) out.push(`App updates: ${ringAppsText(sb).toLowerCase()}`);
+    if ((sa.ifAppOpen ?? 'wait') !== (sb.ifAppOpen ?? 'wait')) out.push(`If an app is open: ${{ wait: 'wait until it\'s closed', ask: 'ask the person to close it', close: 'close it and update' }[sb.ifAppOpen]}`);
+    if (JSON.stringify(sa.appExceptions ?? []) !== JSON.stringify(sb.appExceptions ?? [])) out.push(`App exceptions: ${(sb.appExceptions ?? []).map((x) => `${ringAppName(x.id)} (${appRuleText(x).toLowerCase()})`).join(', ') || 'none'}`);
     if (ringWindowText(sa.window) !== ringWindowText(sb.window)) out.push(`Maintenance window: ${ringWindowText(sb.window) ?? 'any time'}`);
     if (sa.restartDeadlineHours !== sb.restartDeadlineHours) out.push(`Restart deadline: ${sb.restartDeadlineHours ? plural(sb.restartDeadlineHours, 'hour') : 'same as Agent settings'}`);
     const ra = sa.restarts ?? {}, rb = sb.restarts ?? {};

@@ -7,6 +7,8 @@ public interface IUpdateService
 {
     Task<UpdateReport> ScanAsync(CancellationToken ct);
     Task<IReadOnlyList<ItemResult>> InstallAppsAsync(IReadOnlyList<string> ids, CancellationToken ct);
+    /// <summary>Which of these apps somebody has open. With <paramref name="close"/> they're closed, and only the ones that wouldn't close come back.</summary>
+    IReadOnlyList<string> FindOpen(IReadOnlyList<AppUpdate> apps, bool close) => [];
     Task<(IReadOnlyList<ItemResult> Results, bool RebootRequired)> InstallWindowsAsync(IReadOnlyList<string> updateIds, CancellationToken ct);
 
     /// <summary>Installs apps that aren't on the PC yet (winget install).</summary>
@@ -70,6 +72,8 @@ public sealed class UpdateService(ILogger<UpdateService> log, AgentStore? store 
 
     public Task<IReadOnlyList<ItemResult>> InstallAppsAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
         EachAsync(ids, _winget.UpgradeAsync, ct);
+
+    public IReadOnlyList<string> FindOpen(IReadOnlyList<AppUpdate> apps, bool close) => OpenApps.Find(apps, close);
 
     public Task<IReadOnlyList<ItemResult>> InstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
         EachAsync(ids, _winget.InstallAsync, ct);

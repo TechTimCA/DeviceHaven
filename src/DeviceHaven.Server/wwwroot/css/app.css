@@ -1967,3 +1967,15 @@ table.quality.upd-table td:nth-child(4) { min-width: 200px; }
 /* Feature updates */
 .fu-versions { display: grid; gap: 12px; }
 .fu-versions .why { font-size: 13px; }
+
+/* Small forms inside the question box, and a ring's app tables */
+.ask-form { display: grid; gap: 12px; margin-top: 12px; }
+.ask-form .field { display: grid; gap: 4px; }
+.ask-form .field[hidden] { display: none; }
+.ask-form input:not(.num), .ask-form select { width: 100%; }
+table.ring-apps { min-width: 0; }
+.ring-apps th { position: relative; }
+.ring-apps td:first-child, .ring-apps th:first-child { min-width: 120px; }
+@media (max-width: 640px) { .ring-apps td, .ring-apps th { padding-left: 6px; padding-right: 6px; } .ring-apps .app-icon { display: none; } }
+.ring-apps td { vertical-align: top; overflow-wrap: anywhere; }
+.ring-apps .row-links { text-align: right; overflow-wrap: normal; }

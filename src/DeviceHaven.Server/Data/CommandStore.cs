@@ -212,6 +212,20 @@ public sealed partial class Store
             if (items.Count == 0 && !result.Success) items = ApprovedIn(c, tx, deviceId, result.Id).Select(k => new ItemResult(k, false, result.Message)).ToList();
             foreach (var item in items)
             {
+                if (item.Waiting && kind == CommandKinds.InstallAppUpdates)
+                {
+                    // Somebody has the app open: still approved, and sent again later (RetryOpenApps).
+                    using var wait = c.CreateCommand();
+                    wait.Transaction = tx;
+                    wait.CommandText = "UPDATE update_approvals SET message = $m, completed_at = $now WHERE device_id = $d AND key = $k AND command_id = $cid AND status = 'approved'";
+                    wait.Parameters.AddWithValue("$m", (object?)Clip(item.Message, 500) ?? DBNull.Value);
+                    wait.Parameters.AddWithValue("$now", Now);
+                    wait.Parameters.AddWithValue("$d", deviceId.ToString());
+                    wait.Parameters.AddWithValue("$k", item.Key);
+                    wait.Parameters.AddWithValue("$cid", result.Id.ToString());
+                    wait.ExecuteNonQuery();
+                    continue;
+                }
                 // Kept after the approval itself is tidied away, so patch rings can see how an update went.
                 using (var history = c.CreateCommand())
                 {
@@ -496,6 +510,10 @@ public sealed partial class Store
     {
         // Limited to some groups: "every PC" means every PC in those groups.
         if (Scope is { } scope) items = items.Select(i => i with { DeviceIds = (i.DeviceIds ?? scope.Devices.ToList()).Where(InScope).ToList() }).ToList();
+        // Read before the transaction starts: it holds the tables.
+        var rings = items.Any(i => i.Kind == UpdateKinds.App) ? RingResolver() : null;
+        var ringOf = rings is null ? null : RingOfEveryPc(rings);
+        string IfAppOpen(Guid pc) => ringOf!.GetValueOrDefault(pc) is { } ring && rings!.Get(ring) is { } r ? r.Settings.IfAppOpen : OpenAppModes.Wait;
         using var c = Db.Open();
         using var tx = c.BeginTransaction();
         var perDevice = new Dictionary<(Guid Device, string Kind), List<string>>();
@@ -525,7 +543,7 @@ public sealed partial class Store
 
         foreach (var ((device, kind), keys) in perDevice)
         {
-            var payload = JsonSerializer.Serialize(new InstallUpdatesPayload(keys), ProtocolJson.Default.InstallUpdatesPayload);
+            var payload = JsonSerializer.Serialize(new InstallUpdatesPayload(keys, kind == UpdateKinds.App ? IfAppOpen(device) : null), ProtocolJson.Default.InstallUpdatesPayload);
             var commandKind = kind == UpdateKinds.App ? CommandKinds.InstallAppUpdates : CommandKinds.InstallWindowsUpdates;
             var commandId = CreateCommand(device, commandKind, payload, actor, c, tx);
             foreach (var key in keys)

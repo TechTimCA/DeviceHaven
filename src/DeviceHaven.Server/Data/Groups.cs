@@ -335,6 +335,7 @@ public sealed partial class Store
     /// </summary>
     public int AutoApprove(Guid deviceId)
     {
+        RetryOpenApps(deviceId);
         var resolver = RingResolver();
         var ring = resolver.For(deviceId, DeviceGroupId(deviceId)).Ring;
         var settings = ring?.Settings;
@@ -374,7 +375,8 @@ public sealed partial class Store
                     || (settings is not null && kind == UpdateKinds.Windows && RingAllows(settings, severity, categories, age, title))
                     || (settings is not null && kind == UpdateKinds.App && RingAllowsApp(settings, key, age));
                 // The ring before has to have it working first (virus definitions never wait).
-                if (allowed && !definitions && gate is not null)
+                var rightAway = settings is not null && kind == UpdateKinds.App && AppRule(settings, key)?.Mode == RingAppModes.Now;
+                if (allowed && !definitions && !rightAway && gate is not null)
                 {
                     gateMembers ??= RingMembers(gate.Id, resolver);
                     if (!RolloutState(c, kind, key, version, gateMembers, settings!.GatePercent).Released) allowed = false;

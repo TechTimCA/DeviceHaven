@@ -61,6 +61,15 @@ public sealed class UpdatesAndCommandsTests : IDisposable
             return Task.FromResult<IReadOnlyList<ItemResult>>(ids.Select(i => new ItemResult(i, true, "Removed")).ToList());
         }
 
+        /// <summary>Apps somebody has open.</summary>
+        public HashSet<string> Open { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public IReadOnlyList<string> FindOpen(IReadOnlyList<AppUpdate> apps, bool close)
+        {
+            if (close) Open.Clear();
+            return apps.Select(a => a.Id).Where(Open.Contains).ToList();
+        }
+
         public Task<UpdateReport> ScanAsync(CancellationToken ct) =>
             Task.FromResult(new UpdateReport(Apps.ToList(), Windows.ToList(), DateTimeOffset.UtcNow, false));
 
@@ -216,6 +225,58 @@ public sealed class UpdatesAndCommandsTests : IDisposable
         var after = await _admin.GetFromJsonAsync<DeviceUpdateState>($"/api/admin/devices/{deviceId}/updates");
         Assert.DoesNotContain(after!.Updates, u => u.Key == "Google.Chrome");   // gone after the re-scan
         Assert.Empty(system.Restarts);
+    }
+
+    [Fact]
+    public async Task An_open_app_waits_and_updates_once_its_closed()
+    {
+        var (worker, agent, updates, _, deviceId) = await EnrolledAgentAsync();
+        var store = _factory.Services.GetRequiredService<Store>();
+        await worker.Runner.ScanUpdatesAsync(CancellationToken.None);
+        await worker.RunOnceAsync(CancellationToken.None);
+        updates.Open.Add("Google.Chrome");
+        store.Approve([new ApprovalItem(UpdateKinds.App, "Google.Chrome", null), new ApprovalItem(UpdateKinds.App, "7zip.7zip", null)], "tim");
+        await CycleAsync(worker);
+
+        Assert.Equal(["7zip.7zip"], updates.InstalledApps);
+        var ring = store.ListRingsRaw().Single(r => r.IsDefault);
+        var chrome = store.RingApps(ring.Id).Single(a => a.Id == "Google.Chrome");
+        Assert.Equal(("open", 1, "131.0.1", "132.0.2"), (chrome.State, chrome.Open, chrome.From, chrome.Version));
+        Assert.Equal("done", store.RingApps(ring.Id).Single(a => a.Id == "7zip.7zip").State);
+        Assert.Empty(store.UpdateHistory(30, "failed", null, null, null, false).Rows);   // waiting isn't failing
+        Assert.DoesNotContain(agent.ReadState().Notifications, n => n.Title.Contains("close", StringComparison.Ordinal));
+
+        // Still open an hour later, and after a week people are asked.
+        _factory.Time.Advance(TimeSpan.FromHours(1));
+        await CycleAsync(worker);
+        Assert.DoesNotContain("Google.Chrome", updates.InstalledApps);
+        _factory.Time.Advance(TimeSpan.FromDays(7));
+        await CycleAsync(worker);
+        Assert.Contains(agent.ReadState().Notifications, n => n.Title == "Please close Google Chrome");
+
+        updates.Open.Clear();
+        _factory.Time.Advance(TimeSpan.FromHours(1));
+        await CycleAsync(worker);
+        Assert.Contains("Google.Chrome", updates.InstalledApps);
+        Assert.DoesNotContain(store.ListUpdateGroups(), g => g.Kind == UpdateKinds.App);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Program Files\Google\Chrome\Application", null, @"C:\Program Files\Google\Chrome\Application")]
+    [InlineData("", "\"C:\\Program Files\\7-Zip\\7zFM.exe\",0", @"C:\Program Files\7-Zip")]
+    [InlineData(null, @"C:\Users\sam\AppData\Roaming\Zoom\bin\Zoom.exe,0", @"C:\Users\sam\AppData\Roaming\Zoom\bin")]
+    [InlineData(null, @"C:\Windows\Installer\{A}\icon.exe", null)]
+    [InlineData(@"C:\Program Files\", null, null)]
+    [InlineData(null, @"C:\ProgramData\Package Cache\{B}\setup.exe", null)]
+    public void An_apps_folder_is_only_used_when_its_its_own(string? location, string? icon, string? folder) =>
+        Assert.Equal(folder, OpenApps.FolderOf(location, icon));
+
+    [Fact]
+    public void Winget_names_match_installed_names()
+    {
+        Assert.True(OpenApps.SameApp("7-Zip 24.08 (x64)", "7-Zip"));
+        Assert.True(OpenApps.SameApp("Microsoft Visual Studio Code (User)", "Microsoft Visual Studio C…"));
+        Assert.False(OpenApps.SameApp("Gitea", "Git"));
     }
 
     [Fact]

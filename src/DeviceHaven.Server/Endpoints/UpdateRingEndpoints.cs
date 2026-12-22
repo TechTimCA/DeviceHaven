@@ -30,6 +30,9 @@ public static class UpdateRingEndpoints
         admin.MapGet("/update-rings/{id:long}", (long id, Store store) =>
             store.GetRing(id) is { } ring ? Results.Ok(new { ring, history = store.RingHistory(id) }) : Results.NotFound());
 
+        admin.MapGet("/update-rings/{id:long}/apps", (long id, Store store) =>
+            store.GetRing(id) is null ? Results.NotFound() : Results.Ok(store.RingApps(id)));
+
         admin.MapPost("/update-rings", (RingCreateRequest request, Store store) =>
         {
             if (FullAdminOnly() is { } denied) return denied;
@@ -103,6 +106,9 @@ public static class UpdateRingEndpoints
         if (a.WindowsVersion != b.WindowsVersion) changes.Add(b.WindowsVersion is { } wv ? $"Moves PCs to Windows 11 {wv} and keeps them there" : "PCs stay on the Windows version they have");
         if (a.AppsAuto != b.AppsAuto || a.AppDelayDays != b.AppDelayDays || !(a.AppAllowList ?? []).SequenceEqual(b.AppAllowList ?? []))
             changes.Add($"Apps {b.AppsAuto} after {b.AppDelayDays}d");
+        if (a.IfAppOpen != b.IfAppOpen) changes.Add($"If an app is open: {b.IfAppOpen}");
+        string Rules(RingSettings r) => string.Join(", ", (r.AppExceptions ?? []).Select(x => $"{x.Id} {(x.Mode == RingAppModes.Wait ? $"after {x.Days}d" : x.Mode)}"));
+        if (Rules(a) != Rules(b)) changes.Add($"App exceptions: {(b.AppExceptions is null ? "none" : Rules(b))}");
         if (a.Window?.Describe() != b.Window?.Describe()) changes.Add($"Window {b.Window?.Describe() ?? "any time"}");
         if (a.GateRingId != b.GateRingId || a.GatePercent != b.GatePercent)
             changes.Add(b.GateRingId is { } g ? $"Starts when {store.GetRing(g)?.Name ?? $"ring {g}"} reaches {b.GatePercent}%" : "Starts right away");
