@@ -23,7 +23,7 @@ public sealed record QualityUpdate(
     IReadOnlyList<Guid> Failing);
 
 public sealed record RingSummary(long Id, string Name, int Order, int Pcs, bool Paused, string Quality, long? GateRingId, int GatePercent,
-    int DelayDays, int? DeadlineDays, MaintenanceWindow? Window);
+    int DelayDays, int? DeadlineDays, MaintenanceWindow? Window, string Drivers = DriverModes.Off, string Firmware = DriverModes.Off, int DriverDelayDays = 0);
 
 public sealed record QualityUpdatesView(IReadOnlyList<RingSummary> Rings, IReadOnlyList<QualityUpdate> Updates);
 
@@ -159,10 +159,13 @@ public sealed partial class Store
     }
 
     private static RingSummary Summary(UpdateRing r) => new(r.Id, r.Name, r.Order, r.Pcs, r.Settings.Paused, r.Settings.Quality, r.Settings.GateRingId,
-        r.Settings.GatePercent, r.Settings.QualityDelayDays, r.Settings.QualityDeadlineDays, r.Settings.Window);
+        r.Settings.GatePercent, r.Settings.QualityDelayDays, r.Settings.QualityDeadlineDays, r.Settings.Window,
+        r.Settings.Drivers, r.Settings.Firmware, r.Settings.DriverDelayDays ?? r.Settings.QualityDelayDays);
 
     /// <summary>Every Windows update PCs have been offered (virus definitions left out: they always install straight away), ring by ring.</summary>
-    public QualityUpdatesView ListQualityUpdates()
+    public QualityUpdatesView ListQualityUpdates() => ListWindowsUpdates(f => !IsDriver(f));
+
+    private QualityUpdatesView ListWindowsUpdates(Func<string[], bool> include)
     {
         var rings = ListRings();
         var resolver = RingResolver();
@@ -176,7 +179,7 @@ public sealed partial class Store
         foreach (var (key, states) in pcs)
         {
             var f = facts.GetValueOrDefault(key) ?? new UpdateFacts("", null, null, [], false, null);
-            if (IsDefinition(f.Categories)) continue;
+            if (IsDefinition(f.Categories) || !include(f.Categories)) continue;
             var title = string.IsNullOrWhiteSpace(f.Title) ? (f.Kb is null ? "Windows update" : $"Update KB{f.Kb.TrimStart('K', 'B', 'k', 'b')}") : f.Title;
             var paused = marks.GetValueOrDefault((key, Paused));
             var pushed = marks.GetValueOrDefault((key, Pushed));
@@ -191,6 +194,7 @@ public sealed partial class Store
                     waiting = mine.Count(s => s.Status == "waiting"), failed = mine.Count(s => s.Status == "failed");
                 var restart = mine.Count(s => s.Status == "installed" && devices.TryGetValue(s.Device, out var d) && d.RebootPending);
                 var settings = ring.Settings;
+                var delay = settings.DelayFor(f.Categories);
                 string state; string? note = null; DateTimeOffset? due = null;
                 if (waiting > 0)
                 {
@@ -199,11 +203,12 @@ public sealed partial class Store
                     else if (paused is not null) state = "paused";
                     else if (settings.Paused) state = "ring-paused";
                     else if (IsUpgrade(f.Categories)) state = "held";
-                    else if (!RingAllows(settings with { QualityDelayDays = 0 }, f.Severity, f.Categories, TimeSpan.MaxValue, title)) state = "approve";
-                    else if (age < TimeSpan.FromDays(settings.QualityDelayDays))
+                    else if (IsDriver(f.Categories) && (IsFirmware(f.Categories) ? settings.Firmware : settings.Drivers) == DriverModes.Never) state = "off";
+                    else if (!RingAllows(settings with { QualityDelayDays = 0, DriverDelayDays = 0 }, f.Severity, f.Categories, TimeSpan.MaxValue, title)) state = "approve";
+                    else if (age < TimeSpan.FromDays(delay))
                     {
                         state = "scheduled";
-                        due = f.FirstSeen!.Value.AddDays(settings.QualityDelayDays);
+                        due = f.FirstSeen!.Value.AddDays(delay);
                     }
                     else if (settings.GateRingId is { } g && g != ring.Id && resolver.Get(g) is { } before
                              && RolloutState(c, UpdateKinds.Windows, key, null, In(before.Id), settings.GatePercent) is { Released: false } gate)
@@ -213,7 +218,7 @@ public sealed partial class Store
                     }
                     else state = "installing";
                     if (state == "installing" && settings.QualityDeadlineDays is { } days)
-                        due = (f.FirstSeen ?? now).AddDays(settings.QualityDelayDays + days);
+                        due = (f.FirstSeen ?? now).AddDays(delay + days);
                 }
                 else if (installing > 0)
                 {

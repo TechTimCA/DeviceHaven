@@ -125,7 +125,7 @@ public sealed partial class Store
         {
             cmd.CommandText = """
                 SELECT u.device_id,
-                       SUM(u.kind = 'windows'), SUM(u.kind = 'windows' AND u.severity IS NOT NULL), SUM(u.kind = 'app'),
+                       SUM(u.kind = 'windows' AND COALESCE(u.categories, '') NOT LIKE '%Driver%'), SUM(u.kind = 'windows' AND u.severity IS NOT NULL), SUM(u.kind = 'app'),
                        SUM(a.status = 'approved'), SUM(a.status = 'failed')
                 FROM device_updates u
                 LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key

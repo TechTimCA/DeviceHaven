@@ -368,6 +368,15 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 return new CommandResult(command.Id, true, $"{payload.Account} is an administrator until {until.ToLocalTime():g}. They need to sign out and back in first.", now);
             }
 
+            case CommandKinds.ScanVendorUpdates:
+            {
+                if (vendor is null) return new CommandResult(command.Id, false, "Driver and BIOS updates need Windows.", now);
+                var ready = await vendor.PrepareAsync(ct).ConfigureAwait(false);
+                var report = await ScanUpdatesAsync(ct).ConfigureAwait(false);
+                var found = report?.Windows.Count(w => DriverTools.IsVendorKey(w.UpdateId)) ?? 0;
+                return new CommandResult(command.Id, ready.Success, ready.Success ? $"The maker's tool offers {found} update(s)" : ready.Message, DateTimeOffset.UtcNow);
+            }
+
             case CommandKinds.VendorUpdates:
             {
                 if (vendor is null) return new CommandResult(command.Id, false, "Driver and BIOS updates need Windows.", now);

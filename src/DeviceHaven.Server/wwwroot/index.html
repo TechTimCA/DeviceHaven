@@ -290,6 +290,7 @@
           <a href="#rings" data-view="rings"><svg class="i"><use href="#i-layers"/></svg><span>Update rings</span></a>
           <div class="nav-title">Windows</div>
           <a href="#quality" data-view="quality"><svg class="i"><use href="#i-shield-check"/></svg><span>Quality updates</span></a>
+          <a href="#driverupdates" data-view="driverupdates"><svg class="i"><use href="#i-cpu"/></svg><span>Drivers and firmware</span></a>
           <div class="nav-title">Everything else</div>
           <a href="#updates" data-view="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates waiting</span> <span id="nav-updates" class="badge" hidden></span></a>
           <div class="nav-title">Monitor</div>
@@ -615,6 +616,35 @@
         <div class="patch-grid">
           <div class="card" id="patching-behind"></div>
           <div class="card" id="patching-coming"></div>
+        </div>
+      </section>
+
+      <!-- Drivers and firmware -->
+      <section id="view-driverupdates" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Drivers and firmware</h1><p>Driver, BIOS and firmware updates for your PCs, from Windows Update and from the PC makers' own tools.</p></div>
+        </div>
+        <div class="card upd-page">
+          <div class="cmdbar" id="du-cmds"></div>
+          <div id="du-tools"></div>
+          <div class="tabs" id="du-tabs" role="tablist" aria-label="Driver updates"></div>
+          <div class="filters quality-filters">
+            <label class="search"><span class="sr">Search driver updates</span><input id="du-search" type="search" maxlength="100" placeholder="Search by name, PC or model"></label>
+            <select id="du-source" aria-label="Source"><option value="">From: anywhere</option></select>
+          </div>
+          <div class="table-wrap"><table class="quality upd-table">
+            <thead><tr><th class="pick"><span class="sr">Pick</span></th><th>Update</th><th>From</th><th>PCs</th><th>Where it is</th></tr></thead>
+            <tbody id="du-rows"></tbody>
+          </table></div>
+          <p class="muted small" id="du-empty" hidden></p>
+          <p class="muted small">BIOS and firmware updates install only on mains power, suspend BitLocker for one restart, and finish when the person restarts. If a BIOS has a setup password, Dell's and HP's tools can't update it from here.</p>
+        </div>
+        <div class="card upd-page">
+          <h2>What each ring does</h2>
+          <div class="table-wrap"><table class="quality">
+            <thead><tr><th>Ring</th><th>Drivers</th><th>BIOS and firmware</th><th>Wait</th></tr></thead>
+            <tbody id="du-rules"></tbody>
+          </table></div>
         </div>
       </section>
 

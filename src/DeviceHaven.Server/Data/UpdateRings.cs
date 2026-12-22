@@ -18,13 +18,16 @@ public static class QualityModes
     public static readonly IReadOnlyList<string> Values = [All, Security, Approve];
 }
 
-/// <summary>Driver updates from Windows Update.</summary>
+/// <summary>Driver, BIOS and firmware updates, from Windows Update and the PC maker's tool.</summary>
 public static class DriverModes
 {
     public const string Auto = "auto";
+    /// <summary>Only the ones someone approves.</summary>
     public const string Off = "off";
+    /// <summary>Never: they aren't installed or waiting for anyone.</summary>
+    public const string Never = "never";
 
-    public static readonly IReadOnlyList<string> Values = [Auto, Off];
+    public static readonly IReadOnlyList<string> Values = [Auto, Off, Never];
 }
 
 /// <summary>
@@ -44,14 +47,21 @@ public sealed record RingSettings(
     int GatePercent = 80,
     bool Paused = false,
     RestartRules? Restarts = null,
-    int? RestartDeadlineHours = null)
+    int? RestartDeadlineHours = null,
+    string Firmware = DriverModes.Off,
+    int? DriverDelayDays = null)
 {
+    /// <summary>How long this kind of update waits after it's first seen. Drivers follow the monthly updates until they get their own wait.</summary>
+    public int DelayFor(IEnumerable<string> categories) => Store.IsDriver(categories) ? DriverDelayDays ?? QualityDelayDays : QualityDelayDays;
+
     public RingSettings Normalize() => this with
     {
         Quality = QualityModes.Values.Contains(Quality) ? Quality : QualityModes.Approve,
         QualityDelayDays = Math.Clamp(QualityDelayDays, 0, 60),
         QualityDeadlineDays = QualityDeadlineDays is > 0 ? Math.Clamp(QualityDeadlineDays.Value, 1, 60) : null,
         Drivers = DriverModes.Values.Contains(Drivers) ? Drivers : DriverModes.Off,
+        Firmware = DriverModes.Values.Contains(Firmware) ? Firmware : DriverModes.Off,
+        DriverDelayDays = DriverDelayDays is { } wait ? Math.Clamp(wait, 0, 60) : null,
         AppsAuto = AppsAuto is AutoModes.Listed or AutoModes.All ? AppsAuto : AutoModes.Off,
         AppAllowList = (AppAllowList ?? []).Select(a => a.Trim()).Where(a => a.Length is > 0 and <= 128)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList(),
@@ -567,6 +577,9 @@ public sealed partial class Store
     internal static bool IsDefinition(IEnumerable<string> categories) =>
         categories.Any(c => c.Contains("Definition", StringComparison.OrdinalIgnoreCase));
 
+    internal static bool IsFirmware(IEnumerable<string> categories) =>
+        categories.Any(c => c.Equals(DriverCategories.Bios, StringComparison.OrdinalIgnoreCase) || c.Equals(DriverCategories.Firmware, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>
     /// Whether a ring installs a waiting Windows update by itself, before the gate. Virus definitions always do (and
     /// never wait); new Windows versions never do; drivers follow the ring's driver setting; the rest its quality setting.
@@ -580,14 +593,14 @@ public sealed partial class Store
         if (IsDefinition(categories)) return true;
         if (ring.Paused || IsUpgrade(categories) || IsPreview(title)) return false;
         var allowed = IsDriver(categories)
-            ? ring.Drivers == DriverModes.Auto
+            ? (IsFirmware(categories) ? ring.Firmware : ring.Drivers) == DriverModes.Auto
             : ring.Quality switch
             {
                 QualityModes.All => true,
                 QualityModes.Security => IsSecurity(severity, categories),
                 _ => false,
             };
-        return allowed && age >= TimeSpan.FromDays(ring.QualityDelayDays);
+        return allowed && age >= TimeSpan.FromDays(ring.DelayFor(categories));
     }
 
     internal static bool IsPreview(string? title) => title?.Contains("Preview", StringComparison.OrdinalIgnoreCase) == true;

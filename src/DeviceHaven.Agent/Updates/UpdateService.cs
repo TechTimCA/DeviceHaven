@@ -15,7 +15,7 @@ public interface IUpdateService
     Task<IReadOnlyList<ItemResult>> UninstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct);
 }
 
-public sealed class UpdateService(ILogger<UpdateService> log) : IUpdateService
+public sealed class UpdateService(ILogger<UpdateService> log, AgentStore? store = null) : IUpdateService
 {
     private readonly WingetClient _winget = new(log);
 
@@ -48,6 +48,15 @@ public sealed class UpdateService(ILogger<UpdateService> log) : IUpdateService
                 windowsError = $"Windows Update: {ex.Message}";
                 log.LogWarning(ex, "Windows Update scan failed");
             }
+            if (store is not null)
+            {
+                try { windows = [.. windows, .. (await VendorTool.ListAsync(store.DataDirectory, fresh: false, ct).ConfigureAwait(false)).Select(i => i.ToUpdate())]; }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    windowsError = $"{windowsError} {ex.Message}".Trim();
+                    log.LogWarning(ex, "The PC maker's update tool couldn't list updates");
+                }
+            }
         }
         else
         {
@@ -78,7 +87,30 @@ public sealed class UpdateService(ILogger<UpdateService> log) : IUpdateService
         return results;
     }
 
-    public Task<(IReadOnlyList<ItemResult> Results, bool RebootRequired)> InstallWindowsAsync(IReadOnlyList<string> updateIds, CancellationToken ct)
+    public async Task<(IReadOnlyList<ItemResult> Results, bool RebootRequired)> InstallWindowsAsync(IReadOnlyList<string> updateIds, CancellationToken ct)
+    {
+        var maker = updateIds.Where(DriverTools.IsVendorKey).ToList();
+        if (maker.Count == 0 || store is null || !OperatingSystem.IsWindows()) return await WindowsUpdateAsync(updateIds, ct).ConfigureAwait(false);
+        var results = new List<ItemResult>();
+        var reboot = false;
+        var windows = updateIds.Except(maker).ToList();
+        if (windows.Count > 0)
+        {
+            var (fromWindows, restart) = await WindowsUpdateAsync(windows, ct).ConfigureAwait(false);
+            results.AddRange(fromWindows);
+            reboot = restart;
+        }
+        try
+        {
+            var (made, needsRestart) = await VendorTool.InstallAsync(store.DataDirectory, maker, ct).ConfigureAwait(false);
+            results.AddRange(made);
+            reboot |= needsRestart;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { results.AddRange(maker.Select(k => new ItemResult(k, false, ex.Message))); }
+        return (results, reboot);
+    }
+
+    private Task<(IReadOnlyList<ItemResult> Results, bool RebootRequired)> WindowsUpdateAsync(IReadOnlyList<string> updateIds, CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows())
             return Task.FromResult<(IReadOnlyList<ItemResult>, bool)>(

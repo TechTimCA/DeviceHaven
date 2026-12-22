@@ -96,7 +96,10 @@ public static class UpdateRingEndpoints
             changes.Add($"Windows updates: {b.Quality}{(b.Quality == QualityModes.Approve ? "" : $" after {b.QualityDelayDays}d")}");
         if (a.QualityDeadlineDays != b.QualityDeadlineDays)
             changes.Add(b.QualityDeadlineDays is { } d ? $"Deadline {d}d" : "No deadline");
-        if (a.Drivers != b.Drivers) changes.Add($"Drivers {b.Drivers}");
+        static string Mode(string m) => m switch { DriverModes.Auto => "automatic", DriverModes.Never => "off", _ => "only approved ones" };
+        if (a.Drivers != b.Drivers) changes.Add($"Drivers {Mode(b.Drivers)}");
+        if (a.Firmware != b.Firmware) changes.Add($"BIOS and firmware {Mode(b.Firmware)}");
+        if (a.DriverDelayDays != b.DriverDelayDays) changes.Add($"Drivers wait {b.DriverDelayDays ?? b.QualityDelayDays}d");
         if (a.AppsAuto != b.AppsAuto || a.AppDelayDays != b.AppDelayDays || !(a.AppAllowList ?? []).SequenceEqual(b.AppAllowList ?? []))
             changes.Add($"Apps {b.AppsAuto} after {b.AppDelayDays}d");
         if (a.Window?.Describe() != b.Window?.Describe()) changes.Add($"Window {b.Window?.Describe() ?? "any time"}");

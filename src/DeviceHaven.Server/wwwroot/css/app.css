@@ -1954,7 +1954,7 @@ table.quality.upd-table td:nth-child(3), table.quality.upd-table td:nth-child(4)
 table.quality.upd-table td:nth-child(4) { min-width: 200px; }
 @media (max-width: 640px) {
   /* A card per PC: the reason and the fix must not hide off to the side. */
-  table.quality.upd-table, .upd-table tbody { display: block; }
+  table.quality.upd-table, .upd-table tbody { display: block; min-width: 0; }
   .upd-table thead tr { display: block; border: 0; }
   .upd-table thead th { display: none; }
   .upd-table thead th.pick { display: inline-block; }

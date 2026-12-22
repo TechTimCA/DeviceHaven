@@ -15,7 +15,8 @@ namespace DeviceHaven.Agent.Updates;
 [SupportedOSPlatform("windows")]
 public sealed class WindowsUpdateClient(ILogger log)
 {
-    private const string Criteria = "IsInstalled=0 and IsHidden=0 and Type='Software'";
+    private const string Software = "IsInstalled=0 and IsHidden=0 and Type='Software'";
+    private const string Drivers = "IsInstalled=0 and IsHidden=0 and Type='Driver'";
 
     private static readonly Guid UpdateSessionClsid = new("4CB43D7F-7EEE-4906-8698-60DA1C38F2FE");
     private static readonly Guid UpdateCollectionClsid = new("13639463-00DB-4646-803D-528026140D88");
@@ -26,7 +27,16 @@ public sealed class WindowsUpdateClient(ILogger log)
         using var session = CreateSession();
         using var searcher = session.CallObject("CreateUpdateSearcher");
         searcher.Set("Online", true);
-        using var result = searcher.CallObject("Search", Criteria);
+        var list = Search(searcher, Software, driver: false);
+        // A driver search that fails must not hide the security updates.
+        try { list.AddRange(Search(searcher, Drivers, driver: true)); }
+        catch (COMException ex) { log.LogWarning(ex, "Windows Update couldn't list drivers"); }
+        return list;
+    }
+
+    private static List<WindowsUpdate> Search(Dispatch searcher, string criteria, bool driver)
+    {
+        using var result = searcher.CallObject("Search", criteria);
         using var updates = result.GetObject("Updates");
 
         var list = new List<WindowsUpdate>();
@@ -45,6 +55,14 @@ public sealed class WindowsUpdateClient(ILogger log)
                     using var cat = cats.GetObject("Item", c);
                     if (cat.Text("Name") is { } name) categories.Add(name);
                 }
+            }
+
+            if (driver)
+            {
+                if (!categories.Any(c => c.Contains("Driver", StringComparison.OrdinalIgnoreCase))) categories.Add(DriverCategories.Drivers);
+                string? kind = null;
+                try { kind = u.Text("DriverClass"); } catch (COMException) { }
+                if (string.Equals(kind, "Firmware", StringComparison.OrdinalIgnoreCase)) categories.Add(DriverCategories.Firmware);
             }
 
             long? size = null;
@@ -74,22 +92,26 @@ public sealed class WindowsUpdateClient(ILogger log)
         using var com = Com.Enter();
         using var session = CreateSession();
         using var searcher = session.CallObject("CreateUpdateSearcher");
-        using var found = searcher.CallObject("Search", Criteria);
-        using var updates = found.GetObject("Updates");
         using var collection = Dispatch.Create(UpdateCollectionClsid);
 
         var wanted = new HashSet<string>(updateIds, StringComparer.OrdinalIgnoreCase);
         var titles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var count = updates.Int("Count");
-        for (var i = 0; i < count; i++)
+        foreach (var criteria in new[] { Software, Drivers })
         {
-            using var u = updates.GetObject("Item", i);
-            using var identity = u.GetObject("Identity");
-            var id = identity.Text("UpdateID") ?? "";
-            if (!wanted.Contains(id)) continue;
-            if (u.Get("EulaAccepted") is not true) u.Call("AcceptEula");
-            collection.Call("Add", u);
-            titles[id] = u.Text("Title") ?? id;
+            if (titles.Count == wanted.Count) break;   // found them all: no need to ask about drivers
+            using var found = searcher.CallObject("Search", criteria);
+            using var updates = found.GetObject("Updates");
+            var count = updates.Int("Count");
+            for (var i = 0; i < count; i++)
+            {
+                using var u = updates.GetObject("Item", i);
+                using var identity = u.GetObject("Identity");
+                var id = identity.Text("UpdateID") ?? "";
+                if (!wanted.Contains(id)) continue;
+                if (u.Get("EulaAccepted") is not true) u.Call("AcceptEula");
+                collection.Call("Add", u);
+                titles[id] = u.Text("Title") ?? id;
+            }
         }
 
         var results = new List<ItemResult>();

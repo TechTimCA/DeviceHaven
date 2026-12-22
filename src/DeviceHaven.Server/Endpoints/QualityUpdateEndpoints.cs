@@ -56,6 +56,15 @@ public static class QualityUpdateEndpoints
             return Results.Ok(new { sent, skipped });
         });
 
+        admin.MapGet("/updates/drivers", (Store store) => store.ListDriverUpdates());
+
+        admin.MapPost("/updates/drivers/scan", (Store store) =>
+        {
+            var pcs = store.ScanMakerTools(AdminEndpoints.Actor!);
+            store.Audit(AdminEndpoints.Actor, "updates.maker_scan", null, $"Asked {pcs} Dell and HP PC(s) to list their maker's updates");
+            return Results.Ok(new { pcs });
+        });
+
         admin.MapGet("/updates/restarts", (Store store) => store.ListRestarts());
 
         admin.MapGet("/updates/history", (Store store, int? days, string? status, string? kind, string? q, Guid? device, bool? definitions) =>

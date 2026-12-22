@@ -141,6 +141,7 @@ public static class CommandKinds
     public const string Shutdown = "power.shutdown";
     public const string AdminGrant = "admin.grant";   // make an account a local administrator for a while
     public const string VendorUpdates = "drivers.vendor";
+    public const string ScanVendorUpdates = "drivers.scan";   // list what the maker's tool offers, installing the tool first if needed
     public const string PolicyTemplates = "policy.templates";   // read Windows' policy templates and fetch the vendors', for the policy catalog
     public const string Reimage = "device.reimage";   // start from the network once and restart, to install an image pushed from the console   // driver, BIOS and firmware updates with the maker's tool (Dell, HP, Lenovo)
 
@@ -148,7 +149,7 @@ public static class CommandKinds
     {
         ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
-        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Refresh, Shutdown, AdminGrant, VendorUpdates, Reimage, PolicyTemplates,
+        InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Refresh, Shutdown, AdminGrant, VendorUpdates, ScanVendorUpdates, Reimage, PolicyTemplates,
     };
 
     /// <summary>Quick look-ups and actions that run straight away, beside any long install.</summary>

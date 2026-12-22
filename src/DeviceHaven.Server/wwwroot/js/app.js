@@ -309,7 +309,7 @@
   // ---------- Views ----------
 
   const titles = {
-    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', discovery: 'Network discovery', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', behind: 'PCs behind and why', restarts: 'Restarts', updatehistory: 'Update history', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
+    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', discovery: 'Network discovery', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', driverupdates: 'Drivers and firmware', behind: 'PCs behind and why', restarts: 'Restarts', updatehistory: 'Update history', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', rollouts: 'Staged rollouts', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
     imaging: 'Imaging overview', images: 'Images', image: 'Image', install: 'Install', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
     isos: 'Windows ISOs', drivers: 'Drivers', winupdates: 'Windows updates', imagefiles: 'Files for images', refpcs: 'Reference PCs', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
@@ -320,7 +320,7 @@
   // Each page belongs to one area of the left menu; an area with more than one page has its own menu beside the page.
   const areaOf = {
     overview: 'home', reports: 'reports', groups: 'groups',
-    devices: 'devices', alerts: 'devices', discovery: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', behind: 'updates', restarts: 'updates', updatehistory: 'updates', rings: 'updates',
+    devices: 'devices', alerts: 'devices', discovery: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', driverupdates: 'updates', behind: 'updates', restarts: 'updates', updatehistory: 'updates', rings: 'updates',
     schedules: 'devices', automations: 'devices', rollouts: 'devices', add: 'devices',
     imaging: 'imaging', images: 'imaging', install: 'imaging', netboot: 'imaging', usbdrives: 'imaging', prestaged: 'imaging', installs: 'imaging', netstarts: 'imaging',
     isos: 'imaging', drivers: 'imaging', winupdates: 'imaging', imagefiles: 'imaging', refpcs: 'imaging', image: 'imaging',
@@ -386,6 +386,7 @@
     if (view === 'rollouts') loadRollouts();
     if (view === 'patching') loadPatching();
     if (view === 'quality') loadQuality(hash.includes('/') ? hash.slice(hash.indexOf('/') + 1) : '');
+    if (view === 'driverupdates') loadDriverUpdates(arg);
     if (view === 'behind') loadBehind(arg);
     if (view === 'restarts') loadRestarts();
     if (view === 'updatehistory') loadUpdateHistory(arg);
@@ -1427,6 +1428,98 @@
     loadPatching();
   }
 
+  // ----- Drivers and firmware -----
+
+  const DRIVER_TABS = [['waiting', 'Waiting'], ['approval', 'Waiting for approval'], ['firmware', 'BIOS and firmware'], ['drivers', 'Drivers'], ['declined', 'Declined'], ['all', 'All']];
+  const DRIVER_MODES = { auto: 'Automatic', off: 'Only the ones I approve', never: 'Off' };
+  let driverData = null;
+  let driverTab = 'waiting';
+  let driverPick = null;
+
+  function driverInTab(d, tab) {
+    const u = d.update;
+    if (tab === 'all') return true;
+    if (tab === 'declined') return !!u.declinedAt;
+    if (u.declinedAt) return false;
+    if (tab === 'approval') return u.rings.some((p) => p.state === 'approve');
+    if (tab === 'firmware') return d.kind !== 'Driver';
+    if (tab === 'drivers') return d.kind === 'Driver';
+    return u.waiting + u.installing + u.failed > 0;
+  }
+
+  async function loadDriverUpdates(tab) {
+    if (DRIVER_TABS.some(([k]) => k === tab)) driverTab = tab;
+    driverData = await api('updates/drivers');
+    const sources = [...new Set(driverData.updates.map((d) => d.source))].sort();
+    const was = $('du-source').value;
+    $('du-source').replaceChildren(el('option', { value: '' }, 'From: anywhere'), ...sources.map((s) => el('option', { value: s }, s)));
+    $('du-source').value = sources.includes(was) ? was : '';
+    renderDriverUpdates();
+  }
+
+  function renderDriverUpdates() {
+    const { rings, updates, makerPcs } = driverData;
+    const admin = isFullAdmin();
+    const can = canApproveUpdates();
+    $('du-tabs').replaceChildren(...DRIVER_TABS.map(([k, label]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(k === driverTab),
+      onclick: () => { driverTab = k; renderDriverUpdates(); } }, label, el('span', { class: 'count' }, ` (${updates.filter((d) => driverInTab(d, k)).length})`))));
+    const text = $('du-search').value.trim().toLowerCase();
+    const source = $('du-source').value;
+    const shown = updates.filter((d) => driverInTab(d, driverTab) && (!source || d.source === source)
+      && (!text || `${d.update.title} ${d.pcs.map((p) => `${p.hostname} ${p.model ?? ''}`).join(' ')}`.toLowerCase().includes(text)));
+    if (!shown.some((d) => d.update.key === driverPick)) driverPick = null;
+    const picked = updates.find((d) => d.update.key === driverPick)?.update;
+    const after = (p) => p.then(() => loadDriverUpdates());
+    $('du-cmds').replaceChildren(...[
+      can ? updateCmd('Approve', 'check', () => after(approveForRings(picked)), !picked || !!picked.declinedAt || picked.waiting === 0) : null,
+      admin ? updateCmd(picked?.declinedAt ? 'Restore' : 'Decline', picked?.declinedAt ? 'rotate-ccw' : 'ban', () => after(declineUpdate(picked, !picked.declinedAt)), !picked) : null,
+      admin ? updateCmd(picked?.paused ? 'Start again' : 'Pause', picked?.paused ? 'play' : 'pause', () => after(pauseUpdate(picked, !picked.paused)), !picked || !!picked.declinedAt) : null,
+      el('span', { class: 'sep' }),
+      can ? updateCmd('Check PCs now', 'refresh-cw', checkPcsNow) : null,
+      can && makerPcs.some((p) => p.canList) ? updateCmd("Check makers' tools", 'cpu', checkMakerTools) : null,
+      updateCmd('Export', 'download', () => csvDownload('drivers-and-firmware', [['Update', 'Kind', 'From', 'Urgency', 'PC', 'Model', 'Status', 'Declined'],
+        ...shown.flatMap((d) => d.pcs.map((p) => [d.update.title, d.kind, d.source, d.urgency ?? '', p.hostname, p.model ?? '', p.status, d.update.declinedAt ? 'Yes' : '']))])),
+      !picked && can ? el('span', { class: 'muted small' }, 'Pick an update to act on it.') : null,
+    ].filter(Boolean));
+
+    const missing = makerPcs.filter((p) => p.canList && !p.hasTool);
+    const lenovo = makerPcs.filter((p) => !p.canList);
+    $('du-tools').replaceChildren(...[
+      missing.length ? el('div', { class: 'callout info' }, icon('info', 'sm'), el('span', {},
+        `${plural(missing.length, 'PC')} ${missing.length === 1 ? "doesn't" : "don't"} have ${[...new Set(missing.map((p) => p.tool))].join(' or ')} yet, so ${missing.length === 1 ? 'its' : 'their'} BIOS and firmware updates may not all show here: ${missing.slice(0, 5).map((p) => p.hostname).join(', ')}${missing.length > 5 ? '…' : ''}. `,
+        can ? el('button', { type: 'button', class: 'link-btn', onclick: checkMakerTools }, 'Install it and check') : null)) : null,
+      lenovo.length ? el('p', { class: 'muted small' }, `Lenovo's tool can't list updates, so ${plural(lenovo.length, 'Lenovo PC')} only ${lenovo.length === 1 ? 'shows' : 'show'} what Windows Update offers. Use Drivers and BIOS on the PC's page to run Lenovo's tool.`) : null,
+    ].filter(Boolean));
+
+    $('du-rows').replaceChildren(...shown.map((d) => {
+      const u = d.update;
+      const names = d.pcs.map((p) => `${p.hostname}${p.model ? ` (${p.model})` : ''}`);
+      return el('tr', { class: u.key === driverPick ? 'picked' : null },
+        el('td', { class: 'pick' }, el('input', { type: 'radio', name: 'driver-pick', 'aria-label': `Pick ${u.title}`, checked: u.key === driverPick ? '' : null, onchange: () => { driverPick = u.key; renderDriverUpdates(); } })),
+        el('td', {}, el('strong', { class: 'name' }, u.title), el('span', { class: 'sub-line' }, [d.kind, d.urgency, `first seen ${monthDay(u.firstSeen)}`].filter(Boolean).join(' · ')),
+          u.declinedAt ? el('span', { class: 'sub-line' }, `Declined by ${u.declinedBy ?? 'someone'} ${monthDay(u.declinedAt)}`) : null),
+        el('td', {}, d.source),
+        el('td', { title: names.join('\n') }, names.slice(0, 2).join(', '), names.length > 2 ? el('span', { class: 'sub-line' }, `and ${names.length - 2} more`) : null),
+        el('td', {}, el('div', { class: 'ring-pills' }, ...qualityPills(u, rings))));
+    }));
+    $('du-empty').hidden = shown.length > 0;
+    $('du-empty').textContent = updates.length === 0 ? 'No driver or firmware updates yet. PCs report them when they check for updates (agent 0.13.162 or newer).'
+      : driverTab === 'approval' ? 'Nothing is waiting for your approval.' : 'No updates match.';
+    $('du-rules').replaceChildren(...rings.map((r) => el('tr', {}, el('td', {}, el('a', { href: `#ring/${r.id}` }, r.name)),
+      el('td', {}, DRIVER_MODES[r.drivers]), el('td', {}, DRIVER_MODES[r.firmware]),
+      el('td', {}, r.drivers === 'auto' || r.firmware === 'auto' ? `${r.driverDelayDays ? plural(r.driverDelayDays, 'day') : 'No wait'}${r.gateRingId ? `, after ${rings.find((x) => x.id === r.gateRingId)?.name ?? 'another ring'}` : ''}` : '–'))));
+  }
+
+  async function checkMakerTools() {
+    const pcs = driverData.makerPcs.filter((p) => p.canList);
+    const install = pcs.filter((p) => !p.hasTool).length;
+    if (install && !await ask(`Check ${plural(pcs.length, 'PC')} with the maker's tool?`,
+      `Dell Command | Update or HP Image Assistant is installed on ${plural(install, 'PC')} that ${install === 1 ? "doesn't" : "don't"} have it, then each PC lists what's available. No updates are installed.`, { ok: 'Install and check' })) return;
+    const r = await api('updates/drivers/scan', { method: 'POST', body: '{}' });
+    toast(`Asked ${plural(r.pcs, 'PC')}. This takes a few minutes on each one.`, 'ok');
+  }
+  ['du-search', 'du-source'].forEach((id) => $(id).addEventListener(id === 'du-search' ? 'input' : 'change', () => driverData && renderDriverUpdates()));
+
   // ----- PCs behind and why, Restarts, Update history -----
 
   const FIXES = {
@@ -1585,6 +1678,7 @@
       case 'gate': return 'Waiting for the ring before';
       case 'approve': return 'Needs your approval';
       case 'held': return 'Feature update';
+      case 'off': return 'Off in this ring';
       case 'paused': return 'Paused';
       case 'ring-paused': return 'Ring paused';
       case 'declined': return 'Declined';
@@ -1681,9 +1775,9 @@
     }
     const out = u.rings.map((p) => {
       const n = p.installed + p.installing + p.waiting + p.failed;
-      const cls = { done: 'ok', failed: 'bad', installing: 'info', scheduled: 'info', approve: 'warn', paused: 'paused', 'ring-paused': 'paused', declined: 'paused', gate: 'info', held: 'paused' }[p.state] ?? '';
-      const ico = { done: 'check', failed: 'x', installing: 'clock', scheduled: 'calendar-clock', approve: 'hand', paused: 'pause', 'ring-paused': 'pause', gate: 'clock', held: 'ban' }[p.state];
-      const extra = p.state === 'scheduled' && p.due ? ` · starts ${monthDay(p.due)}` : p.due ? ` · due ${monthDay(p.due)}` : p.state === 'approve' ? ' · approve' : p.state === 'paused' ? ' · paused' : p.state === 'gate' ? ' · waiting for the ring before' : p.state === 'ring-paused' ? ' · ring paused' : '';
+      const cls = { done: 'ok', failed: 'bad', installing: 'info', scheduled: 'info', approve: 'warn', paused: 'paused', 'ring-paused': 'paused', declined: 'paused', gate: 'info', held: 'paused', off: 'paused' }[p.state] ?? '';
+      const ico = { done: 'check', failed: 'x', installing: 'clock', scheduled: 'calendar-clock', approve: 'hand', paused: 'pause', 'ring-paused': 'pause', gate: 'clock', held: 'ban', off: 'ban' }[p.state];
+      const extra = p.state === 'scheduled' && p.due ? ` · starts ${monthDay(p.due)}` : p.due ? ` · due ${monthDay(p.due)}` : p.state === 'approve' ? ' · approve' : p.state === 'paused' ? ' · paused' : p.state === 'gate' ? ' · waiting for the ring before' : p.state === 'ring-paused' ? ' · ring paused' : p.state === 'off' ? ' · off' : '';
       return el('span', { class: `pill ${cls}`, title: p.note ?? ringStateText(p) }, ico ? icon(ico, 'sm') : null, ` ${p.ring} ${p.installed}/${n}${extra}`);
     });
     if (u.failed && !u.rings.some((p) => p.state === 'failed')) out.push(el('span', { class: 'pill bad' }, icon('x', 'sm'), ` ${u.failed} failed`));
@@ -1776,7 +1870,7 @@
     { key: 'security', title: 'Only security and critical updates', text: 'Everything else waits for you on Updates waiting' },
     { key: 'approve', title: 'Only the ones I approve', text: 'Nothing installs until you press Approve' },
   ];
-  const RING_TABS = [['windows', 'Windows updates'], ['drivers', 'Drivers'], ['apps', 'Apps'], ['installs', 'Installs and restarts'], ['assigned', 'Assigned to'], ['history', 'History']];
+  const RING_TABS = [['windows', 'Windows updates'], ['drivers', 'Drivers and firmware'], ['apps', 'Apps'], ['installs', 'Installs and restarts'], ['assigned', 'Assigned to'], ['history', 'History']];
   const RING_ACTIONS = {
     'updates.ring_created': 'Made', 'updates.ring_saved': 'Changed', 'updates.ring_moved': 'Moved', 'updates.ring_paused': 'Paused',
     'updates.ring_resumed': 'Started again', 'updates.ring_deleted': 'Deleted',
@@ -2021,7 +2115,7 @@
         r.isDefault ? el('span', { class: 'sub-line' }, 'For every PC no other ring covers') : null),
       el('td', {}, ringAssignedCell(r)),
       el('td', {}, ...ringWindowsCell(r, rings)),
-      el('td', {}, r.settings.drivers === 'auto' ? 'Automatic' : 'Off'),
+      el('td', {}, { auto: 'Automatic', never: 'Off' }[r.settings.drivers] ?? 'You approve', el('span', { class: 'sub-line' }, `BIOS: ${({ auto: 'automatic', never: 'off' }[r.settings.firmware] ?? 'you approve')}`)),
       el('td', {}, ringAppsText(r.settings)),
       el('td', {}, ringWindowText(r.settings.window) ?? 'Any time'),
       el('td', {}, r.pcs)), () => { location.hash = `ring/${r.id}`; })));
@@ -2194,14 +2288,23 @@
 
   function ringDriversPane() {
     const s = ringPage.draft.settings;
+    const auto = s.drivers === 'auto' || s.firmware === 'auto';
+    const gate = ringsData.rings.find((x) => x.id === s.gateRingId);
+    const modes = (what) => [
+      { key: 'auto', title: 'Automatic', text: `After the wait below${gate ? `, once ${gate.name} has ${what} working` : ''}` },
+      { key: 'off', title: 'Only the ones I approve', text: 'They wait for you on Drivers and firmware' },
+      { key: 'never', title: 'Off', text: 'Listed, but never installed or waiting for you' },
+    ];
     return el('div', {},
-      ringSec('cpu', 'Drivers from Windows Update', 'Graphics, network, chipset and other drivers Windows Update offers',
-        ringRow('Install automatically', null, ringRadios('rd', [
-          { key: 'auto', title: 'Automatic', text: 'With the same wait and deadline as monthly updates' },
-          { key: 'off', title: 'Only the ones I approve', text: 'They wait for you on Updates waiting' },
-        ], s.drivers, (k) => { s.drivers = k; ringChanged(true); })),
+      ringSec('cpu', 'Drivers', 'Graphics, network, chipset and others, from Windows Update and Dell\'s or HP\'s tool',
+        ringRow('Install automatically', null, ringRadios('rd', modes('them'), s.drivers, (k) => { s.drivers = k; ringChanged(true); })),
         s.drivers === 'auto' && s.quality === 'approve' ? el('div', { class: 'callout warn' }, icon('triangle-alert', 'sm'), 'Monthly updates in this ring wait for you, but drivers install by themselves.') : null),
-      el('div', { class: 'callout info' }, icon('info', 'sm'), 'BIOS, firmware and driver updates from the PC maker\'s tool (Dell, HP, Lenovo) run from a PC\'s page or a schedule. They join the rings with Drivers and firmware.'));
+      ringSec('hard-drive', 'BIOS and firmware', 'A bad BIOS update is hard to undo, so approving each one is the safe choice',
+        ringRow('Install automatically', null, ringRadios('rf', modes('it'), s.firmware, (k) => { s.firmware = k; ringChanged(true); }))),
+      ringSec('clock', 'When', null,
+        ringRow('Wait after release', 'Counted from when one of your PCs first saw it',
+          el('div', { class: 'inline' }, ringNumber(s.driverDelayDays ?? s.qualityDelayDays, 0, 60, (n) => { s.driverDelayDays = n; }, !auto), 'days'))),
+      el('div', { class: 'callout info' }, icon('info', 'sm'), 'BIOS and firmware install only on mains power, suspend BitLocker for one restart, and finish when the person restarts.'));
   }
 
   function ringAppsPane() {
@@ -2394,7 +2497,9 @@
     if (sa.quality !== sb.quality) out.push(`Install automatically: ${RING_QUALITY.find((q) => q.key === sb.quality).title}`);
     if (sa.qualityDelayDays !== sb.qualityDelayDays) out.push(`Wait after release: ${plural(sa.qualityDelayDays, 'day')} → ${plural(sb.qualityDelayDays, 'day')}`);
     if (sa.qualityDeadlineDays !== sb.qualityDeadlineDays) out.push(`Deadline: ${sb.qualityDeadlineDays ? plural(sb.qualityDeadlineDays, 'day') : 'none'}`);
-    if (sa.drivers !== sb.drivers) out.push(`Drivers: ${sb.drivers === 'auto' ? 'automatic' : 'only the ones you approve'}`);
+    if (sa.drivers !== sb.drivers) out.push(`Drivers: ${DRIVER_MODES[sb.drivers].toLowerCase()}`);
+    if (sa.firmware !== sb.firmware) out.push(`BIOS and firmware: ${DRIVER_MODES[sb.firmware].toLowerCase()}`);
+    if ((sa.driverDelayDays ?? sa.qualityDelayDays) !== (sb.driverDelayDays ?? sb.qualityDelayDays)) out.push(`Drivers and firmware wait: ${plural(sb.driverDelayDays ?? sb.qualityDelayDays, 'day')}`);
     if (sa.appsAuto !== sb.appsAuto || sa.appDelayDays !== sb.appDelayDays || JSON.stringify(sa.appAllowList ?? []) !== JSON.stringify(sb.appAllowList ?? [])) out.push(`App updates: ${ringAppsText(sb).toLowerCase()}`);
     if (ringWindowText(sa.window) !== ringWindowText(sb.window)) out.push(`Maintenance window: ${ringWindowText(sb.window) ?? 'any time'}`);
     if (sa.restartDeadlineHours !== sb.restartDeadlineHours) out.push(`Restart deadline: ${sb.restartDeadlineHours ? plural(sb.restartDeadlineHours, 'hour') : 'same as Agent settings'}`);
