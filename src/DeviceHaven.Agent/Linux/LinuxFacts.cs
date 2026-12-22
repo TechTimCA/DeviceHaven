@@ -143,6 +143,16 @@ public static class LinuxFacts
         _ => $"{container} container",
     };
 
+    /// <summary>The container system this runs in (lxc, docker...), or null on a computer or virtual machine of its own.</summary>
+    public static string? Container()
+    {
+        if (ReadText("/run/systemd/container") is { Length: > 0 } systemd) return systemd;
+        if (ReadText("/proc/1/environ") is { } environ && ContainerFromEnviron(environ) is { } c) return c;
+        return File.Exists("/.dockerenv") ? "docker" : null;
+    }
+
+    public static bool IsContainer() => Container() is not null;
+
     // ---------- systemd ----------
 
     /// <summary>
@@ -294,7 +304,7 @@ public static class LinuxFacts
     // ---------- Running tools ----------
 
     /// <summary>Runs a program (no shell) and returns its exit code and output. -1 if it isn't there or took too long.</summary>
-    public static (int Code, string Output, string Error) Run(string file, IEnumerable<string> args, int timeoutMs = 30_000)
+    public static (int Code, string Output, string Error) Run(string file, IEnumerable<string> args, int timeoutMs = 30_000, Dictionary<string, string>? environment = null)
     {
         var psi = new ProcessStartInfo(file)
         {
@@ -308,6 +318,7 @@ public static class LinuxFacts
         psi.Environment["LC_ALL"] = "C.UTF-8";
         psi.Environment["SYSTEMD_COLORS"] = "0";
         psi.Environment["SYSTEMD_PAGER"] = "";
+        foreach (var (key, value) in environment ?? []) psi.Environment[key] = value;
         try
         {
             using var p = Process.Start(psi);

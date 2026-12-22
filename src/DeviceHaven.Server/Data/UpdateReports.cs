@@ -131,7 +131,7 @@ public sealed partial class Store
         cmd.CommandText = """
             SELECT h.at, COALESCE(f.title, h.key), COALESCE(f.categories, '') FROM update_history h
             LEFT JOIN update_first_seen f ON f.kind = h.kind AND f.key = h.key
-            WHERE h.device_id = $d AND h.kind = 'windows' AND h.status = 'installed' ORDER BY h.at DESC LIMIT 40
+            WHERE h.device_id = $d AND h.kind IN ('windows', 'linux') AND h.status = 'installed' ORDER BY h.at DESC LIMIT 40
             """;
         cmd.Parameters.AddWithValue("$d", deviceId.ToString());
         using var r = cmd.ExecuteReader();
@@ -149,11 +149,12 @@ public sealed partial class Store
     }
 
     /// <summary>The message of each update that failed on a PC.</summary>
-    private Dictionary<string, string?> FailureMessages(Guid deviceId)
+    private Dictionary<string, string?> FailureMessages(Guid deviceId, string kind = UpdateKinds.Windows)
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT key, message FROM update_approvals WHERE device_id = $d AND kind = 'windows' AND status = 'failed'";
+        cmd.CommandText = "SELECT key, message FROM update_approvals WHERE device_id = $d AND kind = $k AND status = 'failed'";
+        cmd.Parameters.AddWithValue("$k", kind);
         cmd.Parameters.AddWithValue("$d", deviceId.ToString());
         using var r = cmd.ExecuteReader();
         var map = new Dictionary<string, string?>();
@@ -204,6 +205,48 @@ public sealed partial class Store
             case "approval": return pc with { Why = pc.Detail.Contains("paused", StringComparison.Ordinal) ? "Paused" : "Waiting for your approval", Fix = UpdateFixes.Approve };
             default: return pc with { Why = "Hasn't reported its updates", Fix = UpdateFixes.Check };
         }
+    }
+
+    /// <summary>What a Linux computer's packages say about it. Null reason: its ring gets to them by itself, or there's nothing waiting.</summary>
+    private sealed record PackagesWaiting(int Failed, int Approved, int Security, int Other, string? FailedMessage, IReadOnlyList<string> Names);
+
+    /// <summary>Waiting Linux packages for each computer, declined ones left out.</summary>
+    private Dictionary<Guid, PackagesWaiting> ReadPackagesWaiting()
+    {
+        using var c = Db.Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT u.device_id, SUM(COALESCE(a.status, '') = 'failed'), SUM(COALESCE(a.status, '') = 'approved'),
+                   SUM(a.status IS NULL AND COALESCE(u.severity, '') <> ''), SUM(a.status IS NULL AND COALESCE(u.severity, '') = ''),
+                   MAX(CASE WHEN a.status = 'failed' THEN a.message END), GROUP_CONCAT(u.key, ' ')
+            FROM device_updates u
+            LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
+            WHERE u.kind = 'linux' AND NOT EXISTS (SELECT 1 FROM update_declines x WHERE x.kind = u.kind AND x.key = u.key)
+            GROUP BY u.device_id
+            """;
+        using var r = cmd.ExecuteReader();
+        var map = new Dictionary<Guid, PackagesWaiting>();
+        while (r.Read())
+            map[Guid.Parse(r.GetString(0))] = new PackagesWaiting(r.GetInt32(1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4),
+                r.IsDBNull(5) ? null : r.GetString(5), r.GetString(6).Split(' ').Take(50).ToList());
+        return map;
+    }
+
+    /// <summary>Why a Linux computer is behind on its packages, or null when it isn't: its ring gets to them, or they're only waiting for their day.</summary>
+    private static BehindPc? ExplainPackages(BehindPc pc, PackagesWaiting p, RingSettings? ring)
+    {
+        string Packages(int n) => n == 1 ? "1 package update" : $"{n} package updates";
+        if (p.Failed > 0)
+            return pc with { Reason = "failed", Why = $"{Packages(p.Failed)} didn't install", Detail = p.FailedMessage ?? "The package manager gave no reason.", Missing = p.Names, Fix = UpdateFixes.Retry };
+        if (p.Approved > 0)
+            return pc with { Reason = "installing", Why = "Installing", Detail = $"{Packages(p.Approved)} approved, installing at its next check-in or maintenance window.", Missing = p.Names };
+        var yours = (ring is { LinuxSecurityAuto: true, Paused: false } ? 0 : p.Security) + (ring is { LinuxOtherAuto: true, Paused: false } ? 0 : p.Other);
+        if (yours == 0) return null;
+        return pc with
+        {
+            Reason = "approval", Why = ring?.Paused == true ? "Paused" : "Waiting for your approval", Missing = p.Names, Fix = UpdateFixes.Approve,
+            Detail = $"{Packages(yours)}{(p.Security > 0 && ring is not { LinuxSecurityAuto: true } ? $", {p.Security} for security," : "")} waiting for you to approve.",
+        };
     }
 
     private static string Moment(DateTimeOffset at) => at.ToLocalTime().ToString("ddd MMM d, h:mm tt", CultureInfo.InvariantCulture);
@@ -304,7 +347,8 @@ public sealed partial class Store
 
     private int RetryFailed(Guid deviceId, string actor)
     {
-        var failed = FailureMessages(deviceId).Keys.ToList();
-        return failed.Count == 0 ? 0 : Approve(failed.Select(k => new ApprovalItem(UpdateKinds.Windows, k, [deviceId])).ToList(), actor);
+        var failed = FailureMessages(deviceId).Keys.Select(k => new ApprovalItem(UpdateKinds.Windows, k, [deviceId]))
+            .Concat(FailureMessages(deviceId, UpdateKinds.Linux).Keys.Select(k => new ApprovalItem(UpdateKinds.Linux, k, [deviceId]))).ToList();
+        return failed.Count == 0 ? 0 : Approve(failed, actor);
     }
 }

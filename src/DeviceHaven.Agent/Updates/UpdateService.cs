@@ -11,6 +11,10 @@ public interface IUpdateService
     IReadOnlyList<string> FindOpen(IReadOnlyList<AppUpdate> apps, bool close) => [];
     Task<(IReadOnlyList<ItemResult> Results, bool RebootRequired)> InstallWindowsAsync(IReadOnlyList<string> updateIds, CancellationToken ct);
 
+    /// <summary>Updates Linux packages with the distribution's package manager.</summary>
+    Task<(IReadOnlyList<ItemResult> Results, bool RebootRequired)> InstallLinuxAsync(IReadOnlyList<string> names, CancellationToken ct) =>
+        Task.FromResult<(IReadOnlyList<ItemResult>, bool)>((names.Select(n => new ItemResult(n, false, "This computer isn't running Linux.")).ToList(), false));
+
     /// <summary>Installs apps that aren't on the PC yet (winget install).</summary>
     Task<IReadOnlyList<ItemResult>> InstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct);
 
@@ -29,7 +33,8 @@ public sealed class UpdateService(ILogger<UpdateService> log, AgentStore? store 
         var reboot = false;
         IReadOnlyList<VersionHold>? holds = null;
 
-        // Linux and Mac packages arrive in a later step; there's no winget to ask.
+        if (OperatingSystem.IsLinux()) return await Task.Run(ScanLinux, ct).ConfigureAwait(false);
+        // Mac updates arrive in a later step.
         if (!OperatingSystem.IsWindows()) return new UpdateReport(apps, windows, DateTimeOffset.UtcNow, false);
         try { apps = await _winget.ListUpgradesAsync(ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -69,6 +74,24 @@ public sealed class UpdateService(ILogger<UpdateService> log, AgentStore? store 
 
         return new UpdateReport(apps, windows, DateTimeOffset.UtcNow, reboot, appError, windowsError, holds);
     }
+
+    private static DateTimeOffset Boot => SystemActions.LastStart();
+
+    private UpdateReport ScanLinux()
+    {
+        IReadOnlyList<PackageUpdate> packages = [];
+        string? error = null;
+        try { packages = new Linux.LinuxPackageManager(log).Scan(); }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            error = $"Packages: {ex.Message}";
+            log.LogWarning(ex, "Package update scan failed");
+        }
+        return new UpdateReport([], [], DateTimeOffset.UtcNow, Linux.LinuxPackageManager.RestartNeeded(Boot), error, Packages: packages);
+    }
+
+    public Task<(IReadOnlyList<ItemResult> Results, bool RebootRequired)> InstallLinuxAsync(IReadOnlyList<string> names, CancellationToken ct) => Task.Run(() =>
+        (new Linux.LinuxPackageManager(log).Install(names), Linux.LinuxPackageManager.RestartNeeded(Boot)), ct);
 
     public Task<IReadOnlyList<ItemResult>> InstallAppsAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
         EachAsync(ids, _winget.UpgradeAsync, ct);

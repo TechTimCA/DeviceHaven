@@ -351,7 +351,7 @@ public sealed partial class Store
                 SELECT u.kind, u.key, u.severity, COALESCE(u.categories, ''), f.first_seen_at, u.available_version,
                        EXISTS (SELECT 1 FROM update_marks m WHERE m.kind = u.kind AND m.key = u.key AND m.mark = 'pushed'), u.title
                 FROM device_updates u
-                LEFT JOIN update_first_seen f ON f.kind = u.kind AND f.key = CASE WHEN u.kind = 'app' AND u.available_version IS NOT NULL THEN u.key || '@' || u.available_version ELSE u.key END
+                LEFT JOIN update_first_seen f ON f.kind = u.kind AND f.key = CASE WHEN u.kind IN ('app', 'linux') AND u.available_version IS NOT NULL THEN u.key || '@' || u.available_version ELSE u.key END
                 WHERE u.device_id = $d
                   AND NOT EXISTS (SELECT 1 FROM update_approvals a WHERE a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key)
                   AND NOT EXISTS (SELECT 1 FROM update_declines x WHERE x.kind = u.kind AND x.key = u.key)
@@ -373,9 +373,11 @@ public sealed partial class Store
                 var definitions = kind == UpdateKinds.Windows && IsDefinition(categories);
                 var allowed = definitions
                     || (settings is not null && kind == UpdateKinds.Windows && RingAllows(settings, severity, categories, age, title))
-                    || (settings is not null && kind == UpdateKinds.App && RingAllowsApp(settings, key, age));
+                    || (settings is not null && kind == UpdateKinds.App && RingAllowsApp(settings, key, age))
+                    || (settings is not null && kind == UpdateKinds.Linux && RingAllowsLinux(settings, !string.IsNullOrEmpty(severity), age));
                 // The ring before has to have it working first (virus definitions never wait).
-                var rightAway = settings is not null && kind == UpdateKinds.App && AppRule(settings, key)?.Mode == RingAppModes.Now;
+                // A Linux security fix doesn't wait for another ring either: it's a small change to one package.
+                var rightAway = settings is not null && ((kind == UpdateKinds.App && AppRule(settings, key)?.Mode == RingAppModes.Now) || (kind == UpdateKinds.Linux && !string.IsNullOrEmpty(severity)));
                 if (allowed && !definitions && !rightAway && gate is not null)
                 {
                     gateMembers ??= RingMembers(gate.Id, resolver);
@@ -462,7 +464,7 @@ public sealed partial class Store
             Rollout = rings.Where(ring => u.Devices.Any(d => everyPc.GetValueOrDefault(d.Id) == ring.Id)).Select(ring =>
             {
                 var before = resolver.Get(ring.Settings.GateRingId!.Value)!;
-                var gate = RolloutState(c, u.Kind, u.Key, u.Kind == UpdateKinds.App ? u.AvailableVersion : null, In(before.Id), ring.Settings.GatePercent);
+                var gate = RolloutState(c, u.Kind, u.Key, u.Kind is UpdateKinds.App or UpdateKinds.Linux ? u.AvailableVersion : null, In(before.Id), ring.Settings.GatePercent);
                 return new RolloutStatus(ring.Id, ring.Name, before.Id, before.Name, gate.Released, gate.Installed, gate.Failed, gate.Tried, gate.Waiting, ring.Settings.GatePercent);
             }).ToList(),
         }).ToList();

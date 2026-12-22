@@ -70,7 +70,7 @@ public sealed class BasicInventoryCollector : IInventoryCollector
                 ?.ToString();
 
             var mac = nic.GetPhysicalAddress().GetAddressBytes();
-            long? speed = nic.Speed > 0 ? nic.Speed / 1_000_000 : null;
+            long? speed = nic.Speed is > 0 and < 4_000_000_000_000 ? nic.Speed / 1_000_000 : null;   // virtual adapters on Linux give a huge number for "unknown"
 
             list.Add(new NetworkAdapter(
                 Name: nic.Name,

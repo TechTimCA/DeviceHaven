@@ -67,7 +67,12 @@ public sealed record RingSettings(
     int? DriverDelayDays = null,
     string? WindowsVersion = null,
     string IfAppOpen = OpenAppModes.Wait,
-    IReadOnlyList<RingAppRule>? AppExceptions = null)
+    IReadOnlyList<RingAppRule>? AppExceptions = null,
+    bool LinuxSecurityAuto = false,
+    int LinuxSecurityDelayDays = 0,
+    bool LinuxOtherAuto = false,
+    int LinuxOtherDelayDays = 7,
+    bool LinuxRestart = false)
 {
     /// <summary>How long this kind of update waits after it's first seen. Drivers follow the monthly updates until they get their own wait.</summary>
     public int DelayFor(IEnumerable<string> categories) => Store.IsDriver(categories) ? DriverDelayDays ?? QualityDelayDays : QualityDelayDays;
@@ -85,6 +90,8 @@ public sealed record RingSettings(
         AppAllowList = (AppAllowList ?? []).Select(a => a.Trim()).Where(a => a.Length is > 0 and <= 128)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList(),
         AppDelayDays = Math.Clamp(AppDelayDays, 0, 60),
+        LinuxSecurityDelayDays = Math.Clamp(LinuxSecurityDelayDays, 0, 60),
+        LinuxOtherDelayDays = Math.Clamp(LinuxOtherDelayDays, 0, 60),
         IfAppOpen = OpenAppModes.All.Contains(IfAppOpen) ? IfAppOpen : OpenAppModes.Wait,
         AppExceptions = (AppExceptions ?? []).Where(x => PackageIds.IsValid(x.Id) && RingAppModes.All.Contains(x.Mode)).DistinctBy(x => x.Id, StringComparer.OrdinalIgnoreCase).Take(200)
             .Select(x => new RingAppRule(x.Id, x.Mode, x.Mode == RingAppModes.Wait ? Math.Clamp(x.Days, 0, 60) : 0, string.IsNullOrWhiteSpace(x.Note) ? null : x.Note.Trim()[..Math.Min(x.Note.Trim().Length, 120)]))
@@ -637,6 +644,11 @@ public sealed partial class Store
 
     internal static RingAppRule? AppRule(RingSettings ring, string wingetId) =>
         ring.AppExceptions?.FirstOrDefault(x => x.Id.Equals(wingetId, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Whether a ring updates this Linux package by itself.</summary>
+    internal static bool RingAllowsLinux(RingSettings ring, bool security, TimeSpan age) => !ring.Paused
+        && (security ? ring.LinuxSecurityAuto && age >= TimeSpan.FromDays(ring.LinuxSecurityDelayDays)
+            : ring.LinuxOtherAuto && age >= TimeSpan.FromDays(ring.LinuxOtherDelayDays));
 
     /// <summary>Whether a ring updates this app by itself. An exception for the app decides over the ring's own choice.</summary>
     internal static bool RingAllowsApp(RingSettings ring, string wingetId, TimeSpan age)

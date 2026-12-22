@@ -1637,6 +1637,12 @@ public sealed class ImagingTests : IDisposable
         async Task<JsonElement> Latest() => (await _admin.GetFromJsonAsync<JsonElement>("/api/admin/imaging/network")).GetProperty("attempts")[0];
 
         var a = await Latest();
+        // The server notes a file as received just after the client has its last block.
+        for (var i = 0; i < 100 && a.GetProperty("files").EnumerateArray().Any(f => f.GetProperty("outcome").GetString() == "sending"); i++)
+        {
+            await Task.Delay(50);
+            a = await Latest();
+        }
         Assert.Equal("127.0.0.1", a.GetProperty("ip").GetString());
         Assert.Equal("working", a.GetProperty("state").GetString());
         var files = a.GetProperty("files").EnumerateArray().Select(f => $"{f.GetProperty("name").GetString()}: {f.GetProperty("outcome").GetString()}").ToList();

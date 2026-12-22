@@ -23,7 +23,22 @@ public interface ISystemActions
 
 public sealed class SystemActions(ILogger<SystemActions> log) : ISystemActions
 {
-    public DateTimeOffset BootTime => DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+    public DateTimeOffset BootTime => LastStart();
+
+    /// <summary>When this computer started. A Linux container sees its host's clock since start-up, so there it's when its first process did.</summary>
+    public static DateTimeOffset LastStart()
+    {
+        if (OperatingSystem.IsLinux() && Linux.LinuxFacts.IsContainer())
+        {
+            try
+            {
+                using var first = Process.GetProcessById(1);
+                return first.StartTime;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or IOException) { }
+        }
+        return DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+    }
 
     public bool SomeoneSignedIn => OperatingSystem.IsWindows() ? TrayLauncher.AnyoneSignedIn() : OperatingSystem.IsLinux() && LinuxSignedIn();
 

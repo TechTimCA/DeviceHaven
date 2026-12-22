@@ -518,6 +518,16 @@
           </table></div>
           <div id="no-windows-updates" class="empty-state" hidden><svg class="i"><use href="#i-circle-check"/></svg><strong>Windows is up to date on every PC</strong></div>
         </div>
+        <div class="card" id="linux-updates-card" hidden>
+          <div class="card-head"><div><h2>Linux packages</h2><p class="muted small">From apt, dnf, zypper or apk</p></div>
+            <div class="row-actions">
+              <button type="button" class="btn small admin-only" id="approve-security-linux" hidden>Approve security fixes</button>
+              <button type="button" class="btn small primary admin-only" id="approve-all-linux" hidden>Approve all packages</button></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Package</th><th>New version</th><th>Kind</th><th>Computers</th><th>Status</th><th></th></tr></thead>
+            <tbody id="linux-updates"></tbody>
+          </table></div>
+        </div>
       </section>
 
       <!-- Add devices -->
@@ -724,7 +734,7 @@
             <label class="search"><span class="sr">Search history</span><input id="uh-search" type="search" maxlength="100" placeholder="Search by PC, update or KB"></label>
             <select id="uh-days" aria-label="Period"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option></select>
             <select id="uh-status" aria-label="Result"><option value="">Result: any</option><option value="installed">Installed</option><option value="failed">Failed</option></select>
-            <select id="uh-kind" aria-label="Kind"><option value="">Windows and apps</option><option value="windows">Windows</option><option value="app">Apps</option></select>
+            <select id="uh-kind" aria-label="Kind"><option value="">Everything</option><option value="windows">Windows</option><option value="app">Apps</option><option value="linux">Linux packages</option></select>
             <label class="check"><input type="checkbox" id="uh-defs"> <span>Show virus definitions</span></label>
           </div>
           <p class="muted small" id="uh-count"></p>
@@ -1102,6 +1112,7 @@
               <label class="check"><input type="checkbox" data-kind="defender_outdated"> Virus definitions out of date</label>
               <label class="check"><input type="checkbox" data-kind="cpu_high"> CPU busy for a long time</label>
               <label class="check"><input type="checkbox" data-kind="memory_high"> Memory nearly full for a long time</label>
+              <label class="check"><input type="checkbox" data-kind="service_failed"> A Linux service failed</label>
             </fieldset>
             <div class="grid3">
               <label>CPU above (%) <input type="number" id="ar-cpu" min="50" max="100" required></label>

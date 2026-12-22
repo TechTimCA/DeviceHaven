@@ -192,7 +192,7 @@ public static class ConfigurationEndpoints
         var groupsManaged = store.ListGroups().Where(g => g.Policy.WindowsManaged).Select(g => g.Id).ToHashSet();
         var needSmart = controls.Any(c => c.Targets.Any(t => t.Kind == TargetKinds.Smart));
         var list = new List<DeviceSummary>();
-        foreach (var d in store.ListDevices().Where(d => !d.Revoked && Store.InScope(d.Id)))
+        foreach (var d in store.ListDevices().Where(d => d.Platform == AgentPlatforms.Windows && !d.Revoked && Store.InScope(d.Id)))
         {
             if (groupsManaged.Contains(d.GroupId)) continue;
             var smart = needSmart ? store.SmartGroupsOf(d.Id) : null;

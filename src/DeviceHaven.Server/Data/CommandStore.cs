@@ -142,7 +142,7 @@ public sealed partial class Store
             read.Transaction = tx;
             read.CommandText = $"""
                 SELECT id, kind, payload FROM commands WHERE device_id = $d AND status = 'pending'
-                {(installsAllowed ? "" : $"AND (kind NOT IN ('{CommandKinds.InstallAppUpdates}', '{CommandKinds.InstallWindowsUpdates}') OR created_at <= $cutoff OR id IN ({PushedCommands}))")}
+                {(installsAllowed ? "" : $"AND (kind NOT IN ('{CommandKinds.InstallAppUpdates}', '{CommandKinds.InstallWindowsUpdates}', '{CommandKinds.InstallLinuxUpdates}') OR created_at <= $cutoff OR id IN ({PushedCommands}))")}
                 ORDER BY created_at LIMIT 20
                 """;
             read.Parameters.AddWithValue("$d", deviceId.ToString());
@@ -204,7 +204,7 @@ public sealed partial class Store
                 }
                 continue;
             }
-            if (kind is not (CommandKinds.InstallAppUpdates or CommandKinds.InstallWindowsUpdates)) continue;
+            if (kind is not (CommandKinds.InstallAppUpdates or CommandKinds.InstallWindowsUpdates or CommandKinds.InstallLinuxUpdates)) continue;
 
             // A job that stopped before any update (Windows Update couldn't be reached, for example) reports no items:
             // every update in it failed for that reason. Without this they'd look like they're still installing.
@@ -236,7 +236,7 @@ public sealed partial class Store
                             (SELECT approved_by FROM update_approvals WHERE device_id = $d AND kind = $k AND key = $key))
                         """;
                     history.Parameters.AddWithValue("$d", deviceId.ToString());
-                    history.Parameters.AddWithValue("$k", kind == CommandKinds.InstallAppUpdates ? UpdateKinds.App : UpdateKinds.Windows);
+                    history.Parameters.AddWithValue("$k", kind switch { CommandKinds.InstallAppUpdates => UpdateKinds.App, CommandKinds.InstallLinuxUpdates => UpdateKinds.Linux, _ => UpdateKinds.Windows });
                     history.Parameters.AddWithValue("$key", item.Key);
                     history.Parameters.AddWithValue("$s", item.Success ? "installed" : "failed");
                     history.Parameters.AddWithValue("$m", (object?)Clip(item.Message, 500) ?? DBNull.Value);
@@ -338,7 +338,7 @@ public sealed partial class Store
                     ON CONFLICT (kind, key) DO UPDATE SET title = excluded.title, kb = excluded.kb, severity = excluded.severity,
                         categories = excluded.categories, may_restart = excluded.may_restart;
                 INSERT OR IGNORE INTO update_first_seen (kind, key, first_seen_at)
-                    SELECT $k, $key || '@' || $av, $now WHERE $k = 'app' AND $av IS NOT NULL;
+                    SELECT $k, $key || '@' || $av, $now WHERE $k IN ('app', 'linux') AND $av IS NOT NULL;
                 """;
             cmd.Parameters.AddWithValue("$cat", (object?)Clip(categories, 300) ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$now", Now);
@@ -360,6 +360,9 @@ public sealed partial class Store
         foreach (var wu in report.Windows.Take(500))
             Insert(UpdateKinds.Windows, wu.UpdateId, wu.Title, null, null, wu.Severity, wu.Kb, wu.SizeBytes, wu.MayRequireRestart,
                 string.Join('|', wu.Categories ?? []));
+
+        foreach (var package in (report.Packages ?? []).Take(1000))
+            Insert(UpdateKinds.Linux, package.Name, package.Name, package.Current, package.Available, package.Security ? "Security" : null, null, null, package.MayRestart, package.Source);
 
         // Approvals for updates that are no longer waiting are finished: drop them.
         using (var tidy = c.CreateCommand())
@@ -489,7 +492,7 @@ public sealed partial class Store
         using var c = Db.Open();
         using var tx = c.BeginTransaction();
         var count = 0;
-        foreach (var item in items.Where(i => i.Kind is UpdateKinds.Windows or UpdateKinds.App && !string.IsNullOrWhiteSpace(i.Key)).DistinctBy(i => (i.Kind, i.Key)))
+        foreach (var item in items.Where(i => i.Kind is UpdateKinds.Windows or UpdateKinds.App or UpdateKinds.Linux && !string.IsNullOrWhiteSpace(i.Key)).DistinctBy(i => (i.Kind, i.Key)))
         {
             using var cmd = c.CreateCommand();
             cmd.Transaction = tx;
@@ -511,16 +514,17 @@ public sealed partial class Store
         // Limited to some groups: "every PC" means every PC in those groups.
         if (Scope is { } scope) items = items.Select(i => i with { DeviceIds = (i.DeviceIds ?? scope.Devices.ToList()).Where(InScope).ToList() }).ToList();
         // Read before the transaction starts: it holds the tables.
-        var rings = items.Any(i => i.Kind == UpdateKinds.App) ? RingResolver() : null;
+        var rings = items.Any(i => i.Kind is UpdateKinds.App or UpdateKinds.Linux) ? RingResolver() : null;
         var ringOf = rings is null ? null : RingOfEveryPc(rings);
         string IfAppOpen(Guid pc) => ringOf!.GetValueOrDefault(pc) is { } ring && rings!.Get(ring) is { } r ? r.Settings.IfAppOpen : OpenAppModes.Wait;
+        bool RestartsItself(Guid pc) => ringOf!.GetValueOrDefault(pc) is { } ring && rings!.Get(ring) is { Settings.LinuxRestart: true };
         using var c = Db.Open();
         using var tx = c.BeginTransaction();
         var perDevice = new Dictionary<(Guid Device, string Kind), List<string>>();
 
-        foreach (var item in items.Take(500))
+        foreach (var item in items.Take(1500))
         {
-            if (item.Kind is not (UpdateKinds.App or UpdateKinds.Windows)) continue;
+            if (item.Kind is not (UpdateKinds.App or UpdateKinds.Windows or UpdateKinds.Linux)) continue;
             using var find = c.CreateCommand();
             find.Transaction = tx;
             find.CommandText = """
@@ -543,8 +547,8 @@ public sealed partial class Store
 
         foreach (var ((device, kind), keys) in perDevice)
         {
-            var payload = JsonSerializer.Serialize(new InstallUpdatesPayload(keys, kind == UpdateKinds.App ? IfAppOpen(device) : null), ProtocolJson.Default.InstallUpdatesPayload);
-            var commandKind = kind == UpdateKinds.App ? CommandKinds.InstallAppUpdates : CommandKinds.InstallWindowsUpdates;
+            var payload = JsonSerializer.Serialize(new InstallUpdatesPayload(keys, kind == UpdateKinds.App ? IfAppOpen(device) : null, kind == UpdateKinds.Linux && RestartsItself(device)), ProtocolJson.Default.InstallUpdatesPayload);
+            var commandKind = kind switch { UpdateKinds.App => CommandKinds.InstallAppUpdates, UpdateKinds.Linux => CommandKinds.InstallLinuxUpdates, _ => CommandKinds.InstallWindowsUpdates };
             var commandId = CreateCommand(device, commandKind, payload, actor, c, tx);
             foreach (var key in keys)
             {

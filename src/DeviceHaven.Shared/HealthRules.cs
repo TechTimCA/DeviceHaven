@@ -15,9 +15,10 @@ public static class ProblemKinds
     public const string DefenderOutdated = "defender_outdated";
     public const string CpuHigh = "cpu_high";
     public const string MemoryHigh = "memory_high";
+    public const string ServiceFailed = "service_failed";
 
     public static readonly IReadOnlyList<string> All =
-        [Offline, LowDisk, DefenderOff, BitLockerOff, DriveProblem, BatteryWorn, UpdateFailed, RestartOverdue, ThreatFound, DefenderOutdated, CpuHigh, MemoryHigh];
+        [Offline, LowDisk, DefenderOff, BitLockerOff, DriveProblem, BatteryWorn, UpdateFailed, RestartOverdue, ThreatFound, DefenderOutdated, CpuHigh, MemoryHigh, ServiceFailed];
 }
 
 /// <summary>
@@ -43,10 +44,11 @@ public static class HealthRules
         if (system is { SizeBytes: > 0 } disk)
         {
             var percent = 100.0 * disk.FreeBytes / disk.SizeBytes;
-            if (percent < LowDiskPercent || disk.FreeBytes < LowDiskBytes)
+            var linux = disk.Name == "/";   // containers and small servers run well on a few gigabytes: there only the share counts
+            if (percent < LowDiskPercent || (!linux && disk.FreeBytes < LowDiskBytes))
             {
                 problems.Add(new Problem($"disk:{disk.Name}", ProblemKinds.LowDisk, "Disk almost full",
-                    $"Only {disk.FreeBytes / 1_073_741_824.0:0.#} GB is free on {disk.Name.TrimEnd('\\')}. Delete files you don't need, or empty the Recycle Bin."));
+                    $"Only {disk.FreeBytes / 1_073_741_824.0:0.#} GB is free on {disk.Name.TrimEnd('\\')}. Delete files you don't need{(linux ? "" : ", or empty the Recycle Bin")}."));
             }
         }
 
@@ -65,12 +67,23 @@ public static class HealthRules
         foreach (var drive in inventory.Drives ?? [])
         {
             if (!drive.HasProblem) continue;
-            var why = drive.Health is "Warning" or "Unhealthy" ? $"Windows reports its health as {drive.Health.ToLowerInvariant()}"
+            var why = drive.Health is "Warning" or "Unhealthy" ? $"{(inventory.Linux is null ? "Windows" : "its own health check")} reports its health as {drive.Health.ToLowerInvariant()}"
                 : drive.WearPercent >= 90 ? $"it has used {drive.WearPercent}% of its rated life"
                 : $"it has had {drive.ReadErrors} read error{(drive.ReadErrors == 1 ? "" : "s")} it couldn't fix";
             problems.Add(new Problem($"drive:{drive.Name}", ProblemKinds.DriveProblem, "A drive may be failing",
                 $"{drive.Name}: {why}. Back up your files and let your IT admin know."));
         }
+
+        foreach (var pool in inventory.Linux?.Pools ?? [])
+        {
+            if (pool.Healthy) continue;
+            problems.Add(new Problem($"pool:{pool.Name}", ProblemKinds.DriveProblem, "Storage needs attention",
+                $"{pool.Kind} {pool.Name} is {pool.State.ToLowerInvariant()}{(pool.Detail is { } detail ? $": {detail}" : "")}. Check its drives and replace a failed one before another goes.", ForUser: false));
+        }
+
+        if (inventory.Linux?.FailedServices is { Count: > 0 } failed)
+            problems.Add(new Problem("services", ProblemKinds.ServiceFailed, failed.Count == 1 ? "A service failed" : $"{failed.Count} services failed",
+                $"{string.Join(", ", failed.Take(5))}{(failed.Count > 5 ? $" and {failed.Count - 5} more" : "")} stopped with an error. The system log says why.", ForUser: false));
 
         foreach (var battery in inventory.Batteries ?? [])
         {

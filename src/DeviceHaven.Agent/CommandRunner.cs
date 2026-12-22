@@ -78,7 +78,7 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 s.UpdatesHash = hash;
                 s.LastUpdateScanAt = DateTimeOffset.UtcNow;
             });
-            log.LogInformation("Update scan found {Apps} app and {Windows} Windows update(s)", report.Apps.Count, report.Windows.Count);
+            log.LogInformation("Update scan found {Apps} app, {Windows} Windows and {Packages} package update(s)", report.Apps.Count, report.Windows.Count, report.Packages?.Count ?? 0);
             WorkFinished?.Invoke();
             return report;
         }
@@ -193,6 +193,17 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 await ScanUpdatesAsync(ct).ConfigureAwait(false);
                 return new CommandResult(command.Id, items.All(i => i.Success),
                     $"{installed.Count} of {items.Count} installed{(reboot ? "; restart needed" : "")}", DateTimeOffset.UtcNow, items);
+            }
+
+            case CommandKinds.InstallLinuxUpdates:
+            {
+                var job = Parse(command, ProtocolJson.Default.InstallUpdatesPayload);
+                var (items, reboot) = await updates.InstallLinuxAsync(ValidKeys(job, 1000), ct).ConfigureAwait(false);
+                // Servers have nobody to ask: the ring says whether it restarts itself, in the maintenance window.
+                if (reboot && job.Restart && items.Any(i => i.Success)) RequestRestart(TimeSpan.FromMinutes(5), "Updates were installed and need a restart to finish.", force: true);
+                await ScanUpdatesAsync(ct).ConfigureAwait(false);
+                return new CommandResult(command.Id, items.All(i => i.Success),
+                    $"{items.Count(i => i.Success)} of {items.Count} installed{(reboot ? "; restart needed" : "")}", DateTimeOffset.UtcNow, items);
             }
 
             case CommandKinds.InstallApps:
@@ -548,8 +559,8 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
     private static T Parse<T>(AgentCommand command, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type) =>
         JsonSerializer.Deserialize(command.PayloadJson ?? "", type) ?? throw new InvalidOperationException("Missing payload");
 
-    private static List<string> ValidKeys(InstallUpdatesPayload payload) =>
-        payload.Keys.Where(k => !string.IsNullOrWhiteSpace(k) && k.Length <= 128).Distinct(StringComparer.OrdinalIgnoreCase).Take(100).ToList();
+    private static List<string> ValidKeys(InstallUpdatesPayload payload, int max = 100) =>
+        payload.Keys.Where(k => !string.IsNullOrWhiteSpace(k) && k.Length <= 128).Distinct(StringComparer.OrdinalIgnoreCase).Take(max).ToList();
 
     private static string Summarise(IReadOnlyList<string> names) =>
         names.Count <= 3 ? string.Join(", ", names) : $"{string.Join(", ", names.Take(3))} and {names.Count - 3} more";

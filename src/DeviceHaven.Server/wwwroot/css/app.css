@@ -1979,3 +1979,8 @@ table.ring-apps { min-width: 0; }
 @media (max-width: 640px) { .ring-apps td, .ring-apps th { padding-left: 6px; padding-right: 6px; } .ring-apps .app-icon { display: none; } }
 .ring-apps td { vertical-align: top; overflow-wrap: anywhere; }
 .ring-apps .row-links { text-align: right; overflow-wrap: normal; }
+@media (max-width: 640px) {
+  .ring-apps td.row-links { min-width: 0; width: auto; white-space: normal; }
+  .ring-apps td.row-links .link-btn { display: block; margin: 0 0 6px auto; }
+  .ring-apps td:nth-child(2) { min-width: 0; }
+}

@@ -141,11 +141,13 @@ public static class SecurityRules
         InventorySnapshot? Inventory,
         bool RecoveryKeySaved,
         bool AdminPasswordManaged,
-        int? PendingSecurityUpdateDays);
+        int? PendingSecurityUpdateDays,
+        bool RingInstallsSecurityUpdates = false);
 
     public static SecurityScore Score(Facts f)
     {
         var inv = f.Inventory;
+        if (inv?.Linux is { } linux) return ScoreLinux(linux, f);
         var s = inv?.Security;
         var system = inv?.Disks.FirstOrDefault(d => d.Name.StartsWith("C", StringComparison.OrdinalIgnoreCase));
         bool? firewall = s is null || (s.FirewallDomain is null && s.FirewallPrivate is null && s.FirewallPublic is null) ? null
@@ -184,5 +186,26 @@ public static class SecurityRules
         var possible = counted.Sum(c => c.Weight);
         int? score = inv is null || possible < 40 ? null : (int)Math.Round(100.0 * counted.Where(c => c.Passed == true).Sum(c => c.Weight) / possible);
         return new SecurityScore(score, checks);
+    }
+
+    /// <summary>A Linux computer: how it can be signed in to, its firewall, and its updates.</summary>
+    private static SecurityScore ScoreLinux(LinuxHealth linux, Facts f)
+    {
+        var checks = new List<SecurityCheck>
+        {
+            new("updates", "No security updates waiting over 14 days", f.PendingSecurityUpdateDays is { } d ? d <= 14 : null, 15,
+                "Install the waiting security updates on the Updates tab."),
+            new("auto-updates", "Security updates install by themselves", f.RingInstallsSecurityUpdates || linux.AutomaticUpdates == true ? true : linux.PackageManager is null ? null : false, 10,
+                "Turn on automatic security updates on the Linux tab of its update ring."),
+            new("ssh-root", "root can't sign in over SSH with a password", linux.SshRoot is null ? null : linux.SshRoot != "yes", 15,
+                "Set PermitRootLogin to prohibit-password in /etc/ssh/sshd_config, then reload SSH. Check first that you can sign in with a key."),
+            new("ssh-passwords", "SSH accepts keys only", linux.SshPasswords is { } passwords ? !passwords : null, 10,
+                "Set PasswordAuthentication and KbdInteractiveAuthentication to no in /etc/ssh/sshd_config, then reload SSH. Check first that you can sign in with a key."),
+            new("firewall", "Firewall on", linux.FirewallOn, 10,
+                "Turn on its firewall (ufw, firewalld, or the Proxmox firewall). Allow SSH first, so you don't lock yourself out."),
+        };
+        var counted = checks.Where(c => c.Passed is not null).ToList();
+        var possible = counted.Sum(c => c.Weight);
+        return new SecurityScore(possible < 25 ? null : (int)Math.Round(100.0 * counted.Where(c => c.Passed == true).Sum(c => c.Weight) / possible), checks);
     }
 }

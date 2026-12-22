@@ -296,9 +296,19 @@ public sealed partial class Store
 
         var behind = new List<BehindPc>();
         int upToDate = 0, restart = 0, failed = 0, offline = 0, notScanned = 0, approval = 0, installing = 0, notDue = 0;
+        var packages = ReadPackagesWaiting();
         foreach (var (id, pc) in devices)
         {
             var waits = perPc[id];
+            // A Linux computer that's in touch and has packages waiting. A failed or approved one comes before a restart, as on Windows.
+            if (packages.GetValueOrDefault(id) is { } linux && pc.LastSeen is { } last && now - last <= TimeSpan.FromDays(7) && !(pc.RebootPending && linux.Failed == 0))
+            {
+                var its = ringOf.GetValueOrDefault(id) is { } r ? ringById.GetValueOrDefault(r) : null;
+                if (ExplainPackages(new BehindPc(id, pc.Hostname, "", "", Ring: its?.Name), linux, its?.Settings) is not { } why) { notDue++; continue; }
+                switch (why.Reason) { case "failed": failed++; break; case "installing": installing++; break; default: approval++; break; }
+                behind.Add(why with { User = GetDevice(id)?.Inventory?.LoggedOnUser });
+                continue;
+            }
             string? reason = null, detail = null;
             if (pc.LastSeen is null || now - pc.LastSeen > TimeSpan.FromDays(7))
             {

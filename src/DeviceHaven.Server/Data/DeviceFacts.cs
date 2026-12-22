@@ -85,9 +85,9 @@ public sealed partial class Store
         using (var c = Db.Open())
         using (var cmd = c.CreateCommand())
         {
-            cmd.CommandText = """
-                SELECT u.device_id, SUM(u.kind = 'windows' AND COALESCE(u.categories, '') NOT LIKE '%Driver%'), SUM(u.kind = 'windows' AND u.severity IS NOT NULL),
-                       SUM(u.kind = 'app'), SUM(a.status = 'failed')
+            cmd.CommandText = $"""
+                SELECT u.device_id, SUM(u.kind = 'windows' AND COALESCE(u.categories, '') NOT LIKE '%Driver%'), SUM({IsSecurityUpdate}),
+                       SUM(u.kind IN ('app', 'linux')), SUM(a.status = 'failed')
                 FROM device_updates u
                 LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
                 GROUP BY u.device_id

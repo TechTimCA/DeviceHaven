@@ -10,6 +10,7 @@ public static class LinuxSetup
     public const string InstallDirectory = "/opt/devicehaven/agent";
     public const string SystemdUnit = "/etc/systemd/system/devicehaven-agent.service";
     public const string OpenRcScript = "/etc/init.d/devicehaven-agent";
+    public const string NeedRestartRule = "/etc/needrestart/conf.d/devicehaven.conf";
     public const string Link = "/usr/local/bin/devicehaven-agent";
 
     /// <summary>devicehaven-agent uninstall [--keep-data]: stops the service and removes the program (and its data).</summary>
@@ -34,6 +35,7 @@ public static class LinuxSetup
             if (LinuxFacts.Which("rc-update") is { } rcUpdate) LinuxFacts.Run(rcUpdate, ["del", ServiceName, "default"], 30_000);
             TryDelete(OpenRcScript);
         }
+        if (File.Exists(NeedRestartRule)) TryDelete(NeedRestartRule);
         if (File.ResolveLinkTarget(Link, returnFinalTarget: false) is not null || File.Exists(Link)) TryDelete(Link);
         try { if (Directory.Exists(InstallDirectory)) Directory.Delete(InstallDirectory, recursive: true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Console.Error.WriteLine($"Couldn't remove {InstallDirectory}: {ex.Message}"); }

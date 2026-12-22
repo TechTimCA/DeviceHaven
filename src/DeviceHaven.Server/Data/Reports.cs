@@ -123,9 +123,9 @@ public sealed partial class Store
         using (var c = Db.Open())
         using (var cmd = c.CreateCommand())
         {
-            cmd.CommandText = """
+            cmd.CommandText = $"""
                 SELECT u.device_id,
-                       SUM(u.kind = 'windows' AND COALESCE(u.categories, '') NOT LIKE '%Driver%'), SUM(u.kind = 'windows' AND u.severity IS NOT NULL), SUM(u.kind = 'app'),
+                       SUM(u.kind = 'windows' AND COALESCE(u.categories, '') NOT LIKE '%Driver%'), SUM({IsSecurityUpdate}), SUM(u.kind IN ('app', 'linux')),
                        SUM(a.status = 'approved'), SUM(a.status = 'failed')
                 FROM device_updates u
                 LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
@@ -162,7 +162,7 @@ public sealed partial class Store
         var missingSecurity = rows.Count(r => r[5] != "0");
         return new Report("updates", "Patch status", "Updates waiting on each PC, and whether security updates are missing.",
             Time.GetUtcNow(),
-            ["PC", "Group", "Windows build", "Status", "Windows updates", "Security", "App updates", "Approved", "Failed", "Restart needed", "Last scan", "Last seen"],
+            ["PC", "Group", "Windows build", "Status", "Windows updates", "Security", "App and package updates", "Approved", "Failed", "Restart needed", "Last scan", "Last seen"],
             rows,
             [
                 $"{upToDate} of {rows.Count} PCs up to date ({(rows.Count == 0 ? 100 : 100 * upToDate / rows.Count)}%)",

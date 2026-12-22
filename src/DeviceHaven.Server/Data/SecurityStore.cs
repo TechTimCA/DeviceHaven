@@ -286,6 +286,7 @@ public sealed partial class Store
         var configurations = ListConfigurations();
         var devicePolicies = ListDevicePolicies();
         var takesPolicies = ListDevicePolicyStates();
+        var rings = RingResolver();
         var list = new List<DeviceSecurity>();
         while (r.Read())
         {
@@ -296,12 +297,19 @@ public sealed partial class Store
             int? days = r.IsDBNull(6) ? null : pendingDays.GetValueOrDefault(id);
             var effective = EffectivePolicy(id, r.GetInt64(2), group?.Policy ?? UpdatePolicy.Default, configurations);
             var managed = effective.AdminPassword is { Enabled: true } && r.GetInt64(8) != 0;
-            var score = SecurityRules.Score(new SecurityRules.Facts(inventory, r.GetInt64(7) != 0, managed, days));
+            var score = SecurityRules.Score(new SecurityRules.Facts(inventory, r.GetInt64(7) != 0, managed, days,
+                inventory?.Linux is not null && rings.For(id, r.GetInt64(2)).Ring?.Settings is { LinuxSecurityAuto: true, Paused: false }));
             var wanted = GroupSettingsFor(id, effective, takesPolicies.ContainsKey(id), policies: devicePolicies).Hash;
             list.Add(new DeviceSecurity(id, r.GetString(1), group?.Name ?? "Everyone", ParseDate(r, 3), score, policy, wanted, effective));
         }
         return list.Where(x => InScope(x.Id)).ToList();
     }
+
+    /// <summary>
+    /// SQL, on device_updates u: a security update for Windows, or a Linux package its distribution marks as one. Microsoft leaves
+    /// the severity out of many monthly updates, so their category counts too. An empty severity means there is none.
+    /// </summary>
+    private const string IsSecurityUpdate = "(u.kind IN ('windows', 'linux') AND (COALESCE(u.severity, '') <> '' OR u.categories LIKE '%Security Updates%' OR u.categories LIKE '%Critical Updates%'))";
 
     /// <summary>For each PC, how many days its oldest waiting security update has been waiting.</summary>
     private Dictionary<Guid, int> PendingSecurityUpdateDays()
@@ -309,10 +317,10 @@ public sealed partial class Store
         var now = Time.GetUtcNow();
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = """
+        cmd.CommandText = $"""
             SELECT u.device_id, MIN(f.first_seen_at) FROM device_updates u
-            JOIN update_first_seen f ON f.kind = u.kind AND f.key = u.key
-            WHERE u.kind = 'windows' AND u.severity IS NOT NULL GROUP BY u.device_id
+            JOIN update_first_seen f ON f.kind = u.kind AND f.key = CASE WHEN u.kind = 'linux' THEN u.key || '@' || u.available_version ELSE u.key END
+            WHERE {IsSecurityUpdate} GROUP BY u.device_id
             """;
         using var r = cmd.ExecuteReader();
         var result = new Dictionary<Guid, int>();

@@ -116,6 +116,7 @@ public static class CommandKinds
     public const string ScanUpdates = "updates.scan";
     public const string InstallAppUpdates = "apps.upgrade";
     public const string InstallWindowsUpdates = "windows.install";
+    public const string InstallLinuxUpdates = "linux.upgrade";   // new versions of installed packages, with apt, dnf, zypper or apk
     public const string Notify = "notify";
     public const string RequestRestart = "restart.request";
     public const string InstallApps = "apps.install";
@@ -147,7 +148,7 @@ public static class CommandKinds
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
-        ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, Notify, RequestRestart,
+        ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, InstallLinuxUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
         InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Refresh, Shutdown, AdminGrant, VendorUpdates, ScanVendorUpdates, Reimage, PolicyTemplates,
     };
@@ -167,8 +168,9 @@ public sealed record LostModePayload(string Message, bool BitLockerLock = false)
 public sealed record ShutdownPayload(int WarningMinutes, string? Message = null, bool SkipIfSignedIn = false);
 
 /// <summary>Payloads, one per command kind.</summary>
-/// <summary>Updates to install. <see cref="IfOpen"/>, for apps, is one of the <see cref="OpenAppModes"/>; none updates them open or not.</summary>
-public sealed record InstallUpdatesPayload(IReadOnlyList<string> Keys, string? IfOpen = null);
+/// <summary>Updates to install. <see cref="IfOpen"/>, for apps, is one of the <see cref="OpenAppModes"/>; none updates them open or not.
+/// <see cref="Restart"/>, for Linux, restarts it in the maintenance window if the updates need that.</summary>
+public sealed record InstallUpdatesPayload(IReadOnlyList<string> Keys, string? IfOpen = null, bool Restart = false);
 
 /// <summary>What an app update does when somebody has the app open.</summary>
 public static class OpenAppModes
@@ -246,7 +248,11 @@ public sealed record UpdateReport(
     bool RebootPending,
     string? AppScanError = null,
     string? WindowsScanError = null,
-    IReadOnlyList<VersionHold>? Holds = null);
+    IReadOnlyList<VersionHold>? Holds = null,
+    IReadOnlyList<PackageUpdate>? Packages = null);
+
+/// <summary>A Linux package with a newer version. <see cref="Security"/> is false where the distribution doesn't say (Alpine, Proxmox's own packages).</summary>
+public sealed record PackageUpdate(string Name, string? Current, string Available, bool Security, string? Source, bool MayRestart);
 
 /// <summary>Microsoft is holding a Windows version back from this PC (a "safeguard hold"): <see cref="Version"/> is Windows' own name for it, such as GE25H2.</summary>
 public sealed record VersionHold(string Version, string Id);
@@ -276,6 +282,7 @@ public static class UpdateKinds
 {
     public const string App = "app";
     public const string Windows = "windows";
+    public const string Linux = "linux";
 }
 
 /// <summary>
@@ -446,7 +453,8 @@ public sealed record InventorySnapshot(
     IReadOnlyList<BatteryInfo>? Batteries = null,
     SecurityInfo? Security = null,
     string? Platform = null,
-    string? Kind = null)
+    string? Kind = null,
+    LinuxHealth? Linux = null)
 {
     /// <summary>
     /// The address people think of as "the PC's IP": the IPv4 address on the
@@ -456,6 +464,24 @@ public sealed record InventorySnapshot(
         Networks?.FirstOrDefault(n => n.Gateway is not null && n.Ipv4.Count > 0)?.Ipv4[0]
         ?? Networks?.FirstOrDefault(n => n.Ipv4.Count > 0)?.Ipv4[0];
 }
+
+/// <summary>What only Linux computers report. Anything null couldn't be read, or doesn't apply (a container has no firewall of its own to see).</summary>
+public sealed record LinuxHealth(
+    string? PackageManager = null,
+    bool? SshOn = null,
+    bool? SshPasswords = null,
+    // yes, no, or keys (root signs in with a key only)
+    string? SshRoot = null,
+    string? Firewall = null,
+    bool? FirewallOn = null,
+    bool? AutomaticUpdates = null,
+    IReadOnlyList<string>? FailedServices = null,
+    IReadOnlyList<StoragePool>? Pools = null,
+    // Why drive health is missing, when something can be done about it
+    string? DriveNote = null);
+
+/// <summary>A ZFS pool or a Linux software RAID (mdadm). <see cref="State"/> is in the system's own word (ONLINE, DEGRADED, active).</summary>
+public sealed record StoragePool(string Name, string Kind, string State, bool Healthy, string? Detail = null);
 
 public sealed record DiskInfo(string Name, long SizeBytes, long FreeBytes, bool? BitLockerOn);
 

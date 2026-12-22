@@ -20,7 +20,7 @@ public sealed class LinuxInventoryCollector(ILogger<LinuxInventoryCollector> log
         var product = Clean(LinuxFacts.ReadText("/sys/class/dmi/id/product_name"));
         var serial = Clean(LinuxFacts.ReadText("/sys/class/dmi/id/product_serial"));
         var board = LinuxFacts.ReadText("/proc/device-tree/model") ?? LinuxFacts.ReadText("/sys/firmware/devicetree/base/model");
-        var container = Container();
+        var container = LinuxFacts.Container();
         var proxmox = Directory.Exists("/etc/pve") || File.Exists("/usr/bin/pveversion");
         var battery = HasBattery();
         var kind = LinuxFacts.Kind(proxmox, container, vendor, product, board, LinuxFacts.ReadText("/sys/class/dmi/id/chassis_type"), battery);
@@ -43,6 +43,10 @@ public sealed class LinuxInventoryCollector(ILogger<LinuxInventoryCollector> log
         var cpu = LinuxFacts.CpuName(LinuxFacts.ReadText("/proc/cpuinfo") ?? "");
         var memory = LinuxFacts.MemInfoBytes(LinuxFacts.ReadText("/proc/meminfo") ?? "", "MemTotal") ?? GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
 
+        var virtualMachine = LinuxFacts.IsVirtual(vendor, product);
+        var health = new LinuxHealthReader(log);
+        var (drives, driveNote) = container is null ? health.Drives(virtualMachine) : ([], null);
+
         return new InventorySnapshot(
             Hostname: Environment.MachineName,
             OsName: osName,
@@ -59,8 +63,10 @@ public sealed class LinuxInventoryCollector(ILogger<LinuxInventoryCollector> log
             Apps: [],
             CollectedAt: DateTimeOffset.UtcNow,
             Networks: BasicInventoryCollector.ReadNetworks(),
+            Drives: drives.Count > 0 ? drives : null,
             Platform: AgentPlatforms.Linux,
-            Kind: kind);
+            Kind: kind,
+            Linux: health.Read(container is not null, driveNote));
     }
 
     /// <summary>"To be filled by O.E.M." and friends mean there's no answer.</summary>
@@ -72,14 +78,6 @@ public sealed class LinuxInventoryCollector(ILogger<LinuxInventoryCollector> log
             || v.Equals("System Product Name", StringComparison.OrdinalIgnoreCase) || v.Equals("None", StringComparison.OrdinalIgnoreCase)
             || v.All(c => c == '0' || c == ' ')
             ? null : v;
-    }
-
-    private static string? Container()
-    {
-        if (LinuxFacts.ReadText("/run/systemd/container") is { Length: > 0 } systemd) return systemd;
-        if (LinuxFacts.ReadText("/proc/1/environ") is { } environ && LinuxFacts.ContainerFromEnviron(environ) is { } c) return c;
-        if (File.Exists("/.dockerenv")) return "docker";
-        return null;
     }
 
     private static bool HasBattery()

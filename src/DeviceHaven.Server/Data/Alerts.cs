@@ -46,7 +46,7 @@ public sealed record AlertSettings(
     [
         ProblemKinds.LowDisk, ProblemKinds.DefenderOff, ProblemKinds.DriveProblem,
         ProblemKinds.BatteryWorn, ProblemKinds.UpdateFailed, ProblemKinds.RestartOverdue,
-        ProblemKinds.ThreatFound, ProblemKinds.DefenderOutdated,
+        ProblemKinds.ThreatFound, ProblemKinds.DefenderOutdated, ProblemKinds.ServiceFailed,
     ];
 
     public AlertSettings Normalize() => this with
@@ -191,7 +191,7 @@ public sealed partial class Store
                 if (kinds.Contains(ProblemKinds.RestartOverdue) && !r.IsDBNull(4) && r.GetInt64(4) != 0)
                 {
                     found.Add(new FoundProblem(id, host, "restart", ProblemKinds.RestartOverdue, "Restart overdue",
-                        "Windows has been waiting for a restart to finish installing updates."));
+                        "It has been waiting for a restart to finish installing updates."));
                 }
             }
         }

@@ -698,13 +698,15 @@
 
     const apps = state.updates.filter((u) => u.kind === 'app');
     const wins = state.updates.filter((u) => u.kind === 'windows');
-    const security = wins.filter((u) => /critical|important|security/i.test(`${u.severity ?? ''} ${u.title}`));
+    const pkgs = state.updates.filter((u) => u.kind === 'linux');
+    const security = [...wins, ...pkgs].filter((u) => /critical|important|security/i.test(`${u.severity ?? ''} ${u.title}`));
     const waiting = state.updates.filter((u) => u.devices.some((d) => d.approvalStatus !== 'approved'));
     const failed = state.updates.filter((u) => u.devices.some((d) => d.approvalStatus === 'failed'));
     const row = (name, label, n, cls = '') => el('a', { class: 'list-row', href: '#updates' }, icon(name, cls), el('span', { class: 'grow' }, label), el('strong', {}, String(n)));
     $('ov-updates').replaceChildren(
       row('app-window', 'App updates', apps.length),
       row('refresh-cw', 'Windows updates', wins.length),
+      ...(pkgs.length ? [row('server', 'Linux packages', pkgs.length)] : []),
       row('shield-check', 'Security and critical', security.length, security.length ? 'ico-warn' : ''),
       row('clock', 'Waiting for your approval', waiting.length),
       ...(failed.length ? [row('circle-alert', 'Failed to install', failed.length, 'ico-bad')] : []));
@@ -1202,6 +1204,8 @@
     return el('span', { class: `pill ${severity.toLowerCase()}` }, severity);
   }
 
+  const updateKind = (kind) => ({ app: 'App', linux: 'Package' }[kind] ?? 'Windows');
+
   async function approve(items) {
     const r = await api('updates/approve', { method: 'POST', body: JSON.stringify({ items }) });
     showNotice(r.installs ? `Approved ${r.installs} install${r.installs === 1 ? '' : 's'}. They start at each PC's next check-in.` : 'Those updates were already approved.');
@@ -1261,6 +1265,7 @@
       ? el('span', { class: 'pill paused', title: `Declined by ${u.declinedBy} ${ago(u.declinedAt).toLowerCase()}` }, 'Declined')
       : statusPill(u.devices), u.declinedAt ? null : rolloutLine(u));
     const byDecline = (a, b) => (a.declinedAt ? 1 : 0) - (b.declinedAt ? 1 : 0);
+    const pkgs = state.updates.filter((u) => u.kind === 'linux').sort((a, b) => byDecline(a, b) || (b.severity ? 1 : 0) - (a.severity ? 1 : 0));
     apps.sort(byDecline);
     wins.sort(byDecline);
 
@@ -1271,6 +1276,19 @@
     $('windows-updates').replaceChildren(...wins.map((u) => el('tr', { class: u.declinedAt ? 'declined' : null },
       el('td', { class: 'name' }, u.title), el('td', {}, u.kb ?? '–'), el('td', {}, severityPill(u.severity)),
       devicesCell(u), statusCell(u), actionsCell(u))));
+
+    // Packages differ between distributions, so the version shown is for one computer and the rest are counted.
+    $('linux-updates-card').hidden = pkgs.length === 0;
+    $('linux-updates').replaceChildren(...pkgs.map((u) => el('tr', { class: u.declinedAt ? 'declined' : null },
+      el('td', { class: 'name' }, u.title), el('td', {}, u.availableVersion ?? '?'),
+      el('td', {}, u.severity ? el('span', { class: 'pill warn' }, 'Security') : ''),
+      devicesCell(u), statusCell(u), actionsCell(u))));
+    const open = (list) => list.filter((u) => !u.declinedAt && u.devices.some((d) => d.approvalStatus !== 'approved'));
+    const pendingFixes = open(pkgs.filter((u) => u.severity));
+    $('approve-all-linux').hidden = open(pkgs).length < 2;
+    $('approve-security-linux').hidden = pendingFixes.length === 0;
+    $('approve-all-linux').onclick = () => approve(open(pkgs).map((u) => ({ kind: u.kind, key: u.key })));
+    $('approve-security-linux').onclick = () => approve(pendingFixes.map((u) => ({ kind: u.kind, key: u.key })));
 
     $('no-app-updates').hidden = apps.length > 0;
     $('no-windows-updates').hidden = wins.length > 0;
@@ -1683,7 +1701,8 @@
       listCell(b.missing),
       el('td', {}, el('strong', { class: `why ${BEHIND_REASONS[b.reason]?.bar ?? ''}` }, b.why), el('span', { class: 'sub-line' }, b.detail)),
       el('td', { class: 'nowrap', title: b.since ? new Date(b.since).toLocaleString() : null }, howLong(b.since)),
-      el('td', { class: 'row-links' }, !can || !b.fix ? '' : b.fix === 'approve' ? el('a', { href: '#quality/approval' }, 'Review it')
+      el('td', { class: 'row-links' }, !can || !b.fix ? '' : b.fix === 'approve' ? (platformOf(state.devices.find((d) => d.id === b.id) ?? {}) === 'linux'
+        ? el('a', { href: `#device/${b.id}`, onclick: () => { nextDeviceTab = 'updates'; } }, 'Review it') : el('a', { href: '#quality/approval' }, 'Review it'))
         : el('button', { type: 'button', class: 'link-btn', onclick: async () => { if (await runFix(b.fix, [b.id])) loadBehind(); } }, icon(FIXES[b.fix].icon, 'sm'), FIXES[b.fix].label)))));
     $('behind-empty').hidden = rows.length > 0;
     $('behind-empty').textContent = all.length ? 'No PC is behind for that reason.' : behindData.pcs ? 'No PCs are behind. Every PC that has checked in has the updates its ring allows.' : 'No PCs yet. Add one from Devices, Enrolment.';
@@ -1730,14 +1749,14 @@
     $('uh-cmds').replaceChildren(...[
       updateCmd('Refresh', 'refresh-cw', () => loadUpdateHistory()),
       updateCmd('Export', 'download', () => csvDownload('update-history', [['When', 'PC', 'Kind', 'Update', 'KB', 'Version', 'Result', 'Details', 'Approved by'],
-        ...h.rows.map((r) => [r.at, r.hostname, r.kind === 'app' ? 'App' : 'Windows', r.title, r.kb ?? '', r.version ?? '', r.ok ? 'Installed' : 'Failed', r.why ?? r.message ?? '', r.approvedBy ?? ''])])),
+        ...h.rows.map((r) => [r.at, r.hostname, updateKind(r.kind), r.title, r.kb ?? '', r.version ?? '', r.ok ? 'Installed' : 'Failed', r.why ?? r.message ?? '', r.approvedBy ?? ''])])),
       device ? el('a', { href: '#updatehistory', class: 'small' }, 'Show every PC') : null,
     ].filter(Boolean));
     $('uh-count').textContent = h.total ? `${plural(h.total, 'install')}: ${h.installed} worked, ${h.failed} failed.${h.rows.length >= 1000 ? ' Showing the latest 1,000.' : ''}` : '';
     $('uh-rows').replaceChildren(...h.rows.map((r) => el('tr', {},
       el('td', { class: 'nowrap' }, patchWhen(r.at)),
       el('td', {}, el('a', { href: `#device/${r.deviceId}` }, r.hostname)),
-      el('td', {}, el('strong', { class: 'name' }, r.title), el('span', { class: 'sub-line' }, [r.kind === 'app' ? 'App' : 'Windows', r.version].filter(Boolean).join(' · '))),
+      el('td', {}, el('strong', { class: 'name' }, r.title), el('span', { class: 'sub-line' }, [updateKind(r.kind), r.version].filter(Boolean).join(' · '))),
       el('td', {}, el('span', { class: `pill ${r.ok ? 'ok' : 'bad'}` }, icon(r.ok ? 'check' : 'x', 'sm'), r.ok ? ' Installed' : ' Failed'),
         r.ok ? null : el('span', { class: 'sub-line' }, r.why ?? r.message ?? '')),
       el('td', {}, r.approvedBy ?? el('span', { class: 'muted' }, 'Not recorded')))));
@@ -1951,7 +1970,7 @@
     { key: 'security', title: 'Only security and critical updates', text: 'Everything else waits for you on Updates waiting' },
     { key: 'approve', title: 'Only the ones I approve', text: 'Nothing installs until you press Approve' },
   ];
-  const RING_TABS = [['windows', 'Windows updates'], ['drivers', 'Drivers and firmware'], ['apps', 'Apps'], ['installs', 'Installs and restarts'], ['assigned', 'Assigned to'], ['history', 'History']];
+  const RING_TABS = [['windows', 'Windows updates'], ['drivers', 'Drivers and firmware'], ['apps', 'Apps'], ['linux', 'Linux'], ['installs', 'Installs and restarts'], ['assigned', 'Assigned to'], ['history', 'History']];
   const RING_ACTIONS = {
     'updates.ring_created': 'Made', 'updates.ring_saved': 'Changed', 'updates.ring_moved': 'Moved', 'updates.ring_paused': 'Paused',
     'updates.ring_resumed': 'Started again', 'updates.ring_deleted': 'Deleted',
@@ -2272,7 +2291,7 @@
     $('ring-tabs').replaceChildren(...RING_TABS.map(([k, label]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(ringPage.tab === k),
       onclick: () => { ringPage.tab = k; drawRingPage(); } }, label)));
     drawRingBar();
-    $('ring-pane').replaceChildren(({ windows: ringWindowsPane, drivers: ringDriversPane, apps: ringAppsPane, installs: ringInstallsPane, assigned: ringAssignedPane, history: ringHistoryPane })[ringPage.tab]());
+    $('ring-pane').replaceChildren(({ windows: ringWindowsPane, drivers: ringDriversPane, apps: ringAppsPane, linux: ringLinuxPane, installs: ringInstallsPane, assigned: ringAssignedPane, history: ringHistoryPane })[ringPage.tab]());
   }
 
   function drawRingBar() {
@@ -2483,6 +2502,41 @@
       el('div', { class: 'callout info' }, icon('info', 'sm'), 'Apps set to Always latest on the Apps page keep updating as they do now.'));
   }
 
+  /** "Security: automatic, others: you approve", for the review and the list of rings. */
+  function ringLinuxText(s) {
+    const one = (auto, days) => (auto ? days ? `after ${plural(days, 'day')}` : 'automatic' : 'you approve');
+    return `Security fixes: ${one(s.linuxSecurityAuto, s.linuxSecurityDelayDays)}, other updates: ${one(s.linuxOtherAuto, s.linuxOtherDelayDays)}`;
+  }
+
+  function ringLinuxPane() {
+    const s = ringPage.draft.settings;
+    const gate = ringsData.rings.find((x) => x.id === s.gateRingId);
+    const when = ringWindowText(s.window);
+    return el('div', {},
+      ringSec('shield-check', 'Security fixes', 'Packages the distribution marks as security updates',
+        ringRow('Install', null, ringRadios('rls', [
+          { key: 'auto', title: 'Automatically', text: 'They never wait for another ring' },
+          { key: 'approve', title: 'Only the ones I approve', text: 'They wait for you on Updates waiting and on the computer\'s page' },
+        ], s.linuxSecurityAuto ? 'auto' : 'approve', (k) => { s.linuxSecurityAuto = k === 'auto'; ringChanged(true); })),
+        s.linuxSecurityAuto ? ringRow('Wait first', 'Counted from when one of your computers first saw the version',
+          el('div', { class: 'inline' }, ringNumber(s.linuxSecurityDelayDays ?? 0, 0, 60, (n) => { s.linuxSecurityDelayDays = n; }), 'days')) : null),
+      ringSec('package', 'Other updates', 'Everything else from apt, dnf, zypper or apk',
+        ringRow('Install', null, ringRadios('rlo', [
+          { key: 'auto', title: 'Automatically', text: `After the wait below${gate ? `, once ${gate.name} has them working` : ''}` },
+          { key: 'approve', title: 'Only the ones I approve' },
+        ], s.linuxOtherAuto ? 'auto' : 'approve', (k) => { s.linuxOtherAuto = k === 'auto'; ringChanged(true); })),
+        s.linuxOtherAuto ? ringRow('Wait first', 'Gives you time to hear about problems',
+          el('div', { class: 'inline' }, ringNumber(s.linuxOtherDelayDays ?? 7, 0, 60, (n) => { s.linuxOtherDelayDays = n; }), 'days')) : null),
+      ringSec('rotate-ccw', 'Restarts', 'A new kernel or system library is only used after a restart',
+        ringRow('When updates need a restart', null, ringRadios('rlr', [
+          { key: 'tell', title: 'Only tell me', text: 'It shows under Restarts, and you pick the time' },
+          { key: 'window', title: 'Restart it', text: when ? `In the maintenance window (${when}), with a 15-minute warning to anyone signed in` : 'Straight after the updates, with a 15-minute warning. This ring has no maintenance window' },
+        ], s.linuxRestart ? 'window' : 'tell', (k) => { s.linuxRestart = k === 'window'; ringChanged(true); })),
+        s.linuxRestart ? el('div', { class: 'callout warn' }, icon('triangle-alert', 'sm'), 'Restarting a Proxmox host restarts every VM and container on it. Put hosts in a ring that only tells you, unless that\'s fine.') : null),
+      el('div', { class: 'callout info' }, icon('info', 'sm'), el('span', {}, 'Alpine and Proxmox\'s own packages don\'t say which updates are security fixes, so they follow Other updates. ',
+        'An update that would remove another package is never installed by itself. Installs keep to the maintenance window on the Installs and restarts tab.')));
+  }
+
   function ringInstallsPane() {
     const s = ringPage.draft.settings;
     const ro = !isFullAdmin();
@@ -2660,6 +2714,8 @@
     if (sa.appsAuto !== sb.appsAuto || sa.appDelayDays !== sb.appDelayDays || JSON.stringify(sa.appAllowList ?? []) !== JSON.stringify(sb.appAllowList ?? [])) out.push(`App updates: ${ringAppsText(sb).toLowerCase()}`);
     if ((sa.ifAppOpen ?? 'wait') !== (sb.ifAppOpen ?? 'wait')) out.push(`If an app is open: ${{ wait: 'wait until it\'s closed', ask: 'ask the person to close it', close: 'close it and update' }[sb.ifAppOpen]}`);
     if (JSON.stringify(sa.appExceptions ?? []) !== JSON.stringify(sb.appExceptions ?? [])) out.push(`App exceptions: ${(sb.appExceptions ?? []).map((x) => `${ringAppName(x.id)} (${appRuleText(x).toLowerCase()})`).join(', ') || 'none'}`);
+    if (ringLinuxText(sa) !== ringLinuxText(sb)) out.push(`Linux. ${ringLinuxText(sb)}`);
+    if (!!sa.linuxRestart !== !!sb.linuxRestart) out.push(sb.linuxRestart ? 'Linux computers restart when updates need it' : 'Linux computers aren\'t restarted: you\'re told instead');
     if (ringWindowText(sa.window) !== ringWindowText(sb.window)) out.push(`Maintenance window: ${ringWindowText(sb.window) ?? 'any time'}`);
     if (sa.restartDeadlineHours !== sb.restartDeadlineHours) out.push(`Restart deadline: ${sb.restartDeadlineHours ? plural(sb.restartDeadlineHours, 'hour') : 'same as Agent settings'}`);
     const ra = sa.restarts ?? {}, rb = sb.restarts ?? {};
@@ -3224,7 +3280,7 @@
   const kindNames = {
     offline: 'PC offline', low_disk: 'Disk almost full', defender_off: 'Virus protection off', bitlocker_off: 'BitLocker off',
     drive_problem: 'Drive may be failing', battery_worn: 'Battery worn', update_failed: 'Update failed', restart_overdue: 'Restart overdue',
-    threat_found: 'Threat found', defender_outdated: 'Virus definitions out of date', cpu_high: 'CPU busy', memory_high: 'Memory nearly full',
+    threat_found: 'Threat found', defender_outdated: 'Virus definitions out of date', cpu_high: 'CPU busy', memory_high: 'Memory nearly full', service_failed: 'Service failed',
   };
   const destNames = { discord: 'Discord', teams: 'Teams', webhook: 'Webhook', email: 'Email' };
   const destHelp = {
@@ -10852,11 +10908,11 @@
     const panes = {
       overview: overviewPane(d, inv, detail, probs, upd),
       performance: performancePane(d),
-      security: sec ? securityPane(d, sec) : el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The security report couldn\'t be loaded.')),
+      security: sec ? (platformOf(d) === 'linux' ? linuxSecurityPane(d, sec, inv) : securityPane(d, sec)) : el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The security report couldn\'t be loaded.')),
       configs: deviceConfigsPane(d),
       policy: devicePolicyPane(d),
       vulns: deviceVulnsPane(d),
-      updates: updatesPane(d, upd),
+      updates: platformOf(d) === 'linux' ? linuxUpdatesPane(d, upd) : updatesPane(d, upd),
       software: softwarePane(inv),
       hardware: hardwarePane(inv),
       diagnostics: diagnosticsPane(d),
@@ -10893,7 +10949,7 @@
       fact('Processor', inv ? `${inv.cpuName ?? 'Unknown'} (${inv.cpuCores} threads)` : null),
       fact('Memory', inv ? bytes(inv.totalMemoryBytes) : null),
       fact('Signed-in user', inv?.loggedOnUser ?? (inv ? 'Nobody' : null)),
-      fact('Virus protection', inv?.defenderRealTimeOn == null ? 'Unknown or another product' : inv.defenderRealTimeOn ? 'Defender on' : el('span', { class: 'bad' }, 'Defender real-time protection off')),
+      platformOf(d) === 'linux' ? null : fact('Virus protection', inv?.defenderRealTimeOn == null ? 'Unknown or another product' : inv.defenderRealTimeOn ? 'Defender on' : el('span', { class: 'bad' }, 'Defender real-time protection off')),
       fact('IP address', d.primaryIp ?? inv?.primaryIpv4),
       fact('Connected from', d.lastIp),
       fact('Agent version', d.agentVersion),
@@ -10993,6 +11049,75 @@
     return el('div', {}, ...parts);
   }
 
+  /** What the security checks say about a Linux computer, and the services that failed on it. */
+  function linuxSecurityPane(d, r, inv) {
+    const admin = canAct();
+    const x = inv?.linux;
+    const checks = r.checks.filter((c) => c.passed !== null).sort((a, b) => a.passed - b.passed);
+    const says = (v, yes, no) => (v == null ? 'Not known' : v ? yes : no);
+    const failed = x?.failedServices ?? [];
+    return el('div', {},
+      cardWith('Security checks', !x ? 'Not reported yet. It needs a newer agent.' : r.score == null ? 'Too little to score here.' : `Score ${r.score} out of 100.`,
+        checks.length ? el('ul', { class: 'checklist' }, ...checks.map((c) => el('li', { class: c.passed ? 'ok' : 'bad' }, el('span', {}, c.title), c.passed ? null : el('small', { class: 'muted' }, c.fix))))
+          : el('p', { class: 'empty' }, 'Nothing reported yet.')),
+      x ? cardWith('Signing in and firewall', null, el('div', { class: 'facts' },
+        fact('SSH', says(x.sshOn, 'On', 'Off')),
+        x.sshOn ? fact('SSH passwords', says(x.sshPasswords, 'Accepted', 'Not accepted, keys only')) : null,
+        x.sshOn ? fact('root over SSH', { yes: 'With a password', keys: 'With a key only', no: 'Not allowed' }[x.sshRoot] ?? 'Not known') : null,
+        fact('Firewall', x.firewallOn == null ? (d.kind === 'container' ? 'Its host\'s firewall protects it' : 'Not known') : x.firewallOn ? `On (${x.firewall})` : 'Off'),
+        fact('Updates by itself', says(x.automaticUpdates, 'On (the distribution\'s own)', 'Off (its update ring decides)')))) : null,
+      x ? cardWith('Failed services', failed.length ? 'They stopped with an error. The system log on Remote tools says why.' : null,
+        failed.length ? simpleTable(['Service', ''], failed.map((name) => el('tr', {}, el('td', { class: 'name' }, name),
+          el('td', { class: 'actions-cell' }, admin ? el('button', { type: 'button', class: 'btn small', onclick: async (e) => {
+            const b = e.currentTarget;
+            b.disabled = true;
+            try {
+              const job = await api(`devices/${d.id}/tools`, { method: 'POST', body: JSON.stringify({ kind: 'system.service', name, action: 'start' }) });
+              toast(`Starting ${name}…`);
+              const c = await waitForCommand(job.commandId);
+              toast(c.result ?? `${name} was asked to start.`, c.status === 'done' ? 'ok' : 'error');
+              if (c.status === 'done') scanDevice(d);
+            } finally { b.disabled = false; }
+          } }, 'Start again') : null))))
+          : el('p', { class: 'empty' }, 'None.')) : null);
+  }
+
+  /** Waiting packages on a Linux computer. */
+  function linuxUpdatesPane(d, upd) {
+    const admin = canAct();
+    const can = (u) => u.approvalStatus !== 'approved' && u.approvalStatus !== 'declined';
+    const list = [...upd.updates].sort((a, b) => (b.severity ? 1 : 0) - (a.severity ? 1 : 0) || a.title.localeCompare(b.title));
+    const waiting = list.filter(can);
+    const fixes = waiting.filter((u) => u.severity);
+    const install = async (updates) => {
+      await approve(updates.map((u) => ({ kind: u.kind, key: u.key, deviceIds: [d.id] })));
+      openDevice(d.id);
+    };
+    const security = list.filter((u) => u.severity).length;
+    const pill = (u) => (u.approvalStatus === 'approved' ? el('span', { class: 'pill approved' }, 'Approved')
+      : u.approvalStatus === 'failed' ? [el('span', { class: 'pill failed' }, 'Failed'), el('span', { class: 'sub-line' }, u.approvalMessage ?? '')]
+        : u.approvalStatus === 'declined' ? el('span', { class: 'pill paused', title: 'Declined on the Updates page' }, 'Declined') : el('span', { class: 'pill' }, 'Waiting'));
+    return el('div', { class: 'card' },
+      el('div', { class: 'card-head' },
+        el('div', {}, el('h2', {}, list.length ? `${plural(list.length, 'package')} waiting${security ? `, ${security} for security` : ''}` : 'Up to date'),
+          el('p', { class: 'muted small' }, upd.scannedAt ? `Last checked ${ago(upd.scannedAt).toLowerCase()}` : 'Not checked yet. Choose Scan now.')),
+        admin && waiting.length ? el('div', { class: 'row-actions' },
+          fixes.length && fixes.length < waiting.length ? el('button', { type: 'button', class: 'btn small', onclick: () => install(fixes) }, `Install ${fixes.length} for security`) : null,
+          el('button', { type: 'button', class: 'btn small primary', onclick: () => install(waiting) }, waiting.length === 1 ? 'Install it' : `Install all ${waiting.length}`)) : null),
+      el('div', { class: 'card-foot' }, el('div', { class: 'callout info' }, icon('layers', 'sm'), el('span', {},
+        upd.ringId ? ['Update ring: ', el('a', { href: `#ring/${upd.ringId}` }, el('strong', {}, upd.ring)), '. Its Linux tab says what installs by itself.'] : 'No update ring covers this computer. Updates wait for you to install them.'))),
+      upd.rebootPending ? el('div', { class: 'card-foot' }, el('div', { class: 'callout warn' }, icon('rotate-ccw', 'sm'),
+        el('span', { class: 'callout-text' }, 'It needs a restart to use updates that are already installed.'),
+        admin ? el('button', { type: 'button', class: 'btn small', onclick: () => openRestart([d.id]) }, 'Restart') : null)) : null,
+      upd.error ? el('div', { class: 'card-foot' }, el('div', { class: 'callout warn' }, icon('circle-alert', 'sm'), upd.error)) : null,
+      list.length ? simpleTable(['Package', 'Installed', 'New', 'Status', ''], list.map((u) => el('tr', {},
+        el('td', { class: 'name' }, u.title, u.severity || u.mayRestart ? el('span', { class: 'sub-line' },
+          u.severity ? el('span', { class: 'pill warn' }, 'Security') : null, u.severity && u.mayRestart ? ' ' : null, u.mayRestart ? 'Needs a restart' : null) : null),
+        el('td', {}, u.currentVersion ?? '–'), el('td', {}, u.availableVersion ?? '–'), el('td', {}, pill(u)),
+        el('td', { class: 'actions-cell' }, admin && can(u) ? el('button', { type: 'button', class: 'btn small', onclick: () => install([u]) }, u.approvalStatus === 'failed' ? 'Try again' : 'Install') : null))))
+        : el('div', { class: 'empty-state' }, icon('circle-check'), el('strong', {}, 'Nothing waiting'), el('span', {}, 'Every package is up to date.')));
+  }
+
   function updatesPane(d, upd) {
     const admin = canAct();
     const waiting = upd.updates.filter((u) => u.approvalStatus !== 'approved' && u.approvalStatus !== 'declined');
@@ -11039,10 +11164,13 @@
 
   function hardwarePane(inv) {
     if (!inv) return noInventory();
-    const cards = [cardWith('Disks', null, simpleTable(['Drive', 'Size', 'Free', 'BitLocker'], inv.disks.map((k) => el('tr', {},
+    const windows = !inv.linux;
+    const cards = [cardWith('Disks', null, simpleTable(['Drive', 'Size', 'Free', windows ? 'BitLocker' : null].filter(Boolean), inv.disks.map((k) => el('tr', {},
       el('td', { class: 'name' }, k.name), el('td', {}, bytes(k.sizeBytes)), el('td', {}, bytes(k.freeBytes)),
-      el('td', {}, k.bitLockerOn == null ? 'Unknown' : k.bitLockerOn ? el('span', { class: 'pill ok' }, 'On') : el('span', { class: 'pill' }, 'Off'))))))];
-    if (inv.drives?.length) cards.push(cardWith('Drive health', null, simpleTable(['Drive', 'Type', 'Size', 'Health', 'Wear', 'Read errors'], inv.drives.map((x) => el('tr', {},
+      !windows ? null : el('td', {}, k.bitLockerOn == null ? 'Unknown' : k.bitLockerOn ? el('span', { class: 'pill ok' }, 'On') : el('span', { class: 'pill' }, 'Off'))))))];
+    if (inv.linux?.pools?.length) cards.push(cardWith('Storage pools', 'ZFS and software RAID', simpleTable(['Pool', 'Kind', 'State', 'Notes'], inv.linux.pools.map((p) => el('tr', {},
+      el('td', { class: 'name' }, p.name), el('td', {}, p.kind), el('td', { class: p.healthy ? '' : 'bad-cell' }, p.state), el('td', {}, p.detail ?? '–'))))));
+    if (inv.drives?.length) cards.push(cardWith('Drive health', inv.linux?.driveNote ?? null, simpleTable(['Drive', 'Type', 'Size', 'Health', 'Wear', 'Read errors'], inv.drives.map((x) => el('tr', {},
       el('td', { class: 'name' }, x.name), el('td', {}, [x.mediaType, x.busType].filter(Boolean).join(', ') || '–'), el('td', {}, bytes(x.sizeBytes)),
       el('td', { class: x.health === 'Healthy' || x.health === 'Unknown' ? '' : 'bad-cell' }, x.health),
       el('td', { class: x.wearPercent >= 90 ? 'bad-cell' : '' }, x.wearPercent == null ? '–' : `${x.wearPercent}%`),

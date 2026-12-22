@@ -482,7 +482,7 @@ public sealed partial class Store
             {
                 using var cmd = c.CreateCommand();
                 cmd.CommandText = windows
-                    ? "SELECT key FROM device_updates WHERE device_id = $d AND kind = 'windows' AND (severity IS NOT NULL OR title LIKE '%Cumulative Update%')"
+                    ? $"SELECT u.key FROM device_updates u WHERE u.device_id = $d AND u.kind = 'windows' AND ({IsSecurityUpdate} OR u.title LIKE '%Cumulative Update%')"
                     : "SELECT key FROM device_updates WHERE device_id = $d AND kind = 'app' AND key = $key COLLATE NOCASE";
                 cmd.Parameters.AddWithValue("$d", device.ToString());
                 if (!windows) cmd.Parameters.AddWithValue("$key", catalog!.Winget!);
