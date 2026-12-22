@@ -1942,3 +1942,24 @@ table.disc td.disc-state { white-space: nowrap; }
 .rollout-form .field select { max-width: 320px; }
 .chips .pill-x { border: 0; background: none; color: inherit; cursor: pointer; min-height: 0; height: auto; padding: 0 0 0 6px; font: inherit; }
 @media (max-width: 560px) { #top-update-text { display: none; } }
+
+/* Updates, Monitor pages */
+.upd-page { padding: 14px 18px; }
+.upd-page .cmdbar { border-top: 0; padding-top: 0; }
+.upd-page .tabs { margin: 12px 0 8px; }
+table.quality.upd-table td:nth-child(2) { min-width: 150px; }
+table.quality.upd-table td:nth-child(3), table.quality.upd-table td:nth-child(4) { min-width: 170px; }
+.upd-table .why.bad { color: var(--bad); }
+.upd-table .why.warn { color: var(--warn); }
+table.quality.upd-table td:nth-child(4) { min-width: 200px; }
+@media (max-width: 640px) {
+  /* A card per PC: the reason and the fix must not hide off to the side. */
+  table.quality.upd-table, .upd-table tbody { display: block; }
+  .upd-table thead tr { display: block; border: 0; }
+  .upd-table thead th { display: none; }
+  .upd-table thead th.pick { display: inline-block; }
+  table.quality.upd-table tbody tr { display: block; padding: 10px 0; border-top: 1px solid var(--line); }
+  table.quality.upd-table tbody td, table.quality.upd-table tbody td .sub-line { white-space: normal; overflow-wrap: anywhere; }
+  table.quality.upd-table tbody td { display: block; min-width: 0; padding: 2px 0; border: 0; text-align: left; }
+  table.quality.upd-table tbody td.pick { float: right; width: auto; }
+}

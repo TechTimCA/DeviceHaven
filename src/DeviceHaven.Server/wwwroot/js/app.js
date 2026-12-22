@@ -309,7 +309,7 @@
   // ---------- Views ----------
 
   const titles = {
-    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', discovery: 'Network discovery', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
+    overview: 'Overview', devices: 'Devices', device: 'Device', alerts: 'Alerts', discovery: 'Network discovery', updates: 'Updates waiting', patching: 'Updates overview', quality: 'Quality updates', behind: 'PCs behind and why', restarts: 'Restarts', updatehistory: 'Update history', rings: 'Update rings', ring: 'Update ring', apps: 'Apps', app: 'App', library: 'App library',
     packages: 'Packages', security: 'Security score', groups: 'Groups', scripts: 'Scripts', schedules: 'Schedules', automations: 'Automations', rollouts: 'Staged rollouts', configurations: 'Configurations', policies: 'Group Policy', gpo: 'Group Policy editor',
     imaging: 'Imaging overview', images: 'Images', image: 'Image', install: 'Install', netboot: 'Network boot', usbdrives: 'USB drives', prestaged: 'Pre-staged PCs', installs: 'Installs', netstarts: 'Network starts',
     isos: 'Windows ISOs', drivers: 'Drivers', winupdates: 'Windows updates', imagefiles: 'Files for images', refpcs: 'Reference PCs', add: 'Add devices', reports: 'Reports', settings: 'Agent settings', windowsapp: 'Windows app', people: 'Technicians',
@@ -320,7 +320,7 @@
   // Each page belongs to one area of the left menu; an area with more than one page has its own menu beside the page.
   const areaOf = {
     overview: 'home', reports: 'reports', groups: 'groups',
-    devices: 'devices', alerts: 'devices', discovery: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', rings: 'updates',
+    devices: 'devices', alerts: 'devices', discovery: 'devices', policies: 'devices', configurations: 'devices', scripts: 'devices', updates: 'updates', patching: 'updates', quality: 'updates', behind: 'updates', restarts: 'updates', updatehistory: 'updates', rings: 'updates',
     schedules: 'devices', automations: 'devices', rollouts: 'devices', add: 'devices',
     imaging: 'imaging', images: 'imaging', install: 'imaging', netboot: 'imaging', usbdrives: 'imaging', prestaged: 'imaging', installs: 'imaging', netstarts: 'imaging',
     isos: 'imaging', drivers: 'imaging', winupdates: 'imaging', imagefiles: 'imaging', refpcs: 'imaging', image: 'imaging',
@@ -386,6 +386,9 @@
     if (view === 'rollouts') loadRollouts();
     if (view === 'patching') loadPatching();
     if (view === 'quality') loadQuality(hash.includes('/') ? hash.slice(hash.indexOf('/') + 1) : '');
+    if (view === 'behind') loadBehind(arg);
+    if (view === 'restarts') loadRestarts();
+    if (view === 'updatehistory') loadUpdateHistory(arg);
     if (view !== 'ring') ringPage = null;
     if (view === 'ring') renderRingPage(arg);
     if (view === 'add') loadCodes();
@@ -1344,9 +1347,9 @@
       el('div', { class: 'note' }, label), link ? el('div', { class: 'note link' }, link) : null);
     $('patching-stats').replaceChildren(
       stat(o.upToDate, o.upToDate === o.pcs ? 'ok' : '', 'PCs up to date', null, null, o.pcs),
-      stat(o.restart, o.restart ? 'warn' : '', 'Waiting for a restart', o.restart ? 'See them' : null, o.restart ? '#patching?restart' : null),
-      stat(o.failed, o.failed ? 'bad' : '', 'Installs failed', o.failed ? 'Why' : null, o.failed ? '#patching?failed' : null),
-      stat(o.offline, '', "Haven't checked in for 7+ days", o.offline ? 'Which ones' : null, o.offline ? '#patching?offline' : null),
+      stat(o.restart, o.restart ? 'warn' : '', 'Waiting for a restart', o.restart ? 'See them' : null, o.restart ? '#restarts' : null),
+      stat(o.failed, o.failed ? 'bad' : '', 'Installs failed', o.failed ? 'Why' : null, o.failed ? '#behind/failed' : null),
+      stat(o.offline, '', "Haven't checked in for 7+ days", o.offline ? 'Which ones' : null, o.offline ? '#behind/offline' : null),
       stat(o.approval, o.approval ? 'warn' : '', 'Waiting for approval or paused', o.approval ? 'Approve' : null, o.approval ? '#quality/approval' : null));
 
     // This month's update, ring by ring.
@@ -1403,6 +1406,7 @@
             toggle),
           pcs);
       }),
+      behindTotal ? el('p', {}, el('a', { href: '#behind' }, 'See every PC and fix it')) : null,
       behindTotal ? null : el('p', { class: 'muted' }, 'Every PC that has checked in has the updates its ring allows.'),
       o.notDue ? el('p', { class: 'muted small' }, `${plural(o.notDue, 'more PC')} simply ${o.notDue === 1 ? "isn't" : "aren't"} due yet (their ring hasn't started). They aren't counted as behind.`) : null,
     ].filter(Boolean));
@@ -1422,6 +1426,153 @@
     toast(pause ? 'Every ring is paused.' : 'Every ring is running again.', 'ok');
     loadPatching();
   }
+
+  // ----- PCs behind and why, Restarts, Update history -----
+
+  const FIXES = {
+    disk: { label: 'Clean up disk', icon: 'hard-drive', text: 'Clears temporary files, downloaded updates and old Windows components, then tries the updates again. Nobody\'s own files are touched.' },
+    repair: { label: 'Repair Windows Update', icon: 'wrench', text: 'Stops Windows Update, gives it a fresh download folder, starts it again, then tries the updates again.' },
+    retry: { label: 'Try again', icon: 'refresh-cw' },
+    remind: { label: 'Send a reminder', icon: 'bell' },
+    wake: { label: 'Wake it', icon: 'power' },
+    check: { label: 'Check now', icon: 'refresh-cw' },
+  };
+  let behindData = null;
+  let behindTab = '';
+  const behindPicks = new Set();
+  let restartRows = [];
+  const restartPicks = new Set();
+
+  async function runFix(fix, ids) {
+    const f = FIXES[fix];
+    if (f.text && !await ask(`${f.label} on ${plural(ids.length, 'PC')}?`, f.text, { ok: f.label })) return false;
+    const r = await api('updates/fix', { method: 'POST', body: JSON.stringify({ fix, deviceIds: ids }) });
+    const did = { disk: 'Cleaning up', repair: 'Repairing Windows Update on', retry: 'Trying again on', remind: 'Reminder sent to', wake: 'Wake-up sent to', check: 'Asked' }[fix];
+    toast(`${did} ${plural(r.done, 'PC')}${r.problems.length ? `. ${r.problems.join(' ')}` : '.'}`, r.problems.length ? 'info' : 'ok');
+    return true;
+  }
+
+  function howLong(iso) {
+    if (!iso) return '–';
+    const hours = Math.max(0, Date.now() - new Date(iso)) / 3600000;
+    return hours < 1 ? 'Under an hour' : hours < 24 ? plural(Math.floor(hours), 'hour') : plural(Math.floor(hours / 24), 'day');
+  }
+
+  const pcCell = (id, name, ...sub) => el('td', {}, el('a', { href: `#device/${id}`, class: 'strong' }, name), el('span', { class: 'sub-line' }, sub.filter(Boolean).join(' · ')));
+  const listCell = (items, none = '–') => el('td', { title: items?.length > 1 ? items.join('\n') : null }, items?.length ? items[0] : none,
+    items?.length > 1 ? el('span', { class: 'sub-line' }, `and ${plural(items.length - 1, 'more', 'more')}`) : null);
+
+  /** A tick box per row, kept in `picks`, and one in the heading for all of them. */
+  function pickCell(picks, row, label, redraw) {
+    return el('td', { class: 'pick' }, el('input', { type: 'checkbox', 'aria-label': `Pick ${label}`, checked: picks.has(row.id) ? '' : null,
+      onchange: (e) => { if (e.target.checked) picks.add(row.id); else picks.delete(row.id); redraw(); } }));
+  }
+  function pickAll(box, picks, rows) {
+    for (const id of [...picks]) if (!rows.some((r) => r.id === id)) picks.delete(id);
+    box.checked = rows.length > 0 && rows.every((r) => picks.has(r.id));
+    box.indeterminate = !box.checked && picks.size > 0;
+  }
+
+  async function loadBehind(tab) {
+    if (tab !== undefined) behindTab = BEHIND_REASONS[tab] ? tab : '';
+    behindData = await api('updates/overview');
+    // Broken installs first, then the longest behind.
+    behindData.behind.sort((a, b) => (b.reason === 'failed') - (a.reason === 'failed') || (a.since ?? '9').localeCompare(b.since ?? '9'));
+    renderBehind();
+  }
+
+  const behindShown = () => behindData.behind.filter((b) => !behindTab || b.reason === behindTab);
+
+  function renderBehind() {
+    const all = behindData.behind;
+    const rows = behindShown();
+    pickAll($('behind-all'), behindPicks, rows);
+    const can = canApproveUpdates();
+    // Every fix that suits a picked PC, with how many it's for.
+    const picked = rows.filter((b) => behindPicks.has(b.id));
+    const fixes = Object.keys(FIXES).map((k) => [k, picked.filter((b) => b.fix === k)]).filter(([, l]) => l.length);
+    $('behind-cmds').replaceChildren(...[
+      ...(can ? fixes.map(([k, l]) => updateCmd(`${FIXES[k].label} (${l.length})`, FIXES[k].icon, async () => { if (await runFix(k, l.map((b) => b.id))) { behindPicks.clear(); loadBehind(); } })) : []),
+      fixes.length && can ? el('span', { class: 'sep' }) : null,
+      can ? updateCmd('Check PCs now', 'refresh-cw', checkPcsNow) : null,
+      updateCmd('Refresh', 'refresh-cw', () => loadBehind()),
+      updateCmd('Export', 'download', () => csvDownload('pcs-behind', [['PC', 'Ring', 'User', 'Missing', 'Why', 'Details', 'Behind since'],
+        ...rows.map((b) => [b.hostname, b.ring ?? '', b.user ?? '', (b.missing ?? []).join('; '), b.why, b.detail, b.since ? b.since.slice(0, 10) : ''])])),
+    ].filter(Boolean));
+    $('behind-tabs').replaceChildren(...[['', 'All behind'], ...Object.entries(BEHIND_REASONS).map(([k, r]) => [k, r.title])]
+      .map(([k, label]) => [k, label, k ? all.filter((b) => b.reason === k).length : all.length])
+      .filter(([k, , n]) => !k || n || k === behindTab)
+      .map(([k, label, n]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(k === behindTab), onclick: () => { behindTab = k; renderBehind(); } }, label, el('span', { class: 'count' }, ` (${n})`))));
+    $('behind-rows').replaceChildren(...rows.map((b) => el('tr', { class: behindPicks.has(b.id) ? 'picked' : null },
+      pickCell(behindPicks, b, b.hostname, renderBehind),
+      pcCell(b.id, b.hostname, b.ring, b.user),
+      listCell(b.missing),
+      el('td', {}, el('strong', { class: `why ${BEHIND_REASONS[b.reason]?.bar ?? ''}` }, b.why), el('span', { class: 'sub-line' }, b.detail)),
+      el('td', { class: 'nowrap', title: b.since ? new Date(b.since).toLocaleString() : null }, howLong(b.since)),
+      el('td', { class: 'row-links' }, !can || !b.fix ? '' : b.fix === 'approve' ? el('a', { href: '#quality/approval' }, 'Review it')
+        : el('button', { type: 'button', class: 'link-btn', onclick: async () => { if (await runFix(b.fix, [b.id])) loadBehind(); } }, icon(FIXES[b.fix].icon, 'sm'), FIXES[b.fix].label)))));
+    $('behind-empty').hidden = rows.length > 0;
+    $('behind-empty').textContent = all.length ? 'No PC is behind for that reason.' : behindData.pcs ? 'No PCs are behind. Every PC that has checked in has the updates its ring allows.' : 'No PCs yet. Add one from Devices, Enrolment.';
+    $('behind-notdue').hidden = !behindData.notDue;
+    $('behind-notdue').textContent = `${plural(behindData.notDue, 'more PC')} simply ${behindData.notDue === 1 ? "isn't" : "aren't"} due yet, because their ring hasn't started.`;
+  }
+  $('behind-all').addEventListener('change', (e) => { behindPicks.clear(); if (e.target.checked) behindShown().forEach((b) => behindPicks.add(b.id)); renderBehind(); });
+
+  async function loadRestarts() {
+    restartRows = await api('updates/restarts');
+    renderRestarts();
+  }
+
+  function renderRestarts() {
+    pickAll($('restarts-all'), restartPicks, restartRows);
+    const can = canApproveUpdates();
+    $('restarts-cmds').replaceChildren(...[
+      can ? updateCmd(restartPicks.size ? `Send a reminder (${restartPicks.size})` : 'Send a reminder', 'bell', async () => { if (await runFix('remind', [...restartPicks])) { restartPicks.clear(); renderRestarts(); } }, !restartPicks.size) : null,
+      updateCmd('Refresh', 'refresh-cw', loadRestarts),
+      updateCmd('Export', 'download', () => csvDownload('restarts', [['PC', 'Ring', 'User', 'Waiting since', 'Planned', 'Deadline', 'Overdue', 'Installed'],
+        ...restartRows.map((r) => [r.hostname, r.ring ?? '', r.user ?? '', r.since ?? '', r.planned ?? '', r.deadline ?? '', r.overdue ? 'Yes' : '', r.installed.join('; ')])])),
+      can && restartRows.length && !restartPicks.size ? el('span', { class: 'muted small' }, 'Pick PCs to remind them.') : null,
+    ].filter(Boolean));
+    $('restarts-rows').replaceChildren(...restartRows.map((r) => el('tr', { class: restartPicks.has(r.id) ? 'picked' : null },
+      pickCell(restartPicks, r, r.hostname, renderRestarts),
+      pcCell(r.id, r.hostname, r.ring, r.user, r.online ? null : 'offline'),
+      el('td', { class: 'nowrap' }, howLong(r.since)),
+      el('td', { class: 'nowrap' }, r.planned ? patchWhen(r.planned) : el('span', { class: 'muted' }, 'No time picked')),
+      el('td', { class: 'nowrap' }, r.deadline ? patchWhen(r.deadline) : '–', r.overdue ? el('span', { class: 'sub-line' }, el('strong', { class: 'why bad' }, 'Overdue')) : null),
+      listCell(r.installed, r.reason ?? 'Windows says a restart is waiting'))));
+    $('restarts-empty').hidden = restartRows.length > 0;
+    $('restarts-empty').textContent = 'No PC is waiting for a restart.';
+  }
+  $('restarts-all').addEventListener('change', (e) => { restartPicks.clear(); if (e.target.checked) restartRows.forEach((r) => restartPicks.add(r.id)); renderRestarts(); });
+
+  let historyAsk = 0;
+  async function loadUpdateHistory(device) {
+    const q = new URLSearchParams({ days: $('uh-days').value, status: $('uh-status').value, kind: $('uh-kind').value, q: $('uh-search').value.trim(), definitions: String($('uh-defs').checked) });
+    if (device === undefined) device = location.hash.split('/')[1];
+    if (device) q.set('device', device);
+    const mine = ++historyAsk;
+    const h = await api(`updates/history?${q}`);
+    if (mine !== historyAsk) return;   // a newer search is on its way
+    $('uh-cmds').replaceChildren(...[
+      updateCmd('Refresh', 'refresh-cw', () => loadUpdateHistory()),
+      updateCmd('Export', 'download', () => csvDownload('update-history', [['When', 'PC', 'Kind', 'Update', 'KB', 'Version', 'Result', 'Details', 'Approved by'],
+        ...h.rows.map((r) => [r.at, r.hostname, r.kind === 'app' ? 'App' : 'Windows', r.title, r.kb ?? '', r.version ?? '', r.ok ? 'Installed' : 'Failed', r.why ?? r.message ?? '', r.approvedBy ?? ''])])),
+      device ? el('a', { href: '#updatehistory', class: 'small' }, 'Show every PC') : null,
+    ].filter(Boolean));
+    $('uh-count').textContent = h.total ? `${plural(h.total, 'install')}: ${h.installed} worked, ${h.failed} failed.${h.rows.length >= 1000 ? ' Showing the latest 1,000.' : ''}` : '';
+    $('uh-rows').replaceChildren(...h.rows.map((r) => el('tr', {},
+      el('td', { class: 'nowrap' }, patchWhen(r.at)),
+      el('td', {}, el('a', { href: `#device/${r.deviceId}` }, r.hostname)),
+      el('td', {}, el('strong', { class: 'name' }, r.title), el('span', { class: 'sub-line' }, [r.kind === 'app' ? 'App' : 'Windows', r.version].filter(Boolean).join(' · '))),
+      el('td', {}, el('span', { class: `pill ${r.ok ? 'ok' : 'bad'}` }, icon(r.ok ? 'check' : 'x', 'sm'), r.ok ? ' Installed' : ' Failed'),
+        r.ok ? null : el('span', { class: 'sub-line' }, r.why ?? r.message ?? '')),
+      el('td', {}, r.approvedBy ?? el('span', { class: 'muted' }, 'Not recorded')))));
+    $('uh-empty').hidden = h.rows.length > 0;
+    $('uh-empty').textContent = 'No installs match.';
+  }
+  let historyTimer;
+  $('uh-search').addEventListener('input', () => { clearTimeout(historyTimer); historyTimer = setTimeout(() => loadUpdateHistory(), 250); });
+  ['uh-days', 'uh-status', 'uh-kind', 'uh-defs'].forEach((id) => $(id).addEventListener('change', () => loadUpdateHistory()));
 
   // ----- Quality updates -----
 

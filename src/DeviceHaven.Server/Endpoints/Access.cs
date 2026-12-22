@@ -20,7 +20,7 @@ public static partial class Access
         new("^/api/admin/packages/[0-9a-fA-F-]{36}/jobs$"),
         new("^/api/admin/scripts/run$"),
         new("^/api/admin/updates/approve$"),
-        new("^/api/admin/updates/(quality/approve|scan)$"),
+        new("^/api/admin/updates/(quality/approve|scan|fix)$"),
         new("^/api/admin/vulnerabilities/fix$"),
         new("^/api/admin/defender/actions$"),
         new("^/api/admin/requests(/.*)?$"),

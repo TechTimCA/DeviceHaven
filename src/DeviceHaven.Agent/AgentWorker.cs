@@ -259,7 +259,8 @@ public sealed class AgentWorker : BackgroundService
             _security is null ? null : escrowHash, recoveryKeys, _security is null ? null : state.Policy?.Hash, policyResult,
             perf is { Count: > 0 } ? perf : null, defenderHash ?? state.AcceptedDefenderHash, defender,
             _security is null ? null : state.DevicePolicy?.Hash ?? "", devicePolicyResult,
-            AgentInfo.UpdateRuntime);
+            AgentInfo.UpdateRuntime,
+            state.Restart is { } r ? new RestartPlan(r.RequestedAt, r.Deadline, r.ScheduledFor, r.Reason) : null);
 
         var response = await CheckInRoamingAsync(config, state, token, request, ct).ConfigureAwait(false);
 

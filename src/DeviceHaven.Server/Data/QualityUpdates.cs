@@ -27,8 +27,13 @@ public sealed record RingSummary(long Id, string Name, int Order, int Pcs, bool 
 
 public sealed record QualityUpdatesView(IReadOnlyList<RingSummary> Rings, IReadOnlyList<QualityUpdate> Updates);
 
-/// <summary>A PC that's behind, and why in words.</summary>
-public sealed record BehindPc(Guid Id, string Hostname, string Reason, string Detail);
+/// <summary>
+/// A PC that's behind, and why in words. <see cref="Why"/> is the reason in a few words, <see cref="Missing"/> the updates
+/// it lacks, <see cref="Since"/> how long it has been behind, and <see cref="Fix"/> what the console offers to do about it
+/// (one of <see cref="UpdateFixes"/>).
+/// </summary>
+public sealed record BehindPc(Guid Id, string Hostname, string Reason, string Detail, string? Why = null, IReadOnlyList<string>? Missing = null,
+    string? Ring = null, string? User = null, DateTimeOffset? Since = null, string? Fix = null, RestartPlan? Restart = null);
 
 public sealed record ComingUp(DateTimeOffset When, string What);
 
@@ -316,7 +321,9 @@ public sealed partial class Store
             else if (waits.Count > 0) { notDue++; continue; }   // its ring hasn't started yet: not behind
             else if (pc.ScannedAt is null) { reason = "notscanned"; detail = "It hasn't reported its updates yet."; notScanned++; }
             else { upToDate++; continue; }
-            behind.Add(new BehindPc(id, pc.Hostname, reason!, detail!));
+            var pcRing = ringOf.GetValueOrDefault(id) is { } rid ? ringById.GetValueOrDefault(rid) : null;
+            behind.Add(Explain(new BehindPc(id, pc.Hostname, reason!, detail!, Ring: pcRing?.Name),
+                waits.Select(w => (w.U, w.Status)).ToList(), pc.LastSeen, pcRing?.Settings.QualityDelayDays ?? 0));
         }
 
         var highlight = Highlight(view.Updates);

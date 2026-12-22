@@ -81,6 +81,31 @@ public static class ScriptLibrary
             "Freed {0:N0} MB of browser cache." -f ($freed / 1MB)
             """, 900, Changes: true),
 
+        new("make-room", "Clean-up", "Make room for updates",
+            "Frees space without touching anyone's files: temporary files older than 7 days, downloaded updates, crash reports and old Windows components. Then says what's free and the biggest folders in Users.", """
+            $drive = Get-PSDrive ($env:SystemDrive.TrimEnd(':'))
+            $before = $drive.Free
+            $cutoff = (Get-Date).AddDays(-7)
+            $temp = @("$env:SystemRoot\Temp") + (Get-ChildItem "$env:SystemDrive\Users" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'AppData\Local\Temp' })
+            foreach ($folder in $temp | Where-Object { Test-Path $_ }) {
+                Get-ChildItem $folder -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $cutoff } | Remove-Item -Force -ErrorAction SilentlyContinue
+            }
+            Stop-Service wuauserv, bits -Force -ErrorAction SilentlyContinue
+            Get-ChildItem "$env:SystemRoot\SoftwareDistribution\Download" -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            Start-Service bits, wuauserv -ErrorAction SilentlyContinue
+            foreach ($folder in "$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue") {
+                Get-ChildItem $folder -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) { Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue | Out-Null }
+            Dism.exe /Online /Cleanup-Image /StartComponentCleanup /NoRestart /Quiet | Out-Null
+            $after = (Get-PSDrive ($env:SystemDrive.TrimEnd(':'))).Free
+            "Freed {0:N1} GB. {1:N1} GB is free on {2} now." -f ([Math]::Max(0, $after - $before) / 1GB), ($after / 1GB), $env:SystemDrive
+            'Biggest folders in Users (nothing there was deleted):'
+            Get-ChildItem "$env:SystemDrive\Users\*\*" -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object {
+                [pscustomobject]@{ GB = [Math]::Round((Get-ChildItem $_.FullName -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1GB, 1); Folder = $_.FullName }
+            } | Sort-Object GB -Descending | Select-Object -First 5 | Format-Table -AutoSize | Out-String -Width 200
+            """, 3600, Changes: true),
+
         // ---------- Windows Update ----------
         new("reset-windows-update", "Windows Update", "Reset Windows Update",
             "The classic fix for updates that keep failing: stops the update services, renames the SoftwareDistribution and catroot2 folders, and starts them again.", """

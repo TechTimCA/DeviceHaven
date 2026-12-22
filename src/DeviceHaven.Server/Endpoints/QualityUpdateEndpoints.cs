@@ -3,6 +3,7 @@ using DeviceHaven.Server.Data;
 namespace DeviceHaven.Server.Endpoints;
 
 public sealed record UpdateKeyRequest(string? Key);
+public sealed record UpdateFixRequest(IReadOnlyList<Guid>? DeviceIds, string? Fix);
 public sealed record UpdatePauseRequest(string? Key, bool Paused);
 public sealed record UpdateRingApproveRequest(string? Key, IReadOnlyList<long>? RingIds);
 
@@ -53,6 +54,31 @@ public static class QualityUpdateEndpoints
             store.Audit(AdminEndpoints.Actor, "updates.rolled_back", name,
                 $"Removing it from {sent} PC(s){(skipped > 0 ? $"; {skipped} have scripts turned off" : "")}; declined so it doesn't come back");
             return Results.Ok(new { sent, skipped });
+        });
+
+        admin.MapGet("/updates/restarts", (Store store) => store.ListRestarts());
+
+        admin.MapGet("/updates/history", (Store store, int? days, string? status, string? kind, string? q, Guid? device, bool? definitions) =>
+            store.UpdateHistory(days ?? 30, status, kind, q, device, definitions ?? false));
+
+        // One click from "PCs behind and why".
+        admin.MapPost("/updates/fix", async (UpdateFixRequest request, Store store, WakeService wake, HttpContext http) =>
+        {
+            if (request.DeviceIds is not { Count: > 0 } ids || ids.Count > 500) return AgentEndpoints.Error(400, "no_pcs", "Pick up to 500 PCs.");
+            if (request.Fix is not { } fix || !UpdateFixes.All.Contains(fix)) return AgentEndpoints.Error(400, "no_fix", "That isn't a fix DeviceHaven knows.");
+            int done = 0;
+            var problems = new List<string>();
+            foreach (var id in ids.Distinct())
+            {
+                if (!store.CanReach(id)) { problems.Add("A PC isn't in your groups any more."); continue; }
+                var problem = fix == UpdateFixes.Wake
+                    ? await wake.WakeAsync(id, AdminEndpoints.Actor!, http.RequestAborted) is { Sent: false } r ? r.Message : null
+                    : store.FixUpdates(id, fix, AdminEndpoints.Actor!);
+                if (problem is null) done++; else problems.Add(problem);
+            }
+            if (done == 0) return AgentEndpoints.Error(409, "cannot_fix", problems[0]);
+            store.Audit(AdminEndpoints.Actor, "updates.fix", null, $"{UpdateFixes.Describe(fix)} on {done} PC(s)");
+            return Results.Ok(new { done, problems = problems.Distinct().Take(5) });
         });
 
         admin.MapPost("/updates/scan", (Store store) =>

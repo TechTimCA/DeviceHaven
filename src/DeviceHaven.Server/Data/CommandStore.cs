@@ -206,15 +206,20 @@ public sealed partial class Store
             }
             if (kind is not (CommandKinds.InstallAppUpdates or CommandKinds.InstallWindowsUpdates)) continue;
 
-            foreach (var item in result.Items ?? [])
+            // A job that stopped before any update (Windows Update couldn't be reached, for example) reports no items:
+            // every update in it failed for that reason. Without this they'd look like they're still installing.
+            var items = result.Items ?? [];
+            if (items.Count == 0 && !result.Success) items = ApprovedIn(c, tx, deviceId, result.Id).Select(k => new ItemResult(k, false, result.Message)).ToList();
+            foreach (var item in items)
             {
                 // Kept after the approval itself is tidied away, so patch rings can see how an update went.
                 using (var history = c.CreateCommand())
                 {
                     history.Transaction = tx;
                     history.CommandText = """
-                        INSERT INTO update_history (device_id, kind, key, version, status, message, at)
-                        VALUES ($d, $k, $key, (SELECT available_version FROM device_updates WHERE device_id = $d AND kind = $k AND key = $key), $s, $m, $now)
+                        INSERT INTO update_history (device_id, kind, key, version, status, message, at, approved_by)
+                        VALUES ($d, $k, $key, (SELECT available_version FROM device_updates WHERE device_id = $d AND kind = $k AND key = $key), $s, $m, $now,
+                            (SELECT approved_by FROM update_approvals WHERE device_id = $d AND kind = $k AND key = $key))
                         """;
                     history.Parameters.AddWithValue("$d", deviceId.ToString());
                     history.Parameters.AddWithValue("$k", kind == CommandKinds.InstallAppUpdates ? UpdateKinds.App : UpdateKinds.Windows);
@@ -240,6 +245,19 @@ public sealed partial class Store
             }
         }
         tx.Commit();
+    }
+
+    private static List<string> ApprovedIn(SqliteConnection c, SqliteTransaction tx, Guid deviceId, Guid commandId)
+    {
+        using var cmd = c.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT key FROM update_approvals WHERE device_id = $d AND command_id = $c AND status = 'approved'";
+        cmd.Parameters.AddWithValue("$d", deviceId.ToString());
+        cmd.Parameters.AddWithValue("$c", commandId.ToString());
+        using var r = cmd.ExecuteReader();
+        var keys = new List<string>();
+        while (r.Read()) keys.Add(r.GetString(0));
+        return keys;
     }
 
     /// <summary>One command with its full output (script text, process list...).</summary>

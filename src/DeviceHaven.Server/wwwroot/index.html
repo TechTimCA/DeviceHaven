@@ -292,6 +292,10 @@
           <a href="#quality" data-view="quality"><svg class="i"><use href="#i-shield-check"/></svg><span>Quality updates</span></a>
           <div class="nav-title">Everything else</div>
           <a href="#updates" data-view="updates"><svg class="i"><use href="#i-refresh-cw"/></svg><span>Updates waiting</span> <span id="nav-updates" class="badge" hidden></span></a>
+          <div class="nav-title">Monitor</div>
+          <a href="#behind" data-view="behind"><svg class="i"><use href="#i-triangle-alert"/></svg><span>PCs behind and why</span></a>
+          <a href="#restarts" data-view="restarts"><svg class="i"><use href="#i-rotate-ccw"/></svg><span>Restarts</span></a>
+          <a href="#updatehistory" data-view="updatehistory"><svg class="i"><use href="#i-history"/></svg><span>Update history</span></a>
         </div>
         <div class="area-group" data-area="imaging">
           <div class="area-title">Imaging</div>
@@ -611,6 +615,63 @@
         <div class="patch-grid">
           <div class="card" id="patching-behind"></div>
           <div class="card" id="patching-coming"></div>
+        </div>
+      </section>
+
+      <!-- PCs behind and why -->
+      <section id="view-behind" class="view" hidden>
+        <div class="page-head">
+          <div><h1>PCs behind and why</h1><p>Every PC missing Windows updates it should have by now, the reason in plain words, and a fix.</p></div>
+        </div>
+        <div class="card upd-page">
+          <div class="cmdbar" id="behind-cmds"></div>
+          <div class="tabs" id="behind-tabs" role="tablist" aria-label="Reason"></div>
+          <div class="table-wrap"><table class="quality upd-table">
+            <thead><tr><th class="pick"><input type="checkbox" id="behind-all" aria-label="Pick every PC shown"></th><th>PC</th><th>Missing</th><th>Why</th><th>Behind for</th><th>Fix</th></tr></thead>
+            <tbody id="behind-rows"></tbody>
+          </table></div>
+          <p class="muted small" id="behind-empty" hidden></p>
+          <p class="muted small" id="behind-notdue" hidden></p>
+          <p class="muted small">Fixes run on the PC at its next check-in, and each one is in the audit log. <strong>Clean up disk</strong> never deletes anyone's own files. DeviceHaven never forces a restart from here.</p>
+        </div>
+      </section>
+
+      <!-- Restarts -->
+      <section id="view-restarts" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Restarts</h1><p>PCs waiting for a restart to finish installing updates, and when each one plans to do it.</p></div>
+        </div>
+        <div class="card upd-page">
+          <div class="cmdbar" id="restarts-cmds"></div>
+          <div class="table-wrap"><table class="quality upd-table">
+            <thead><tr><th class="pick"><input type="checkbox" id="restarts-all" aria-label="Pick every PC"></th><th>PC</th><th>Waiting since</th><th>Planned</th><th>Deadline</th><th>Installed</th></tr></thead>
+            <tbody id="restarts-rows"></tbody>
+          </table></div>
+          <p class="muted small" id="restarts-empty" hidden></p>
+          <p class="muted small">People pick a time in the DeviceHaven app on their PC. What happens at the deadline is set in each <a href="#rings">update ring</a>, under Installs and restarts. PCs with an agent older than 0.13.162 show no planned time.</p>
+        </div>
+      </section>
+
+      <!-- Update history -->
+      <section id="view-updatehistory" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Update history</h1><p>Every update DeviceHaven installed or tried to install: which PC, when, how it went, and who approved it.</p></div>
+        </div>
+        <div class="card upd-page">
+          <div class="cmdbar" id="uh-cmds"></div>
+          <div class="filters quality-filters">
+            <label class="search"><span class="sr">Search history</span><input id="uh-search" type="search" maxlength="100" placeholder="Search by PC, update or KB"></label>
+            <select id="uh-days" aria-label="Period"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option></select>
+            <select id="uh-status" aria-label="Result"><option value="">Result: any</option><option value="installed">Installed</option><option value="failed">Failed</option></select>
+            <select id="uh-kind" aria-label="Kind"><option value="">Windows and apps</option><option value="windows">Windows</option><option value="app">Apps</option></select>
+            <label class="check"><input type="checkbox" id="uh-defs"> <span>Show virus definitions</span></label>
+          </div>
+          <p class="muted small" id="uh-count"></p>
+          <div class="table-wrap"><table class="quality upd-table">
+            <thead><tr><th>When</th><th>PC</th><th>Update</th><th>Result</th><th>Approved by</th></tr></thead>
+            <tbody id="uh-rows"></tbody>
+          </table></div>
+          <p class="muted small" id="uh-empty" hidden></p>
         </div>
       </section>
 

@@ -115,13 +115,16 @@ public sealed class WindowsUpdateClient(ILogger log)
             var id = identity.Text("UpdateID") ?? "";
             using var itemResult = outcome.CallObject("GetUpdateResult", i);
             var code = itemResult.Int("ResultCode");   // 2 = succeeded, 3 = succeeded with errors
+            var error = 0;
+            try { error = itemResult.Int("HResult"); } catch (Exception ex) when (ex is COMException or InvalidCastException or OverflowException) { }
+            var why = error == 0 ? "" : $" (0x{error:X8})";   // the server explains the code in words
             results.Add(new ItemResult(id, code is 2 or 3, code switch
             {
                 2 => "Installed",
                 3 => "Installed with errors",
-                4 => "Failed",
-                5 => "Cancelled",
-                _ => $"Result code {code}",
+                4 => "Failed" + why,
+                5 => "Cancelled" + why,
+                _ => $"Result code {code}{why}",
             }));
         }
         var reboot = outcome.Get("RebootRequired") is true;

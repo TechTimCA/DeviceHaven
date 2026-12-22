@@ -53,6 +53,7 @@ public static class AgentEndpoints
 
             store.RecordCheckIn(device.Id, request.AgentVersion, ClientIp(http),
                 request.Inventory, storedHash, request.AgentTime);
+            store.SaveRestartPlan(device.Id, request.Restart);
 
             if (request.Results is { Count: > 0 })
                 store.RecordResults(device.Id, request.Results);

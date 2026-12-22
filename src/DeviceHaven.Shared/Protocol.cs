@@ -52,7 +52,11 @@ public sealed record CheckInRequest(
     DefenderReport? Defender = null,
     string? DevicePolicyHash = null,
     DevicePolicyReport? DevicePolicyResult = null,
-    string? Runtime = null);
+    string? Runtime = null,
+    RestartPlan? Restart = null);
+
+/// <summary>A restart the PC is waiting for: since when, by when, and the time the person picked (null until they do).</summary>
+public sealed record RestartPlan(DateTimeOffset RequestedAt, DateTimeOffset Deadline, DateTimeOffset? ScheduledFor = null, string? Reason = null);
 
 public sealed record CheckInResponse(
     AgentSettings Settings,
