@@ -26,11 +26,12 @@ start_server() {
 trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
 start_server
 
+KEY=$(cd "$WORK/server" && DeviceHaven__DataDirectory="$WORK/data" dotnet DeviceHaven.Server.dll create-api-key --name build-test --role admin | tail -1 | tr -d '[:space:]')
+case "$KEY" in dhk_*) ;; *) fail "no API key" ;; esac
 api() { # method path [body]
-  curl -sSk --fail-with-body -b "$WORK/jar" -c "$WORK/jar" -X "$1" "$SERVER/api/$2" -H 'X-DeviceHaven: 1' -H 'Content-Type: application/json' ${3:+-d "$3"}
+  curl -sSk --fail-with-body -X "$1" "$SERVER/api/$2" -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' ${3:+-d "$3"}
 }
-api POST auth/setup '{"username":"ci","password":"Correct-Horse-Battery-9"}' >/dev/null || fail "no first admin"
-api GET admin/devices >/dev/null || api POST auth/login '{"username":"ci","password":"Correct-Horse-Battery-9"}' >/dev/null || fail "no sign-in"
+api GET admin/devices >/dev/null || fail "the API key doesn't work"
 
 COMMAND=$(api POST admin/enrollment-codes '{"validHours":1,"maxUses":2}' | jq -r .macInstallCommand)
 CODE=${COMMAND##*--code }
