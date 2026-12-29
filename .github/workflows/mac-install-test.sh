@@ -52,7 +52,7 @@ for _ in $(seq 60); do api GET "admin/devices/$ID" > "$WORK/device.json"; jq -e 
 echo "== Inventory"
 jq '.inventory | {hostname, osName, osBuild, manufacturer, model, cpuName, cpuCores, totalMemoryBytes, kind, disks, drives, batteries, mac, apps: (.apps | length), some: (.apps[:6]), networks: [.networks[]?.name]}' "$WORK/device.json"
 jq -e '.device.platform == "macos" and .device.primaryIp != null and (.inventory | (.osName | startswith("macOS ")) and .manufacturer == "Apple" and (.cpuName | startswith("Apple")) and .totalMemoryBytes > 1000000000 and .disks[0].sizeBytes > 0
-  and (.apps | length) > 3 and .mac.fileVault != null and .mac.firewallOn != null and .mac.gatekeeper != null and .mac.sip != null and (.mac.admins | length) > 0)' "$WORK/device.json" >/dev/null || fail "inventory incomplete"
+  and (.apps | length) > 3 and .mac.fileVault != null and .mac.firewallOn != null and .mac.gatekeeper != null and .mac.sip != null and (.mac.admins | length) > 0 and all(.disks[]; .name | contains("Cryptex") | not))' "$WORK/device.json" >/dev/null || fail "inventory incomplete"
 api GET "admin/devices/$ID/security" | jq -c '{score, checks: [.checks[] | {title, passed}]}'
 
 job() { # command id: waits and prints the finished command

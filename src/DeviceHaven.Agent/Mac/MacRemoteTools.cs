@@ -90,9 +90,9 @@ public sealed partial class MacRemoteTools(string dataDirectory, ILogger<MacRemo
         var max = Math.Clamp(query.MaxEvents, 1, 500);
         var since = DateTimeOffset.UtcNow - TimeSpan.FromHours(Math.Clamp(query.Hours, 1, 720));
         var crashes = CrashReports(since);
-        var logged = SystemLog(query.ErrorsOnly ? ["--last", "1h", "--predicate", "messageType == fault"] : ["--last", "5m"], max);
+        var logged = SystemLog(query.ErrorsOnly ? ["--last", "1h", "--predicate", "messageType == fault"] : ["--last", "5m"], max * 10);   // more than asked for: repeats go
         return crashes.OrderByDescending(e => e.At).Take(max / 2 + 1)
-            .Concat(logged.OrderByDescending(e => e.At)).Take(max).OrderByDescending(e => e.At).ToList();
+            .Concat(MacFacts.WithoutRepeats(logged)).Take(max).OrderByDescending(e => e.At).ToList();
     }
 
     private List<EventInfo> CrashReports(DateTimeOffset since)

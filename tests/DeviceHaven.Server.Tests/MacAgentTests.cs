@@ -70,6 +70,7 @@ public sealed class LinuxAgentMacFactsTests
             /dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse, protect, root data)
             /dev/disk5s1 on /Volumes/Time Machine (apfs, local, nodev, nosuid, journaled, noowners)
             /dev/disk6s1 on /Volumes/Installer (hfs, local, nodev, nosuid, read-only, noowners, quarantine)
+            /dev/disk7s1 on /Volumes/Creedence11M6270.SECUREPKITRUSTSTOREASSETS_SECUREPKITRUSTSTORE_Cryptex 1 (apfs, local, nodev, nosuid, journaled)
             //sam@nas/photos on /Volumes/photos (smbfs, nodev, nosuid, mounted by sam)
             """));
         var ports = MacFacts.HardwarePorts("\nHardware Port: Wi-Fi\nDevice: en0\nEthernet Address: a0:b1:c2:d3:e4:f5\n\nHardware Port: USB 10/100/1000 LAN\nDevice: en7\nEthernet Address: 00:11:22:33:44:55\n");
@@ -121,6 +122,9 @@ public sealed class LinuxAgentMacFactsTests
         var e = MacFacts.ParseLogLine("""{"timestamp":"2026-12-22 10:00:00.123456-0800","messageType":"Fault","processImagePath":"\/usr\/libexec\/backupd","processID":321,"eventMessage":"Disk went away"}""");
         Assert.Equal((new DateTimeOffset(2026, 12, 22, 18, 0, 0, TimeSpan.Zero), "Critical", "backupd", 321L, "Disk went away"), (e!.At.ToUniversalTime(), e.Level, e.Source, (long)e.EventId, e.Message));
         Assert.Null(MacFacts.ParseLogLine("""{"count":12,"finished":1}"""));
+
+        Assert.Equal([e with { At = e.At.AddMinutes(1) }, e with { Message = "Other", At = e.At.AddSeconds(1) }],
+            MacFacts.WithoutRepeats([e, e with { Message = "Other", At = e.At.AddSeconds(1) }, e with { At = e.At.AddMinutes(1) }]));
 
         var crash = MacFacts.ParseCrashReport("""{"app_name":"Slack","timestamp":"2026-12-22 09:30:00.00 -0800","app_version":"4.41","bug_type":"309"}""", DateTimeOffset.UtcNow);
         Assert.Equal(("Error", "Slack", "Slack 4.41 crashed."), (crash!.Level, crash.Source, crash.Message));

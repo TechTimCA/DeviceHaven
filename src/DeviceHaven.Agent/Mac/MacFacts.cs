@@ -106,10 +106,18 @@ public static partial class MacFacts
             if (MountLine().Match(line) is not { Success: true } m) continue;
             var flags = m.Groups[2].Value.Split(',', StringSplitOptions.TrimEntries);
             if (!flags.Contains("local") || flags.Contains("read-only") || flags.Contains("nobrowse")) continue;
+            if (CryptexName().IsMatch(m.Groups[1].Value)) continue;   // parts of macOS that update on their own
             list.Add(m.Groups[1].Value);
         }
         return list;
     }
+
+    [GeneratedRegex(@"_Cryptex(?: \d+)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex CryptexName();
+
+    /// <summary>Each message once, the newest time: macOS repeats itself a lot. Newest first.</summary>
+    public static List<EventInfo> WithoutRepeats(IEnumerable<EventInfo> events) =>
+        events.OrderByDescending(e => e.At).DistinctBy(e => (e.Source, e.Message)).ToList();
 
     [GeneratedRegex(@"^/dev/\S+ on (/Volumes/.+) \(([^()]*)\)\s*$")]
     private static partial Regex MountLine();
