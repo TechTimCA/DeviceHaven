@@ -284,7 +284,7 @@ fieldset.toggles legend, fieldset.targets legend { font-weight: 620; color: var(
 span.ok { display: inline-flex; align-items: center; gap: 4px; }
 
 /* ---------- Tables ---------- */
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; position: relative; }   /* relative: hidden labels in wide tables stay inside it */
 table { width: 100%; border-collapse: collapse; min-width: 640px; font-size: 13.5px; }
 th {
   text-align: left; font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 9px 12px;
@@ -495,7 +495,7 @@ pre.output { margin: 8px 0 0; padding: 12px; border-radius: 8px; background: #0B
 .result { border-top: 1px solid var(--line); padding: 12px 20px; }
 .result-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-weight: 600; }
 .tools-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.tools-bar select { width: auto; }
+.tools-bar select { width: auto; max-width: 100%; }
 .tools-out { margin-top: 4px; }
 .tools-out .table-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .tools-out input[type=search] { width: 260px; margin-bottom: 8px; }

@@ -529,6 +529,10 @@
 
   // ---------- Data shared by every page ----------
 
+  // Settled after the first load: a link straight to a device can be quicker than the settings its page needs.
+  let sharedReady;
+  const sharedData = new Promise((resolve) => { sharedReady = resolve; });
+
   async function loadDevices() {
     try {
       [state.devices, state.settings, state.server, state.updates] =
@@ -539,6 +543,7 @@
           api('devices/facts').catch(() => [])]);
       state.assets = new Map(assets.map((a) => [a.deviceId, a]));
       state.facts = new Map(facts.map((f) => [f.id, f]));
+      sharedReady();
     } catch (e) {
       if (e?.message !== 'signin_required') { $('conn').textContent = 'Can\'t reach the server'; $('conn').classList.add('down'); }
       return;
@@ -10831,7 +10836,7 @@
     let detail, upd, jobs, sec;
     try {
       [detail, upd, jobs, sec] = await Promise.all([api(`devices/${id}`), api(`devices/${id}/updates`), api(`devices/${id}/commands`),
-        api(`devices/${id}/security`).catch(() => null)]);
+        api(`devices/${id}/security`).catch(() => null), sharedData]);
     } catch {
       page.replaceChildren(el('div', { class: 'card' }, el('div', { class: 'empty-state' }, icon('monitor'), el('strong', {}, 'This PC isn\'t here any more'),
         el('span', {}, 'It may have been removed.'), el('a', { href: '#devices', class: 'btn small' }, 'Back to devices'))));
