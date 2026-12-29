@@ -100,7 +100,11 @@ jobs:
           ! otool -L out/mac-agent/devicehaven-agent | tail -n +2 | grep -Ev '^[[:space:]]+(/usr/lib/|/System/)' || { echo "Needs a library macOS doesn't have"; exit 1; }
 
       - name: Tests on a Mac
-        run: dotnet test tests/DeviceHaven.Server.Tests --filter "FullyQualifiedName~LinuxAgentMac" --nologo
+        run: |
+          dotnet build tests/DeviceHaven.Server.Tests --nologo -v q
+          # As root, like the agent: its shell starts in root's own folder.
+          sudo env "PATH=$PATH" "DOTNET_ROOT=$DOTNET_ROOT" dotnet test tests/DeviceHaven.Server.Tests --no-build --filter "FullyQualifiedName~LinuxAgentMac" --nologo
+          sudo chown -R "$(id -u):$(id -g)" tests
 
       - name: Install test (one command, inventory, tools, scripts, message, update in place, uninstall)
         run: bash .github/workflows/mac-install-test.sh
