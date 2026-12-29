@@ -255,7 +255,14 @@ public sealed class ToolsAndCatalogTests : IDisposable
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var id = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("commandId").GetGuid();
             await CycleAsync(agent.Worker);
-            return await CommandAsync(id);
+            var command = await CommandAsync(id);
+            // On a busy computer the tool's own task can take longer than one cycle.
+            for (var i = 0; i < 50 && command.Status is not ("done" or "failed"); i++)
+            {
+                await CycleAsync(agent.Worker);
+                command = await CommandAsync(id);
+            }
+            return command;
         }
 
         var processes = await ToolAsync(new { kind = "system.processes" });

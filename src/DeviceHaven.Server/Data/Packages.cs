@@ -217,7 +217,7 @@ public sealed partial class Store
         var payload = JsonSerializer.Serialize(ToPayload(package), ProtocolJson.Default.PackagePayload);
         var kind = install ? CommandKinds.InstallPackage : CommandKinds.UninstallPackage;
         var count = 0;
-        foreach (var device in deviceIds)
+        foreach (var device in OnlyWindows(deviceIds))
         {
             var commandId = CreateCommand(device, kind, payload, actor, expiresAt: expiresAt);
             RecordDeployment(package, device, install ? "install" : "uninstall", commandId);

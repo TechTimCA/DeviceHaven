@@ -109,12 +109,13 @@ public sealed partial class Store
     }
 
     /// <summary>Queues an install or removal of catalog apps on each PC. Returns how many PCs got a job.</summary>
+    // (winget, MSI and EXE installs: other computers are left out.)
     public int QueueAppJob(string kind, IReadOnlyList<CatalogEntry> apps, IReadOnlyList<Guid> deviceIds, string actor, string? requestedBy = null)
     {
         var payload = JsonSerializer.Serialize(new AppsPayload(apps.Select(a => new CatalogApp(a.Id, a.Name)).ToList(), requestedBy), ProtocolJson.Default.AppsPayload);
         var count = 0;
         var action = kind == CommandKinds.UninstallApps ? "uninstall" : "install";
-        foreach (var device in deviceIds)
+        foreach (var device in OnlyWindows(deviceIds))
         {
             var commandId = CreateCommand(device, kind, payload, actor);
             foreach (var app in apps)
@@ -125,6 +126,13 @@ public sealed partial class Store
             count++;
         }
         return count;
+    }
+
+    /// <summary>The app library and your own installers are for Windows, so nothing is ever sent to a Mac or a Linux computer.</summary>
+    private List<Guid> OnlyWindows(IReadOnlyList<Guid> deviceIds)
+    {
+        var others = Unscoped(ListDevices).Where(d => d.Platform != AgentPlatforms.Windows).Select(d => d.Id).ToHashSet();
+        return deviceIds.Where(d => !others.Contains(d)).ToList();
     }
 
     /// <summary>

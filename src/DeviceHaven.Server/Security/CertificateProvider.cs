@@ -42,7 +42,9 @@ public sealed class CertificateProvider
     internal static void Check(string directory, IDataProtectionProvider keys)
     {
         var password = keys.CreateProtector(Purpose).Unprotect(File.ReadAllText(Path.Combine(directory, PasswordFile)));
-        using var certificate = X509CertificateLoader.LoadPkcs12FromFile(Path.Combine(directory, CertFile), password, X509KeyStorageFlags.EphemeralKeySet);
+        using var certificate = X509CertificateLoader.LoadPkcs12FromFile(Path.Combine(directory, CertFile), password,
+            // macOS can't load a key without its keychain (only used when developing there).
+            OperatingSystem.IsMacOS() ? X509KeyStorageFlags.DefaultKeySet : X509KeyStorageFlags.EphemeralKeySet);
         if (!certificate.HasPrivateKey) throw new CryptographicException("The certificate has no private key.");
     }
 

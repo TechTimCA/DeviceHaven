@@ -21,7 +21,7 @@ public sealed class RolloutMonitor(Store store, AgentPackage package, LiveHub li
 
     public async Task RunOnceAsync(CancellationToken ct)
     {
-        if (package.Current is { } offer && store.GetAgentUpdateMode() == AgentUpdateModes.Staged) store.AgentRollout(offer.Version, package.LinuxRuntimes.Count > 0);
+        if (package.Current is { } offer && store.GetAgentUpdateMode() == AgentUpdateModes.Staged) store.AgentRollout(offer.Version, package.Platforms);
         var tick = store.CheckRollouts();
         foreach (var id in tick.Wake) live.Wake(id);
         foreach (var r in tick.Paused)

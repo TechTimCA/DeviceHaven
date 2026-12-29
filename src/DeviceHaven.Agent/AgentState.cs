@@ -247,7 +247,7 @@ public sealed class AgentStore
         if (OperatingSystem.IsWindows())
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DeviceHaven", "Agent");
         if (Environment.IsPrivilegedProcess && OperatingSystem.IsLinux()) return LinuxDataDirectory;
-        if (Environment.IsPrivilegedProcess && OperatingSystem.IsMacOS()) return "/Library/Application Support/DeviceHaven/Agent";
+        if (Environment.IsPrivilegedProcess && OperatingSystem.IsMacOS()) return Mac.MacSetup.DataDirectory;
         return Path.Combine(AppContext.BaseDirectory, "agent-data");
     }
 

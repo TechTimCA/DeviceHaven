@@ -13,6 +13,7 @@
 <!-- Icons: Lucide (ISC licence), https://lucide.dev -->
 <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
 <symbol id="i-layout-dashboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1" /> <rect width="7" height="5" x="14" y="3" rx="1" /> <rect width="7" height="9" x="14" y="12" rx="1" /> <rect width="7" height="5" x="3" y="16" rx="1" /></symbol>
+<symbol id="i-laptop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="12" x="3" y="4" rx="2" /> <path d="M2 20h20" /></symbol>
 <symbol id="i-monitor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2" /> <line x1="8" x2="16" y1="21" y2="21" /> <line x1="12" x2="12" y1="17" y2="21" /></symbol>
 <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" /> <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" /> <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" /></symbol>
 <symbol id="i-shield-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /> <path d="m9 12 2 2 4-4" /></symbol>
@@ -533,7 +534,7 @@
       <!-- Add devices -->
       <section id="view-add" class="view" hidden>
         <div class="page-head">
-          <div><h1>Add devices</h1><p>Create an enrolment code, then install the agent with it: the MSI on Windows PCs, one command on Linux computers.</p></div>
+          <div><h1>Add devices</h1><p>Create an enrolment code, then install the agent with it: the MSI on Windows PCs, one command on Macs and Linux computers.</p></div>
         </div>
         <div class="grid2">
           <form class="card pad" id="code-form">
@@ -557,7 +558,7 @@
           </form>
 
           <div class="card pad" id="code-wait">
-            <div><h2>2. Install the agent</h2><p class="muted small">The install commands appear here once you've made a code. Run one in an admin PowerShell on each PC or a terminal on each Linux computer, or push it with your own tools.</p></div>
+            <div><h2>2. Install the agent</h2><p class="muted small">The install commands appear here once you've made a code. Run one in an admin PowerShell on each PC or a terminal on each Mac or Linux computer, or push it with your own tools.</p></div>
             <div class="empty-state"><svg class="i"><use href="#i-key-round"/></svg><span>No code yet</span></div>
           </div>
 
@@ -598,6 +599,24 @@
                 <li>Works on Ubuntu, Debian, Raspberry Pi OS, Fedora, Rocky, Alma, Arch, openSUSE, Alpine and Proxmox: 64-bit Intel, AMD and ARM, with systemd or OpenRC.</li>
                 <li>Works as root (a Proxmox shell, or <code>pct enter</code> for a container) and as a normal user with sudo: the command uses sudo only where there is one.</li>
                 <li>No curl yet? <code>sudo apt install curl</code>, <code>sudo dnf install curl</code> or <code>apk add curl</code>.</li>
+                <li>To take it off again: <code>sudo devicehaven-agent uninstall</code>.</li>
+              </ul>
+            </div>
+
+            <div id="r-mac" class="d-section" hidden>
+              <h3><svg class="i"><use href="#i-laptop"/></svg> Macs</h3>
+              <p class="muted small">Paste this in Terminal on the Mac, press Return, and type the Mac's password when it asks (nothing shows while you type). It downloads the agent from this server only, checks it, and starts it with the Mac.</p>
+              <pre id="r-cmd-mac"></pre>
+              <div><button type="button" class="btn small" id="copy-cmd-mac"><svg class="i"><use href="#i-copy"/></svg>Copy command</button></div>
+              <div id="r-mac-net" hidden>
+                <p class="muted small">From another home, over the internet:</p>
+                <pre id="r-cmd-mac-net"></pre>
+                <div><button type="button" class="btn small" id="copy-cmd-mac-net"><svg class="i"><use href="#i-copy"/></svg>Copy command</button></div>
+              </div>
+              <ul class="muted small tight">
+                <li>Needs Apple silicon (M1 or newer) and macOS 14 Sonoma or newer.</li>
+                <li>macOS says that DeviceHaven can run in the background: that's the agent.</li>
+                <li>If a file listing or a script can't read Desktop, Documents or Downloads, give <code>/Library/DeviceHaven/devicehaven-agent</code> Full Disk Access in System Settings, Privacy &amp; Security.</li>
                 <li>To take it off again: <code>sudo devicehaven-agent uninstall</code>.</li>
               </ul>
             </div>
@@ -1104,6 +1123,7 @@
               <label class="check"><input type="checkbox" data-kind="drive_problem"> A drive may be failing (health warning, worn out, or read errors)</label>
               <label class="check"><input type="checkbox" data-kind="defender_off"> Virus protection off</label>
               <label class="check"><input type="checkbox" data-kind="bitlocker_off"> BitLocker off on the main drive</label>
+              <label class="check"><input type="checkbox" data-kind="filevault_off"> FileVault off on a Mac</label>
               <label class="check"><input type="checkbox" data-kind="battery_worn"> Laptop battery holds less than 60% of its original charge</label>
               <label class="check"><input type="checkbox" data-kind="update_failed"> An approved update failed to install</label>
               <label class="check"><input type="checkbox" data-kind="restart_overdue"> Restart overdue</label>

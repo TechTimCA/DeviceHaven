@@ -83,8 +83,8 @@ public sealed class Scheduler(Store store, WakeService wake, PackageFiles files,
                 if (!Guid.TryParse(job.ItemId, out var packageId) || store.GetPackage(packageId) is not { } package || !File.Exists(files.PathFor(packageId)))
                     return "Not run: its package has been deleted.";
                 var install = job.Kind == ScheduleKinds.InstallPackage;
-                store.QueuePackageJob(package, install, pcs.Select(p => p.Id).ToList(), actor, expires);
-                return $"{(install ? "Installing" : "Removing")} {package.Name} {package.Version} on {pcs.Count} PC(s).";
+                var sent = store.QueuePackageJob(package, install, pcs.Select(p => p.Id).ToList(), actor, expires);
+                return $"{(install ? "Installing" : "Removing")} {package.Name} {package.Version} on {sent} PC(s).";
             }
             case ScheduleKinds.Restart:
             {

@@ -129,7 +129,7 @@ public static class AgentEndpoints
             if (package.For(runtime) is not { } offer || offer.Version != version) return Results.NotFound();
             return string.IsNullOrEmpty(runtime)
                 ? Results.File(package.FilePath, "application/x-msi", AgentPackage.FileName)
-                : Results.File(package.LinuxFilePath(runtime)!, "application/octet-stream", AgentPackage.LinuxFileName);
+                : Results.File(package.ProgramPath(runtime)!, "application/octet-stream", AgentPackage.ProgramFileName);
         });
 
         // Linux: the install script and the agent it downloads. Open to anyone, like the Windows installer you copy
@@ -139,17 +139,27 @@ public static class AgentEndpoints
             var runtimes = package.LinuxRuntimes;
             if (runtimes.Count == 0) return Results.Text("echo 'DeviceHaven: this server has no Linux agent yet. Update the server.' >&2; exit 1\n", "text/x-shellscript", statusCode: 404);
             var server = LinuxInstallScript.ServerFrom(http.Request) ?? addresses.HomeUrl;
-            var script = LinuxInstallScript.Build(server, certs.Fingerprint, certs.PublicKeyPin, package.Linux(runtimes[0])!.Version,
-                runtimes.ToDictionary(r => r, r => package.Linux(r)!.Sha256));
+            var script = LinuxInstallScript.Build(server, certs.Fingerprint, certs.PublicKeyPin, package.Program(runtimes[0])!.Version,
+                runtimes.ToDictionary(r => r, r => package.Program(r)!.Sha256));
+            if (script is null) return Results.Text("echo 'DeviceHaven: the server address looks wrong.' >&2; exit 1\n", "text/x-shellscript", statusCode: 400);
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Text(script, "text/x-shellscript");
+        });
+
+        // The same for Macs with Apple silicon.
+        agent.MapGet("/install/macos.sh", (HttpContext http, AgentPackage package, Security.CertificateProvider certs, ServerAddresses addresses) =>
+        {
+            if (package.Program(AgentRuntimes.MacArm64) is not { } mac) return Results.Text("echo 'DeviceHaven: this server has no Mac agent yet. Update the server.' >&2; exit 1\n", "text/x-shellscript", statusCode: 404);
+            var script = MacInstallScript.Build(LinuxInstallScript.ServerFrom(http.Request) ?? addresses.HomeUrl, certs.Fingerprint, certs.PublicKeyPin, mac.Version, mac.Sha256);
             if (script is null) return Results.Text("echo 'DeviceHaven: the server address looks wrong.' >&2; exit 1\n", "text/x-shellscript", statusCode: 400);
             http.Response.Headers.CacheControl = "no-store";
             return Results.Text(script, "text/x-shellscript");
         });
 
         agent.MapGet("/install/{runtime}", (string runtime, AgentPackage package) =>
-            package.Linux(runtime) is null
+            package.Program(runtime) is null
                 ? Results.NotFound()
-                : Results.File(package.LinuxFilePath(runtime)!, "application/octet-stream", AgentPackage.LinuxFileName));
+                : Results.File(package.ProgramPath(runtime)!, "application/octet-stream", AgentPackage.ProgramFileName));
 
         ImagingEndpoints.MapImagingAgent(agent);
         DiscoveryEndpoints.MapDiscoveryAgent(agent);

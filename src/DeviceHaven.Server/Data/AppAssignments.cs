@@ -278,7 +278,7 @@ public sealed partial class Store
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, hostname, COALESCE(group_id, 1), inventory_at, inventory_json FROM devices WHERE id = $d AND revoked = 0";
+        cmd.CommandText = "SELECT id, hostname, COALESCE(group_id, 1), inventory_at, inventory_json FROM devices WHERE id = $d AND revoked = 0 AND " + WindowsOnly;
         cmd.Parameters.AddWithValue("$d", deviceId.ToString());
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;

@@ -226,7 +226,7 @@ public sealed partial class Store
                 // The ones seen most recently are the likeliest to take it soon and say how it went.
                 var recent = devices.OrderByDescending(d => d.LastSeen).ThenBy(d => d.Id).ToList();
                 first = recent.Take(Math.Max(1, devices.Count / 10)).ToList();
-                // Windows and Linux agents are different programs: with room for it, test one of each.
+                // Windows, Linux and Mac agents are different programs: with room for it, test one of each.
                 if (kind == RolloutKinds.Agent && devices.Count > 2)
                     first.AddRange(recent.Where(d => first.All(f => f.Platform != d.Platform)).GroupBy(d => d.Platform).Select(g => g.First()).ToList());
             }
@@ -259,23 +259,23 @@ public sealed partial class Store
     // ---------- Agent updates ----------
 
     /// <summary>Whether it's this device's turn for the agent version the server carries. Starts the version's rollout the first time.</summary>
-    public bool AgentRolloutTurn(string version, Guid deviceId, bool linuxToo)
+    public bool AgentRolloutTurn(string version, Guid deviceId, IReadOnlyCollection<string> platforms)
     {
-        if (AgentRollout(version, linuxToo) is not { } r || !r.Live) return true;
+        if (AgentRollout(version, platforms) is not { } r || !r.Live) return true;
         if (!RolloutTurn(r, RolloutDevices(r.Id, deviceId).FirstOrDefault())) return false;
         MarkOffered(r.Id, deviceId);
         return true;
     }
 
     /// <summary>The rollout for an agent version, started now if there isn't one. Null: too few devices for one.</summary>
-    public Rollout? AgentRollout(string version, bool linuxToo)
+    public Rollout? AgentRollout(string version, IReadOnlyCollection<string> platforms)
     {
         lock (_rolloutLock)
         {
             if (ReadRollouts("WHERE kind = 'agent' AND subject = $v ORDER BY id DESC LIMIT 1", ("$v", version)).FirstOrDefault() is { } known) return known;
             var older = LiveRollouts(RolloutKinds.Agent).FirstOrDefault();
             var behind = Unscoped(ListDevices).Where(d => !d.Revoked && AgentUpdateOffer.IsNewer(version, d.AgentVersion)
-                && (d.Platform == AgentPlatforms.Windows || (linuxToo && d.Platform == AgentPlatforms.Linux))).Select(d => d.Id).ToList();
+                && platforms.Contains(d.Platform)).Select(d => d.Id).ToList();
             return StartRollout(RolloutKinds.Agent, version, $"Agent {version}", version, behind, "DeviceHaven", keep: older);
         }
     }
@@ -286,7 +286,7 @@ public sealed partial class Store
     internal HashSet<Guid> RequiredOn(string appKey)
     {
         var resolver = AppResolver();
-        return Unscoped(ListDevices).Where(d => !d.Revoked && resolver.For(appKey, d.Id, d.GroupId)?.Intent == AppIntents.Required).Select(d => d.Id).ToHashSet();
+        return Unscoped(ListDevices).Where(d => !d.Revoked && d.Platform == AgentPlatforms.Windows && resolver.For(appKey, d.Id, d.GroupId)?.Intent == AppIntents.Required).Select(d => d.Id).ToHashSet();
     }
 
     /// <summary>

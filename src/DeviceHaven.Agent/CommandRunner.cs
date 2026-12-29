@@ -482,7 +482,7 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             case CommandKinds.ShellStart:
             {
                 if (Refused() is { } refused) return refused with { Id = command.Id };
-                if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return new CommandResult(command.Id, false, "The shell isn't available on this operating system yet.", now);
+                if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return new CommandResult(command.Id, false, "The shell isn't available on this operating system yet.", now);
                 var payload = Parse(command, ProtocolJson.Default.ShellPayload);
                 return await ShellHost.ForAgent(store, log).RunAsync(command, payload, ct).ConfigureAwait(false);
             }
@@ -539,7 +539,8 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
             var planned = s.Restart is { Initiated: false, ScheduledFor: { } at } && at <= deadline ? at : (DateTimeOffset?)null;
             s.Restart = new RestartState { RequestedAt = DateTimeOffset.UtcNow, Deadline = deadline, Reason = reason, ScheduledFor = planned, ForceAtDeadline = force };
             s.Notify(NotificationKinds.Restart, "Restart needed",
-                $"{reason} Pick a time that suits you before {deadline.ToLocalTime():ddd h:mm tt}, or restart now.");
+                OperatingSystem.IsWindows() ? $"{reason} Pick a time that suits you before {deadline.ToLocalTime():ddd h:mm tt}, or restart now."
+                    : $"{reason} Restart when it suits you before {deadline.ToLocalTime():ddd h:mm tt}.{(force ? " After that it restarts by itself." : "")}");
         });
     }
 

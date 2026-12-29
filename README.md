@@ -46,6 +46,10 @@ on your own network: there is no cloud service, no account and no tracking.
 - **USB installs**: download a ready-to-copy USB drive for any image. It starts DeviceHaven's own installer, which shows the PC's disks (and asks before erasing a PC it already installed), then the PC enrols itself into the group you chose.
 - **Network installs**: switch on network boot and PCs start from the network (UEFI, PXE) into the DeviceHaven installer. It shows a code; you approve it, pick the image and disk, and the PC installs and enrols itself. Pre-staged PCs (by serial number or network address) install by themselves with their own name and group.
 - **Image versions**: earlier builds kept to go back to, monthly rebuilds after Patch Tuesday, capturing a reference PC set up by hand, and reinstalling Windows on a PC while keeping people's files.
+- **Macs with Apple silicon (first version)**: one command in Terminal installs the agent on macOS 14 or newer.
+  The console shows the hardware, storage, battery, apps and macOS version, checks FileVault, the firewall, Gatekeeper
+  and System Integrity Protection, and gives you a remote shell, files, scripts, messages and restarts. macOS updates,
+  Mac apps and remote screen aren't there yet.
 - **Server on Windows or Linux**: an MSI for Windows, or a `.deb` for Debian/Ubuntu and Proxmox LXC containers.
 - **Audit log** that can only be added to, never edited or deleted.
 

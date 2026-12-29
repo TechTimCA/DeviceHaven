@@ -35,16 +35,16 @@ public sealed class BashShell(ILogger log) : IShellProcess
             StandardInputEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
-            WorkingDirectory = Directory.Exists("/root") ? "/root" : "/",
+            WorkingDirectory = Directory.Exists(UnixScripts.Home) ? UnixScripts.Home : "/",
         };
         if (bash is not null) { psi.ArgumentList.Add("--noprofile"); psi.ArgumentList.Add("--norc"); }
-        psi.Environment["HOME"] = "/root";
-        psi.Environment["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+        psi.Environment["HOME"] = UnixScripts.Home;
+        psi.Environment["PATH"] = UnixScripts.SearchPath;
         psi.Environment["TERM"] = "dumb";
         psi.Environment["PAGER"] = "cat";
         psi.Environment["SYSTEMD_PAGER"] = "";
         psi.Environment["DEBIAN_FRONTEND"] = "noninteractive";
-        psi.Environment["LANG"] = "C.UTF-8";
+        psi.Environment["LANG"] = OperatingSystem.IsMacOS() ? "en_US.UTF-8" : "C.UTF-8";
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         process.OutputDataReceived += (_, e) =>
         {
@@ -69,11 +69,20 @@ public sealed class BashShell(ILogger log) : IShellProcess
 
     public void Run(string text)
     {
-        var end = "DH_END_" + Guid.NewGuid().ToString("N");
         var body = text.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n');
+        if (OperatingSystem.IsMacOS())
+        {
+            Write(Encoded(body) + "\n" + PrintMarker());
+            return;
+        }
+        var end = "DH_END_" + Guid.NewGuid().ToString("N");
         // </dev/null: a command waiting for typed input gets none, instead of reading the next command.
         Write($"eval \"$(cat <<'{end}'\n{body}\n{end}\n)\" </dev/null\n{PrintMarker()}");
     }
+
+    /// <summary>The Mac's bash is 3.2, which trips over a lone quote in a here-document inside $( ), so the command goes over as base64.</summary>
+    public static string Encoded(string body) =>
+        $"eval \"$(printf %s '{Convert.ToBase64String(Encoding.UTF8.GetBytes(body))}' | base64 --decode)\" </dev/null";
 
     private void Write(string text)
     {

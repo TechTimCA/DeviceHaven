@@ -242,12 +242,15 @@ public sealed partial class Store
                 .OrderBy(p => p.Name.Length).FirstOrDefault();
     }
 
-    /// <summary>Each enrolled PC with what's installed on it, read once per request.</summary>
+    private const string WindowsOnly = "COALESCE(platform, CASE WHEN os_name LIKE 'mac%' THEN 'macos' ELSE 'windows' END) = 'windows'";
+
+    /// <summary>Each enrolled Windows PC with what's installed on it, read once per request.</summary>
     private IReadOnlyList<PcFacts> AppPcs()
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, hostname, COALESCE(group_id, 1), last_seen, inventory_json FROM devices WHERE revoked = 0";
+        cmd.CommandText = "SELECT id, hostname, COALESCE(group_id, 1), last_seen, inventory_json FROM devices WHERE revoked = 0 AND "
+            + WindowsOnly;
         using var r = cmd.ExecuteReader();
         var list = new List<PcFacts>();
         while (r.Read())

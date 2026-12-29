@@ -55,6 +55,9 @@
     return `${name} ${kindNames2[d.kind]?.toLowerCase() ?? d.kind}`;
   }
 
+  const isWindowsPc = (d) => platformOf(d) === 'windows';
+  const platformIcon = (d) => (platformOf(d) === 'linux' ? 'server' : platformOf(d) === 'macos' && d?.kind !== 'desktop' && d?.kind !== 'vm' ? 'laptop' : 'monitor');
+
   function el(tag, props = {}, ...children) {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -480,7 +483,7 @@
     const pages = Object.entries(titles).filter(([k, v]) => k !== 'device' && k !== 'gpo' && k !== 'app' && k !== 'ring' && v.toLowerCase().includes(t)).slice(0, 4);
     box.replaceChildren(
       ...(devices.length ? [el('div', { class: 'pop-label' }, 'Devices'), ...devices.map((d) => el('a', { class: 'pop-item', href: `#device/${d.id}`, role: 'option' },
-        icon(platformOf(d) === 'linux' ? 'server' : 'monitor'), d.hostname, el('span', { class: 'sub' }, isOnline(d) ? 'Online' : `Seen ${ago(d.lastSeen).toLowerCase()}`)))] : []),
+        icon(platformIcon(d)), d.hostname, el('span', { class: 'sub' }, isOnline(d) ? 'Online' : `Seen ${ago(d.lastSeen).toLowerCase()}`)))] : []),
       ...(pages.length ? [el('div', { class: 'pop-label' }, 'Pages'), ...pages.map(([k, v]) => el('a', { class: 'pop-item', href: `#${k}`, role: 'option' }, icon('chevron-right'), v))] : []),
       ...(devices.length || pages.length ? [] : [el('div', { class: 'pop-label' }, `Nothing matches "${gs.value.trim()}"`)]));
     box.hidden = false;
@@ -764,7 +767,7 @@
 
   const deviceColumns = [
     { key: 'name', label: 'Name', fixed: true, text: (d) => d.hostname, sort: (d) => d.hostname,
-      cell: (d) => el('div', { class: 'dev-name' }, el('span', { class: 'os', title: platformText(d) }, icon(platformOf(d) === 'linux' ? 'server' : 'monitor')),
+      cell: (d) => el('div', { class: 'dev-name' }, el('span', { class: 'os', title: platformText(d) }, icon(platformIcon(d))),
         el('div', {}, el('a', { class: 'name', href: `#device/${d.id}` }, d.hostname),
           ...(assetOf(d.id)?.tags ?? []).slice(0, 3).map((t) => el('span', { class: 'pill tag' }, t)),
           el('span', { class: 'sub-line' }, [d.osName, assetOf(d.id)?.assignedTo].filter(Boolean).join(', ')))) },
@@ -1701,7 +1704,7 @@
       listCell(b.missing),
       el('td', {}, el('strong', { class: `why ${BEHIND_REASONS[b.reason]?.bar ?? ''}` }, b.why), el('span', { class: 'sub-line' }, b.detail)),
       el('td', { class: 'nowrap', title: b.since ? new Date(b.since).toLocaleString() : null }, howLong(b.since)),
-      el('td', { class: 'row-links' }, !can || !b.fix ? '' : b.fix === 'approve' ? (platformOf(state.devices.find((d) => d.id === b.id) ?? {}) === 'linux'
+      el('td', { class: 'row-links' }, !can || !b.fix ? '' : b.fix === 'approve' ? (!isWindowsPc(state.devices.find((d) => d.id === b.id))
         ? el('a', { href: `#device/${b.id}`, onclick: () => { nextDeviceTab = 'updates'; } }, 'Review it') : el('a', { href: '#quality/approval' }, 'Review it'))
         : el('button', { type: 'button', class: 'link-btn', onclick: async () => { if (await runFix(b.fix, [b.id])) loadBehind(); } }, icon(FIXES[b.fix].icon, 'sm'), FIXES[b.fix].label)))));
     $('behind-empty').hidden = rows.length > 0;
@@ -3278,7 +3281,7 @@
   // ---------- Alerts ----------
 
   const kindNames = {
-    offline: 'PC offline', low_disk: 'Disk almost full', defender_off: 'Virus protection off', bitlocker_off: 'BitLocker off',
+    offline: 'PC offline', low_disk: 'Disk almost full', defender_off: 'Virus protection off', bitlocker_off: 'BitLocker off', filevault_off: 'FileVault off',
     drive_problem: 'Drive may be failing', battery_worn: 'Battery worn', update_failed: 'Update failed', restart_overdue: 'Restart overdue',
     threat_found: 'Threat found', defender_outdated: 'Virus definitions out of date', cpu_high: 'CPU busy', memory_high: 'Memory nearly full', service_failed: 'Service failed',
   };
@@ -3500,7 +3503,8 @@
       linux: linuxSteps(`${name} looks like a Linux computer (it answers on SSH). Install the DeviceHaven agent for Linux on it with an enrolment code.`),
       proxmox: [el('p', {}, `${name} is a Proxmox host (its web console answers on port 8006, at `, el('a', { href: `https://${d.ip}:8006`, target: '_blank', rel: 'noopener' }, `https://${d.ip}:8006`), ').'),
         ...linuxSteps('Install the DeviceHaven agent for Linux in its Shell (Datacenter > the node > Shell). Containers on it each get their own: pct enter <ID>, then the same command.')],
-      apple: [el('p', {}, `${name} looks like an Apple device. Macs will get a DeviceHaven agent of their own; iPhones and iPads can't be managed by DeviceHaven.`)],
+      apple: [el('p', {}, `${name} looks like an Apple device. iPhones and iPads can't be managed by DeviceHaven, but a Mac with Apple silicon (M1 or newer) can.`),
+        el('p', {}, 'Make a code on ', el('strong', {}, 'Add devices'), ', copy the command under Macs, and paste it in Terminal on the Mac.')],
       unknown: [el('p', {}, `DeviceHaven can't tell what ${name} is. If it's a Windows PC, enrol it like any other:`), ...winSteps.slice(1)],
     };
     const body = d.kind === 'windows' ? winSteps : other[d.kind] ?? other.unknown;
@@ -3509,7 +3513,7 @@
       d.mac ? el('div', { class: 'kv' }, el('span', {}, 'MAC'), el('code', {}, d.mac)) : null,
       ...body,
       el('div', { class: 'row-actions left' },
-        ['windows', 'unknown', 'linux', 'proxmox'].includes(d.kind) ? el('button', { type: 'button', class: 'btn primary', onclick: go }, icon('user-plus'), 'Make an enrolment code') : null,
+        ['windows', 'unknown', 'linux', 'proxmox', 'apple'].includes(d.kind) ? el('button', { type: 'button', class: 'btn primary', onclick: go }, icon('user-plus'), 'Make an enrolment code') : null,
         d.status === 'unmanaged' ? el('button', { type: 'button', class: 'btn', onclick: () => { closeDrawer(); discIgnore(d, true); } }, icon('ban'), 'Ignore it') : null,
         el('button', { type: 'button', class: 'btn', onclick: () => closeDrawer() }, 'Close')));
     openDrawer(node, `Enrol ${name}`, { wide: true });
@@ -8449,7 +8453,6 @@
 
   // ---------- Reinstalling and capturing ----------
 
-  const isWindowsPc = (d) => /windows/i.test(d.osName ?? '');
 
   // Both ask for the PC's name to be typed, like resetting does.
   function confirmByName(d, title, explain, okText, onConfirm, extra = null) {
@@ -10002,7 +10005,7 @@
     const out = el('div', { class: 'tools-out' });
     const blocked = d.scriptsAllowed === false;
     const note = blocked
-      ? el('div', { class: 'callout warn' }, icon('circle-alert', 'sm'), platformOf(d) === 'linux' ? 'This computer was installed with --allow-scripts 0, so it refuses scripts and remote tools.' : 'This PC was installed with ALLOWSCRIPTS=0, so it refuses scripts and remote tools. App installs still work.')
+      ? el('div', { class: 'callout warn' }, icon('circle-alert', 'sm'), !isWindowsPc(d) ? 'This computer was installed with --allow-scripts 0, so it refuses scripts and remote tools.' : 'This PC was installed with ALLOWSCRIPTS=0, so it refuses scripts and remote tools. App installs still work.')
       : el('p', { class: 'muted small' }, d.live ? 'Live connection: answers within seconds.' : `Answers at its next check-in (within ${state.settings.checkInSeconds} seconds), or within seconds once its live connection is up.`);
 
     async function run(body, label, render) {
@@ -10048,9 +10051,9 @@
       })), true));
     });
 
-    // Linux has one log (the systemd journal, or syslog), so there's nothing to pick.
-    const logSelect = el('select', { class: 'group-select', 'aria-label': 'Event log', hidden: platformOf(d) === 'linux' ? '' : null },
-      ...(platformOf(d) === 'linux' ? ['System'] : ['System', 'Application', 'Setup', 'Microsoft-Windows-Windows Defender/Operational', 'Microsoft-Windows-WindowsUpdateClient/Operational'])
+    // Linux and Macs have one log, so there's nothing to pick.
+    const logSelect = el('select', { class: 'group-select', 'aria-label': 'Event log', hidden: isWindowsPc(d) ? null : '' },
+      ...(!isWindowsPc(d) ? ['System'] : ['System', 'Application', 'Setup', 'Microsoft-Windows-Windows Defender/Operational', 'Microsoft-Windows-WindowsUpdateClient/Operational'])
         .map((l) => el('option', { value: l }, l.replace('Microsoft-Windows-', '').replace('/Operational', ''))));
     const events = () => run({ kind: 'system.events', log: logSelect.value, hours: 72, errorsOnly: true }, 'Event log', (c) => {
       const list = JSON.parse(c.output || '[]');
@@ -10097,8 +10100,8 @@
         el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: processes }, 'Processes'),
         el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: services }, 'Services'),
         logSelect,
-        el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: events }, platformOf(d) === 'linux' ? 'System log' : 'Event log')),
-      el('div', { class: 'tools-bar' }, ...(platformOf(d) === 'linux' ? [] : [appSelect,   // Linux packages come in a later step
+        el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: events }, !isWindowsPc(d) ? 'System log' : 'Event log')),
+      el('div', { class: 'tools-bar' }, ...(!isWindowsPc(d) ? [] : [appSelect,   // Linux packages and Mac apps come in a later step
         el('button', { type: 'button', class: 'btn small', onclick: () => appJob(false) }, 'Install'),
         el('button', { type: 'button', class: 'btn small', onclick: () => appJob(true) }, 'Remove')]),
         scriptSelect,
@@ -10127,8 +10130,8 @@
   }
 
   function createLive(d) {
-    // Linux computers get bash as root, Windows PCs PowerShell as SYSTEM.
-    const lin = platformOf(d) === 'linux';
+    // Linux computers and Macs get bash as root, Windows PCs PowerShell as SYSTEM.
+    const lin = !isWindowsPc(d);
     const sh = lin ? 'Bash' : 'PowerShell', who = lin ? 'root' : 'SYSTEM', ps = (cwd = '') => lin ? `${cwd || '~'} #` : `PS ${cwd}>`;
     const l = { id: d.id, hostname: d.hostname, ws: null, busy: false, cwd: '', nextId: 1, pending: new Map(), downloads: new Map(), history: [], at: 0, path: null, listing: null };
     const status = el('span', { class: 'conn off' }, 'Not connected');
@@ -10147,7 +10150,7 @@
       term);
 
     // Files
-    const pathBox = el('input', { type: 'text', spellcheck: 'false', 'aria-label': 'Folder', placeholder: lin ? '/home' : 'C:\\Users' });
+    const pathBox = el('input', { type: 'text', spellcheck: 'false', 'aria-label': 'Folder', placeholder: platformOf(d) === 'macos' ? '/Users' : lin ? '/home' : 'C:\\Users' });
     const fileRows = el('tbody');
     const fileTable = el('div', { class: 'table-wrap bordered files' }, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Name'), el('th', {}, 'Size'), el('th', {}, 'Modified'), el('th', {}, ''))), fileRows));
     const transfers = el('div', { class: 'transfers' });
@@ -10843,8 +10846,8 @@
 
     // Header
     const probs = problemsFor(d.id);
-    // Linux computers have no remote screen yet: their main button opens the shell.
-    const remoteBtn = admin && platformOf(d) === 'linux'
+    // Linux computers and Macs have no remote screen yet: their main button opens the shell.
+    const remoteBtn = admin && !isWindowsPc(d)
       ? el('button', { type: 'button', class: 'btn primary', onclick: () => openLive(d, 'term') }, icon('square-terminal'), 'Open Bash')
       : admin ? el('div', { class: 'btn-group' },
       el('button', { type: 'button', class: 'btn primary', onclick: () => openRemote(d, false) }, icon('screen-share'), 'Remote screen'),
@@ -10863,7 +10866,7 @@
           ...(warrantyState(assetOf(d.id))?.cls === 'ok' || !warrantyState(assetOf(d.id)) ? [] : [el('span', { class: `pill ${warrantyState(assetOf(d.id)).cls}` }, warrantyState(assetOf(d.id)).text)]),
           ...probs.map((p) => el('span', { class: 'pill warn', title: p.message }, kindNames[p.kind] ?? p.title))),
         el('div', { class: 'dev-meta' },
-          el('span', {}, icon(platformOf(d) === 'linux' ? 'server' : 'monitor'), inv ? `${inv.osName}${inv.osBuild ? ` (${inv.osBuild})` : ''}` : d.osName),
+          el('span', {}, icon(platformIcon(d)), inv ? `${inv.osName}${inv.osBuild ? ` (${inv.osBuild})` : ''}` : d.osName),
           platformOf(d) !== 'windows' ? el('span', { class: 'pill', title: 'Kind of computer' }, platformText(d)) : null,
           inv?.manufacturer || inv?.model ? el('span', {}, icon('cpu'), [inv.manufacturer, inv.model].filter(Boolean).join(' ')) : null,
           assetOf(d.id)?.assignedTo ? el('span', { title: 'Assigned to' }, icon('user'), assetOf(d.id).assignedTo) : inv?.loggedOnUser ? el('span', { title: 'Signed in' }, icon('user'), inv.loggedOnUser) : null,
@@ -10876,8 +10879,8 @@
         moreMenu((b) => [
           admin ? { label: 'Send message', icon: 'message-square', onclick: () => openMessage([d.id]) } : null,
           admin ? { label: 'Restart', icon: 'rotate-ccw', onclick: () => openRestart([d.id]) } : null,
-          admin ? { label: 'Install an app', icon: 'download', onclick: () => openAppJob([d.id]) } : null,
-          admin ? { label: platformOf(d) === 'linux' ? 'Open Bash' : 'Open PowerShell', icon: 'square-terminal', onclick: () => openLive(d, 'term') } : null,
+          admin && isWindowsPc(d) ? { label: 'Install an app', icon: 'download', onclick: () => openAppJob([d.id]) } : null,
+          admin ? { label: !isWindowsPc(d) ? 'Open Bash' : 'Open PowerShell', icon: 'square-terminal', onclick: () => openLive(d, 'term') } : null,
           admin ? { label: 'Browse files', icon: 'hard-drive', onclick: () => openLive(d, 'files') } : null,
           admin ? { label: 'Run a saved script', icon: 'play', onclick: () => openScript(null, [d.id]) } : null,
           admin && !on ? { label: 'Wake up', icon: 'power', onclick: () => wakeDevices([d.id]) } : null,
@@ -10888,8 +10891,8 @@
           admin ? { label: 'Move to group', icon: 'layers', onclick: () => groupMenu(b, [d.id]) } : null,
           admin ? { label: 'Rename', icon: 'pencil', onclick: () => renameDevice(d) } : null,
           admin ? '-' : null,
-          admin ? { label: 'Give admin rights for a while', icon: 'shield', onclick: () => openGrant(d, inv) } : null,
-          admin ? { label: d.lostAt ? 'Lost mode is on' : 'Lost or stolen', icon: 'lock', onclick: () => openLost(d, sec) } : null,
+          admin && isWindowsPc(d) ? { label: 'Give admin rights for a while', icon: 'shield', onclick: () => openGrant(d, inv) } : null,
+          admin && isWindowsPc(d) ? { label: d.lostAt ? 'Lost mode is on' : 'Lost or stolen', icon: 'lock', onclick: () => openLost(d, sec) } : null,
           admin && isWindowsPc(d) ? { label: 'Reinstall Windows, keeping files', icon: 'rotate-ccw', onclick: () => openRefresh(d) } : null,
           admin && isWindowsPc(d) ? { label: 'Reinstall with an image (erases the PC)', icon: 'disc-3', onclick: () => openReinstall(d) } : null,
           admin && isWindowsPc(d) ? { label: 'Capture for an image', icon: 'disc-3', onclick: () => openCapture(d) } : null,
@@ -10900,7 +10903,7 @@
     // Tabs
     const apps = inv?.apps ?? [];
     const tabs = [
-      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], ['vulns', factsOf(d.id)?.vulnerabilities ? `Vulnerabilities (${factsOf(d.id).vulnerabilities})` : 'Vulnerabilities'], ['configs', 'Configurations'], ['policy', 'Group Policy'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
+      ['overview', 'Overview'], ['performance', 'Performance'], ['security', 'Security'], platformOf(d) === 'macos' ? null : ['vulns', factsOf(d.id)?.vulnerabilities ? `Vulnerabilities (${factsOf(d.id).vulnerabilities})` : 'Vulnerabilities'], platformOf(d) === 'macos' ? null : ['configs', 'Configurations'], platformOf(d) === 'macos' ? null : ['policy', 'Group Policy'], ['updates', `Updates${upd.updates.length ? ` (${upd.updates.length})` : ''}`],
       ['software', `Software${apps.length ? ` (${apps.length})` : ''}`], ['hardware', 'Hardware'], ['diagnostics', 'Diagnostics'],
       admin ? ['tools', 'Remote tools'] : null, ['activity', 'Activity'],
     ].filter(Boolean);
@@ -10908,11 +10911,11 @@
     const panes = {
       overview: overviewPane(d, inv, detail, probs, upd),
       performance: performancePane(d),
-      security: sec ? (platformOf(d) === 'linux' ? linuxSecurityPane(d, sec, inv) : securityPane(d, sec)) : el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The security report couldn\'t be loaded.')),
+      security: sec ? (platformOf(d) === 'macos' ? macSecurityPane(d, sec, inv) : platformOf(d) === 'linux' ? linuxSecurityPane(d, sec, inv) : securityPane(d, sec)) : el('div', { class: 'card' }, el('p', { class: 'empty' }, 'The security report couldn\'t be loaded.')),
       configs: deviceConfigsPane(d),
       policy: devicePolicyPane(d),
       vulns: deviceVulnsPane(d),
-      updates: platformOf(d) === 'linux' ? linuxUpdatesPane(d, upd) : updatesPane(d, upd),
+      updates: platformOf(d) === 'macos' ? macUpdatesPane(d, inv) : platformOf(d) === 'linux' ? linuxUpdatesPane(d, upd) : updatesPane(d, upd),
       software: softwarePane(inv),
       hardware: hardwarePane(inv),
       diagnostics: diagnosticsPane(d),
@@ -10949,7 +10952,7 @@
       fact('Processor', inv ? `${inv.cpuName ?? 'Unknown'} (${inv.cpuCores} threads)` : null),
       fact('Memory', inv ? bytes(inv.totalMemoryBytes) : null),
       fact('Signed-in user', inv?.loggedOnUser ?? (inv ? 'Nobody' : null)),
-      platformOf(d) === 'linux' ? null : fact('Virus protection', inv?.defenderRealTimeOn == null ? 'Unknown or another product' : inv.defenderRealTimeOn ? 'Defender on' : el('span', { class: 'bad' }, 'Defender real-time protection off')),
+      platformOf(d) === 'macos' ? fact('FileVault', macFileVault(inv)) : !isWindowsPc(d) ? null : fact('Virus protection', inv?.defenderRealTimeOn == null ? 'Unknown or another product' : inv.defenderRealTimeOn ? 'Defender on' : el('span', { class: 'bad' }, 'Defender real-time protection off')),
       fact('IP address', d.primaryIp ?? inv?.primaryIpv4),
       fact('Connected from', d.lastIp),
       fact('Agent version', d.agentVersion),
@@ -11047,6 +11050,42 @@
             } }, icon('refresh-cw'), 'Change now') : null) : null)));
     parts.splice(1, 0, defenderCard(d));
     return el('div', {}, ...parts);
+  }
+
+  function macFileVault(inv) {
+    const x = inv?.mac;
+    return x?.fileVault == null ? 'Not known' : x.fileVault ? 'On' : el('span', { class: 'bad' }, x.fileVaultNote ? `Off (${x.fileVaultNote})` : 'Off');
+  }
+
+  /** What the security checks say about a Mac. */
+  function macSecurityPane(d, r, inv) {
+    const x = inv?.mac;
+    const checks = r.checks.filter((c) => c.passed !== null).sort((a, b) => a.passed - b.passed);
+    const says = (v, yes, no) => (v == null ? 'Not known' : v ? yes : no);
+    return el('div', {},
+      cardWith('Security checks', !x ? 'Not reported yet.' : r.score == null ? 'Too little to score here.' : `Score ${r.score} out of 100.`,
+        checks.length ? el('ul', { class: 'checklist' }, ...checks.map((c) => el('li', { class: c.passed ? 'ok' : 'bad' }, el('span', {}, c.title), c.passed ? null : el('small', { class: 'muted' }, c.fix))))
+          : el('p', { class: 'empty' }, 'Nothing reported yet.')),
+      x ? cardWith('This Mac', 'As macOS reports it. DeviceHaven only reads these in this version.', el('div', { class: 'facts' },
+        fact('FileVault', macFileVault(inv)),
+        fact('Firewall', says(x.firewallOn, 'On', 'Off')),
+        fact('Gatekeeper', says(x.gatekeeper, 'On', 'Off')),
+        fact('System Integrity Protection', says(x.sip, 'On', 'Off')),
+        fact('Security fixes by themselves', says(x.securityUpdates, 'On', 'Off')),
+        fact('macOS updates by themselves', says(x.systemUpdates, 'On', 'Off')),
+        fact('Remote Login (SSH)', says(x.sshOn, 'On', 'Off')),
+        fact('Screen Sharing', says(x.screenSharingOn, 'On', 'Off')),
+        fact('Administrators', x.admins?.length ? x.admins.join(', ') : 'Not known'))) : null);
+  }
+
+  /** Macs report their version; installing updates on them comes in a later release. */
+  function macUpdatesPane(d, inv) {
+    const says = (v) => (v == null ? 'Not known' : v ? 'On' : 'Off');
+    return el('div', { class: 'card' },
+      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, inv?.osName ?? d.osName ?? 'macOS'), el('p', { class: 'muted small' }, inv?.osBuild ? `Build ${inv.osBuild}` : ''))),
+      el('div', { class: 'card-foot' }, el('div', { class: 'callout info' }, icon('circle-alert', 'sm'), el('span', {},
+        'DeviceHaven doesn\'t check for or install macOS updates yet, and update rings don\'t reach Macs. This Mac follows its own setting in System Settings > General > Software Update.'))),
+      el('div', { class: 'facts' }, fact('Security fixes by themselves', says(inv?.mac?.securityUpdates)), fact('macOS updates by themselves', says(inv?.mac?.systemUpdates))));
   }
 
   /** What the security checks say about a Linux computer, and the services that failed on it. */
@@ -11164,7 +11203,7 @@
 
   function hardwarePane(inv) {
     if (!inv) return noInventory();
-    const windows = !inv.linux;
+    const windows = !inv.linux && !inv.mac;
     const cards = [cardWith('Disks', null, simpleTable(['Drive', 'Size', 'Free', windows ? 'BitLocker' : null].filter(Boolean), inv.disks.map((k) => el('tr', {},
       el('td', { class: 'name' }, k.name), el('td', {}, bytes(k.sizeBytes)), el('td', {}, bytes(k.freeBytes)),
       !windows ? null : el('td', {}, k.bitLockerOn == null ? 'Unknown' : k.bitLockerOn ? el('span', { class: 'pill ok' }, 'On') : el('span', { class: 'pill' }, 'Off'))))))];
@@ -11259,6 +11298,10 @@
     $('r-cmd-linux').textContent = r.linuxInstallCommand ?? '';
     $('r-linux-net').hidden = !r.internetLinuxInstallCommand;
     $('r-cmd-linux-net').textContent = r.internetLinuxInstallCommand ?? '';
+    $('r-mac').hidden = !r.macInstallCommand;
+    $('r-cmd-mac').textContent = r.macInstallCommand ?? '';
+    $('r-mac-net').hidden = !r.internetMacInstallCommand;
+    $('r-cmd-mac-net').textContent = r.internetMacInstallCommand ?? '';
     $('r-no-internet').hidden = !!r.internetInstallCommand;
     $('code-result').hidden = false;
     $('code-wait').hidden = true;
@@ -11362,6 +11405,8 @@
   $('copy-cmd').addEventListener('click', () => copyText($('r-cmd').textContent, 'Install command'));
   $('copy-cmd-linux').addEventListener('click', () => copyText($('r-cmd-linux').textContent, 'Linux install command'));
   $('copy-cmd-linux-net').addEventListener('click', () => copyText($('r-cmd-linux-net').textContent, 'Linux install command'));
+  $('copy-cmd-mac').addEventListener('click', () => copyText($('r-cmd-mac').textContent, 'Mac install command'));
+  $('copy-cmd-mac-net').addEventListener('click', () => copyText($('r-cmd-mac-net').textContent, 'Mac install command'));
 
   // ---------- Settings ----------
 

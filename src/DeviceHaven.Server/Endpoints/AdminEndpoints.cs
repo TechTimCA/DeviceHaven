@@ -17,7 +17,9 @@ public sealed record EnrollmentCodeResponse(
     string? InternetUrl = null,
     string? InternetInstallCommand = null,
     string? LinuxInstallCommand = null,
-    string? InternetLinuxInstallCommand = null);
+    string? InternetLinuxInstallCommand = null,
+    string? MacInstallCommand = null,
+    string? InternetMacInstallCommand = null);
 
 public sealed record DeviceCommandRequest(string Kind, string? Title, string? Message, int? DeadlineMinutes, int? ForceInMinutes = null);
 
@@ -342,11 +344,14 @@ public static class AdminEndpoints
             string Command(string server) => $"msiexec /i DeviceHaven-Agent.msi /qn SERVERURL=\"{server}\" ENROLLCODE=\"{code}\" FINGERPRINT=\"{fingerprint}\"";
             var internet = addresses.InternetUrl;
             var linux = package.LinuxRuntimes.Count > 0;
+            var mac = package.Program(AgentRuntimes.MacArm64) is not null;
+            string Mac(string server) => MacInstallScript.Command(server, certs.PublicKeyPin, code);
             string Linux(string server) => LinuxInstallScript.Command(server, certs.PublicKeyPin, code);
             return Results.Ok(new EnrollmentCodeResponse(
                 code, expires, uses, url, Fingerprint.Display(fingerprint), Command(url),
                 internet, internet is null ? null : Command(internet),
-                linux ? Linux(url) : null, linux && internet is not null ? Linux(internet) : null));
+                linux ? Linux(url) : null, linux && internet is not null ? Linux(internet) : null,
+                mac ? Mac(url) : null, mac && internet is not null ? Mac(internet) : null));
         });
 
         admin.MapGet("/devices", (Store store, LiveHub live) =>
@@ -421,6 +426,7 @@ public static class AdminEndpoints
             var devices = Targets(store, request.DeviceIds);
             var kind = request.Uninstall ? CommandKinds.UninstallApps : CommandKinds.InstallApps;
             var count = store.QueueAppJob(kind, apps, devices, Actor!);
+            if (count == 0 && devices.Count > 0) return AgentEndpoints.Error(400, "windows_only", "These are Windows apps, and none of the devices you picked runs Windows.");
             store.Audit(Actor, request.Uninstall ? "apps.uninstall_sent" : "apps.install_sent", $"{count} PC(s)", string.Join(", ", apps.Select(a => a.Id)));
             return Results.Ok(new { devices = count });
         });
@@ -513,6 +519,7 @@ public static class AdminEndpoints
                 return AgentEndpoints.Error(400, "install_args", "Set the silent install switches for this package first.");
             var devices = Targets(store, request.DeviceIds);
             var count = store.QueuePackageJob(package, !request.Uninstall, devices, Actor);
+            if (count == 0 && devices.Count > 0) return AgentEndpoints.Error(400, "windows_only", "These are Windows apps, and none of the devices you picked runs Windows.");
             store.Audit(Actor, request.Uninstall ? "package.uninstall_sent" : "package.install_sent", package.Name, $"{package.Version} to {count} PC(s)");
             return Results.Ok(new { devices = count });
         });

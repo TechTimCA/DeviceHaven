@@ -92,7 +92,7 @@ public sealed class DeviceDiagnostics(Store store, LiveHub live, AgentPackage pa
     private DiagnosticCheck Agent(DeviceSummary d)
     {
         const string title = "Agent version";
-        if (package.For(d.Platform == AgentPlatforms.Linux ? AgentRuntimes.Linux[0] : null) is not { } offer || !AgentUpdateOffer.IsNewer(offer.Version, d.AgentVersion))
+        if (package.ForPlatform(d.Platform) is not { } offer || !AgentUpdateOffer.IsNewer(offer.Version, d.AgentVersion))
             return new("agent", title, DiagnosticStates.Ok, $"{d.AgentVersion}, up to date.");
         return new("agent", title, DiagnosticStates.Warning, $"{d.AgentVersion}. The server has {offer.Version}.",
             store.GetAgentUpdateMode() switch

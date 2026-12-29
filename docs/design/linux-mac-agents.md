@@ -1,6 +1,6 @@
 # Linux and Mac agents: every computer in one console
 
-Status: design for approval. Nothing is built yet. The screenshots are mockups with made-up data.
+Status: the Linux agent (steps 1 and 2) and the first Mac agent (step 4) are built. Macs need Apple silicon and macOS 14 or newer. The screenshots are mockups with made-up data, and some show later steps.
 
 ## 1. The problem it solves
 

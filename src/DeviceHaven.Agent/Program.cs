@@ -20,6 +20,11 @@ if (args.Length > 0 && args[0].Equals("uninstall", StringComparison.OrdinalIgnor
     return DeviceHaven.Agent.Linux.LinuxSetup.Uninstall(args[1..]);
 }
 
+if (args.Length > 0 && args[0].Equals("uninstall", StringComparison.OrdinalIgnoreCase) && OperatingSystem.IsMacOS())
+{
+    return DeviceHaven.Agent.Mac.MacSetup.Uninstall(args[1..]);
+}
+
 // The program's own folder, not the working directory: services start in "/", and .NET watches its content root
 // for settings changes, which on Linux means a watch on every folder of the disk (minutes, or forever, on a big server).
 var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args, ContentRootPath = AppContext.BaseDirectory });
@@ -28,10 +33,12 @@ builder.Services.AddSystemd();   // Linux: log lines the journal understands, an
 builder.Services.AddSingleton(new AgentStore());
 builder.Services.AddSingleton(sp => InventoryCollectorFactory.Create(sp.GetRequiredService<ILoggerFactory>()));
 #pragma warning disable CA1416 // Each part runs behind an OperatingSystem check; the analyzer doesn't follow it into the lambdas.
-if (OperatingSystem.IsLinux())
+if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
 {
-    builder.Services.AddSingleton<IRemoteTools>(sp => new DeviceHaven.Agent.Linux.LinuxRemoteTools(
-        sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<DeviceHaven.Agent.Linux.LinuxRemoteTools>>()));
+    if (OperatingSystem.IsMacOS()) builder.Services.AddHostedService<DeviceHaven.Agent.Mac.MacNotices>();
+    builder.Services.AddSingleton<IRemoteTools>(sp => OperatingSystem.IsMacOS()
+        ? new DeviceHaven.Agent.Mac.MacRemoteTools(sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<DeviceHaven.Agent.Mac.MacRemoteTools>>())
+        : new DeviceHaven.Agent.Linux.LinuxRemoteTools(sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<DeviceHaven.Agent.Linux.LinuxRemoteTools>>()));
     builder.Services.AddSingleton<Func<ServerClient>>(sp =>
     {
         var store = sp.GetRequiredService<AgentStore>();
@@ -116,7 +123,7 @@ builder.Services.AddHostedService(sp => new AgentWorker(
     system: sp.GetRequiredService<ISystemActions>(),
     selfUpdater: new SelfUpdater(sp.GetRequiredService<AgentStore>(),
         OperatingSystem.IsWindows() ? new MsiAgentInstaller()
-            : OperatingSystem.IsLinux() ? new LinuxAgentInstaller(sp.GetRequiredService<ILogger<SelfUpdater>>()) : null,
+            : OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() ? new UnixAgentInstaller(sp.GetRequiredService<ILogger<SelfUpdater>>()) : null,
         sp.GetRequiredService<ILogger<SelfUpdater>>()),
     security: sp.GetService<IPcSecurity>(),
     monitor: sp.GetService<IMonitor>()));

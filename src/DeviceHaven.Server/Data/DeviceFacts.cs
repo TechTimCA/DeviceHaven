@@ -126,7 +126,8 @@ public sealed partial class Store
             inventory.DefenderRealTimeOn,
             inventory.Security?.Tpm,
             inventory.Security?.SecureBoot,
-            inventory.Apps
+            // The list of affected versions is for the Windows builds, and the fixes come from winget.
+            (inventory.Mac is null ? inventory.Apps : [])
                 .Select(a => (Product: VulnCatalog.ForApp(a.Name)?.Key, Version: a.Version?.Trim()))
                 .Where(a => a.Product is not null && !string.IsNullOrEmpty(a.Version))
                 .Select(a => (a.Product!, a.Version!))

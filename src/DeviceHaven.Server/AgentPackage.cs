@@ -13,11 +13,11 @@ namespace DeviceHaven.Server;
 public sealed class AgentPackage
 {
     public const string FileName = "DeviceHaven-Agent.msi";
-    /// <summary>The Linux agent: one file per runtime, in agent/{runtime}/ (linux-x64, linux-arm64, linux-musl-x64).</summary>
-    public const string LinuxFileName = "devicehaven-agent";
+    /// <summary>The Linux and Mac agents: one file per runtime, in agent/{runtime}/ (linux-x64, linux-arm64, linux-musl-x64, osx-arm64).</summary>
+    public const string ProgramFileName = "devicehaven-agent";
     private readonly string _folder;
     private readonly Lazy<AgentUpdateOffer?> _offer;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<AgentUpdateOffer?>> _linux = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<AgentUpdateOffer?>> _programs = new(StringComparer.Ordinal);
 
     public AgentPackage(Microsoft.Extensions.Options.IOptions<ServerOptions> options)
     {
@@ -32,19 +32,31 @@ public sealed class AgentPackage
     /// <summary>The version and fingerprint of the bundled agent, or null if there isn't one.</summary>
     public AgentUpdateOffer? Current => _offer.Value;
 
-    /// <summary>Where the Linux agent for this runtime is, or null for a runtime DeviceHaven doesn't build.</summary>
-    public string? LinuxFilePath(string? runtime) =>
-        AgentRuntimes.IsLinux(runtime) ? Path.Combine(_folder, runtime!, LinuxFileName) : null;
+    /// <summary>Where the Linux or Mac agent for this runtime is, or null for a runtime DeviceHaven doesn't build.</summary>
+    public string? ProgramPath(string? runtime) =>
+        AgentRuntimes.IsProgram(runtime) ? Path.Combine(_folder, runtime!, ProgramFileName) : null;
 
-    /// <summary>The Linux agent this server carries for the runtime (same version as the Windows one), or null.</summary>
-    public AgentUpdateOffer? Linux(string? runtime) =>
-        LinuxFilePath(runtime) is { } path ? _linux.GetOrAdd(runtime!, _ => new Lazy<AgentUpdateOffer?>(() => Load(path))).Value : null;
+    /// <summary>The Linux or Mac agent this server carries for the runtime (same version as the Windows one), or null.</summary>
+    public AgentUpdateOffer? Program(string? runtime) =>
+        ProgramPath(runtime) is { } path ? _programs.GetOrAdd(runtime!, _ => new Lazy<AgentUpdateOffer?>(() => Load(path))).Value : null;
 
     /// <summary>The Linux runtimes this server has an agent for.</summary>
-    public IReadOnlyList<string> LinuxRuntimes => AgentRuntimes.Linux.Where(r => Linux(r) is not null).ToList();
+    public IReadOnlyList<string> LinuxRuntimes => AgentRuntimes.Linux.Where(r => Program(r) is not null).ToList();
+
+    /// <summary>The systems this server has an agent for.</summary>
+    public IReadOnlyCollection<string> Platforms => new[]
+    {
+        AgentPlatforms.Windows, LinuxRuntimes.Count > 0 ? AgentPlatforms.Linux : null, Program(AgentRuntimes.MacArm64) is not null ? AgentPlatforms.MacOS : null,
+    }.OfType<string>().ToList();
+
+    /// <summary>What a computer of this kind of system would install, when its exact build isn't known.</summary>
+    public AgentUpdateOffer? ForPlatform(string platform) => platform switch
+    {
+        AgentPlatforms.Linux => Program(AgentRuntimes.Linux[0]), AgentPlatforms.MacOS => Program(AgentRuntimes.MacArm64), _ => Current,
+    };
 
     /// <summary>What a computer running <paramref name="runtime"/> (null for Windows) would install.</summary>
-    public AgentUpdateOffer? For(string? runtime) => string.IsNullOrEmpty(runtime) ? Current : Linux(runtime);
+    public AgentUpdateOffer? For(string? runtime) => string.IsNullOrEmpty(runtime) ? Current : Program(runtime);
 
     private AgentUpdateOffer? Load() => Load(FilePath);
 
@@ -77,7 +89,7 @@ public sealed class AgentUpdateRules(Store store, AgentPackage package)
         return store.GetAgentUpdateMode() switch
         {
             AgentUpdateModes.Automatic => offer,
-            AgentUpdateModes.Staged when store.AgentRolloutTurn(offer.Version, deviceId, package.LinuxRuntimes.Count > 0) => offer,
+            AgentUpdateModes.Staged when store.AgentRolloutTurn(offer.Version, deviceId, package.Platforms) => offer,
             _ => null,
         };
     }

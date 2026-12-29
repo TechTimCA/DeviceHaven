@@ -37,10 +37,12 @@ public sealed class SystemActions(ILogger<SystemActions> log) : ISystemActions
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or IOException) { }
         }
+        if (OperatingSystem.IsMacOS() && Mac.MacFacts.BootTime(Linux.LinuxFacts.Run("/usr/sbin/sysctl", ["-n", "kern.boottime"], 5_000).Output) is { } started) return started;
         return DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
     }
 
-    public bool SomeoneSignedIn => OperatingSystem.IsWindows() ? TrayLauncher.AnyoneSignedIn() : OperatingSystem.IsLinux() && LinuxSignedIn();
+    public bool SomeoneSignedIn => OperatingSystem.IsWindows() ? TrayLauncher.AnyoneSignedIn()
+        : OperatingSystem.IsMacOS() ? Mac.MacFacts.ConsoleUser() is not null : OperatingSystem.IsLinux() && LinuxSignedIn();
 
     private static bool LinuxSignedIn() =>
         Linux.LinuxFacts.Which("who") is { } who && Linux.LinuxFacts.Run(who, [], 5_000) is { Code: 0 } r && r.Output.Trim().Length > 0;
@@ -54,6 +56,11 @@ public sealed class SystemActions(ILogger<SystemActions> log) : ISystemActions
         if (OperatingSystem.IsLinux())
         {
             RunLinux(what == "/r", delay, message);
+            return;
+        }
+        if (OperatingSystem.IsMacOS())
+        {
+            RunMac(what == "/r", delay, message);
             return;
         }
         if (!OperatingSystem.IsWindows())
@@ -100,6 +107,18 @@ public sealed class SystemActions(ILogger<SystemActions> log) : ISystemActions
         }
         _ = Task.Delay(TimeSpan.FromMinutes(minutes)).ContinueWith(_ => Linux.LinuxFacts.Run(command, [], 30_000), TaskScheduler.Default);
         log.LogInformation("{What} in {Minutes} minutes", restart ? "Restart" : "Shutdown", minutes);
+    }
+
+    /// <summary>
+    /// A Mac: a window tells the person, and the agent waits itself before running shutdown. (The Mac's own
+    /// <c>shutdown +5</c> warns nobody but Terminal windows.)
+    /// </summary>
+    private void RunMac(bool restart, TimeSpan delay, string message)
+    {
+        var wait = delay < TimeSpan.Zero ? TimeSpan.Zero : delay > TimeSpan.FromHours(1) ? TimeSpan.FromHours(1) : delay;
+        if (wait > TimeSpan.FromSeconds(10)) Mac.MacNotices.Show(restart ? "Restarting soon" : "Shutting down soon", message, wait, log);
+        _ = Task.Delay(wait).ContinueWith(_ => Linux.LinuxFacts.Run("/sbin/shutdown", [restart ? "-r" : "-h", "now"], 30_000), TaskScheduler.Default);
+        log.LogInformation("{What} in {Minutes} minutes", restart ? "Restart" : "Shutdown", Math.Round(wait.TotalMinutes));
     }
 
     public string? StartFromNetworkOnce()

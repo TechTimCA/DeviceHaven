@@ -97,11 +97,11 @@ public sealed class AutomationEngine(Store store, AlertMonitor alerts, ILogger<A
             case AutomationActions.Library when ScriptLibrary.Find(a.Target ?? "") is { } ready:
                 return Script(device, ready.Title, ready.Body, ready.TimeoutSeconds, actor);
             case AutomationActions.App when store.ListCatalog().FirstOrDefault(c => string.Equals(c.Id, a.Target, StringComparison.OrdinalIgnoreCase)) is { } app:
-                store.QueueAppJob(CommandKinds.InstallApps, [app], [device.Id], actor);
-                return (true, $"Installing {app.Name}");
+                return store.QueueAppJob(CommandKinds.InstallApps, [app], [device.Id], actor) == 0
+                    ? (false, $"{app.Name} is a Windows app, and this isn't a Windows PC") : (true, $"Installing {app.Name}");
             case AutomationActions.Package when Guid.TryParse(a.Target, out var packageId) && store.GetPackage(packageId) is { } package:
-                store.QueuePackageJob(package, install: true, [device.Id], actor);
-                return (true, $"Installing {package.Name}");
+                return store.QueuePackageJob(package, install: true, [device.Id], actor) == 0
+                    ? (false, $"{package.Name} is a Windows app, and this isn't a Windows PC") : (true, $"Installing {package.Name}");
             case AutomationActions.Message:
             {
                 var (payload, error) = Endpoints.AdminEndpoints.BuildPayload(CommandKinds.Notify, a.Title, a.Text, null);

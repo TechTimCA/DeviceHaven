@@ -45,9 +45,9 @@ public static partial class LinuxInstallScript
         return SafeUrl().IsMatch(url) ? url : null;
     }
 
-    [GeneratedRegex(@"^https://[A-Za-z0-9.\-\[\]:]{1,253}$")] private static partial Regex SafeUrl();
-    [GeneratedRegex(@"^[A-Fa-f0-9]{64}$")] private static partial Regex Hex();
-    [GeneratedRegex(@"^sha256//[A-Za-z0-9+/]{43}=$")] private static partial Regex SafePin();
+    [GeneratedRegex(@"^https://[A-Za-z0-9.\-\[\]:]{1,253}$")] internal static partial Regex SafeUrl();
+    [GeneratedRegex(@"^[A-Fa-f0-9]{64}$")] internal static partial Regex Hex();
+    [GeneratedRegex(@"^sha256//[A-Za-z0-9+/]{43}=$")] internal static partial Regex SafePin();
 
     private const string Template = """
         #!/bin/sh

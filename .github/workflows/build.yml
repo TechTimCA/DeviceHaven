@@ -69,8 +69,50 @@ jobs:
           path: out/linux-agent/devicehaven-agent
           if-no-files-found: error
 
+  mac-agent:
+    # The Mac agent (Apple silicon), native, and a real install on a Mac: the server runs there too, only for the test.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish agent (osx-arm64, native)
+        run: |
+          set -eu
+          dotnet publish src/DeviceHaven.Agent/DeviceHaven.Agent.csproj --configuration Release --runtime osx-arm64 -p:Version=${{ env.VERSION }} --output out/agent
+          mkdir -p out/mac-agent
+          cp out/agent/DeviceHaven.Agent out/mac-agent/devicehaven-agent
+          OUT=$(out/mac-agent/devicehaven-agent --version)
+          echo "$OUT"
+          [ "$OUT" = "DeviceHaven agent ${{ env.VERSION }} (osx-arm64)" ] || { echo "Wrong version or runtime"; exit 1; }
+          codesign --verify --verbose out/mac-agent/devicehaven-agent
+          # The install script turns older versions of macOS away: the program must not need a newer one than that.
+          MIN=$(otool -l out/mac-agent/devicehaven-agent | awk '/LC_BUILD_VERSION/{b=1} b && $1=="minos"{print $2; exit}')
+          OLDEST=$(sed -n 's/.*OldestMacOS = \([0-9]*\);.*/\1/p' src/DeviceHaven.Server/MacInstallScript.cs)
+          echo "Built for macOS $MIN or newer; the install script asks for $OLDEST"
+          [ "${MIN%%.*}" -le "$OLDEST" ] || { echo "The agent needs a newer macOS than the script says"; exit 1; }
+          # Only libraries that come with macOS
+          otool -L out/mac-agent/devicehaven-agent
+          ! otool -L out/mac-agent/devicehaven-agent | tail -n +2 | grep -Ev '^[[:space:]]+(/usr/lib/|/System/)' || { echo "Needs a library macOS doesn't have"; exit 1; }
+
+      - name: Tests on a Mac
+        run: dotnet test tests/DeviceHaven.Server.Tests --filter "FullyQualifiedName~LinuxAgentMac" --nologo
+
+      - name: Install test (one command, inventory, tools, scripts, message, update in place, uninstall)
+        run: bash .github/workflows/mac-install-test.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-osx-arm64
+          path: out/mac-agent/devicehaven-agent
+          if-no-files-found: error
+
   windows:
-    needs: linux-agent   # the server installer carries the Linux agents too
+    needs: [linux-agent, mac-agent]   # the server installer carries the Linux and Mac agents too
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -195,8 +237,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: agent-linux-*
-          path: out/linux-agents
+          pattern: agent-*-*
+          path: out/unix-agents
 
       - name: Build installers (MSI)
         shell: pwsh
@@ -205,9 +247,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # The server carries the matching agent installer, so PCs update themselves from it.
           New-Item -ItemType Directory -Force out/server/agent | Out-Null
-          foreach ($rid in 'linux-x64', 'linux-arm64', 'linux-musl-x64') {
+          foreach ($rid in 'linux-x64', 'linux-arm64', 'linux-musl-x64', 'osx-arm64') {
             New-Item -ItemType Directory -Force "out/server/agent/$rid" | Out-Null
-            Copy-Item "out/linux-agents/agent-$rid/devicehaven-agent" "out/server/agent/$rid/"
+            Copy-Item "out/unix-agents/agent-$rid/devicehaven-agent" "out/server/agent/$rid/"
           }
           Copy-Item out/msi/DeviceHaven-Agent.msi out/server/agent/
           Set-Content out/server/agent/version.txt $env:VERSION -NoNewline
@@ -828,8 +870,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: agent-linux-*
-          path: out/linux-agents
+          pattern: agent-*-*
+          path: out/unix-agents
 
       - name: Build the .deb
         run: |
@@ -839,8 +881,8 @@ jobs:
           mkdir -p out/server-linux/agent
           cp out/msi/DeviceHaven-Agent.msi out/server-linux/agent/
           printf '%s' "${{ env.VERSION }}" > out/server-linux/agent/version.txt
-          for rid in linux-x64 linux-arm64 linux-musl-x64; do
-            install -D -m 755 "out/linux-agents/agent-$rid/devicehaven-agent" "out/server-linux/agent/$rid/devicehaven-agent"
+          for rid in linux-x64 linux-arm64 linux-musl-x64 osx-arm64; do
+            install -D -m 755 "out/unix-agents/agent-$rid/devicehaven-agent" "out/server-linux/agent/$rid/devicehaven-agent"
           done
           installer/Linux/build-deb.sh out/server-linux "${{ env.VERSION }}" amd64 out/deb
 

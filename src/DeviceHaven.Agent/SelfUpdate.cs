@@ -26,15 +26,16 @@ public sealed class MsiAgentInstaller : IAgentInstaller
 }
 
 /// <summary>
-/// Linux: the new program replaces this one in place (a rename, so a half-written file is never run), and the agent
-/// exits. systemd (Restart=always) or OpenRC's supervisor starts the new one straight away.
+/// Linux and Mac: the new program replaces this one in place (a rename, so a half-written file is never run), and the agent
+/// exits. systemd (Restart=always), OpenRC's supervisor or launchd (KeepAlive) starts the new one straight away.
 /// </summary>
 [SupportedOSPlatform("linux")]
-public sealed class LinuxAgentInstaller(ILogger log) : IAgentInstaller
+[SupportedOSPlatform("macos")]
+public sealed class UnixAgentInstaller(ILogger log) : IAgentInstaller
 {
     public void Start(string msiPath, string logPath)
     {
-        var path = msiPath;   // on Linux, the downloaded program
+        var path = msiPath;   // here, the downloaded program
         var target = Environment.ProcessPath ?? throw new InvalidOperationException("Where this agent runs from isn't known.");
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
             | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);

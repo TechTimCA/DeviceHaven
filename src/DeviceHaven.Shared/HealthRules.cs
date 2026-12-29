@@ -16,9 +16,10 @@ public static class ProblemKinds
     public const string CpuHigh = "cpu_high";
     public const string MemoryHigh = "memory_high";
     public const string ServiceFailed = "service_failed";
+    public const string FileVaultOff = "filevault_off";
 
     public static readonly IReadOnlyList<string> All =
-        [Offline, LowDisk, DefenderOff, BitLockerOff, DriveProblem, BatteryWorn, UpdateFailed, RestartOverdue, ThreatFound, DefenderOutdated, CpuHigh, MemoryHigh, ServiceFailed];
+        [Offline, LowDisk, DefenderOff, BitLockerOff, DriveProblem, BatteryWorn, UpdateFailed, RestartOverdue, ThreatFound, DefenderOutdated, CpuHigh, MemoryHigh, ServiceFailed, FileVaultOff];
 }
 
 /// <summary>
@@ -64,10 +65,16 @@ public static class HealthRules
                 "BitLocker is off on this PC's main drive, so its files could be read if it were lost or stolen. Your IT admin can see this in the DeviceHaven console."));
         }
 
+        if (inventory.Mac is { FileVault: false } mac)
+        {
+            problems.Add(new Problem("filevault", ProblemKinds.FileVaultOff, "Disk isn't encrypted",
+                $"FileVault is off on this Mac{(mac.FileVaultNote is { } note ? $" ({char.ToLowerInvariant(note[0])}{note[1..]})" : "")}, so its files could be read if it were lost or stolen. Turn it on in System Settings > Privacy & Security."));
+        }
+
         foreach (var drive in inventory.Drives ?? [])
         {
             if (!drive.HasProblem) continue;
-            var why = drive.Health is "Warning" or "Unhealthy" ? $"{(inventory.Linux is null ? "Windows" : "its own health check")} reports its health as {drive.Health.ToLowerInvariant()}"
+            var why = drive.Health is "Warning" or "Unhealthy" ? $"{(inventory.Linux is not null ? "its own health check" : inventory.Mac is not null ? "macOS" : "Windows")} reports its health as {drive.Health.ToLowerInvariant()}"
                 : drive.WearPercent >= 90 ? $"it has used {drive.WearPercent}% of its rated life"
                 : $"it has had {drive.ReadErrors} read error{(drive.ReadErrors == 1 ? "" : "s")} it couldn't fix";
             problems.Add(new Problem($"drive:{drive.Name}", ProblemKinds.DriveProblem, "A drive may be failing",

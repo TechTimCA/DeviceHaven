@@ -454,7 +454,8 @@ public sealed record InventorySnapshot(
     SecurityInfo? Security = null,
     string? Platform = null,
     string? Kind = null,
-    LinuxHealth? Linux = null)
+    LinuxHealth? Linux = null,
+    MacHealth? Mac = null)
 {
     /// <summary>
     /// The address people think of as "the PC's IP": the IPv4 address on the
@@ -479,6 +480,22 @@ public sealed record LinuxHealth(
     IReadOnlyList<StoragePool>? Pools = null,
     // Why drive health is missing, when something can be done about it
     string? DriveNote = null);
+
+/// <summary>What only Macs report. Anything null couldn't be read.</summary>
+public sealed record MacHealth(
+    bool? FileVault = null,
+    // "Encrypting, 41% done" and the like
+    string? FileVaultNote = null,
+    bool? FirewallOn = null,
+    bool? Gatekeeper = null,
+    // System Integrity Protection
+    bool? Sip = null,
+    // Whether macOS installs security responses, and its own new versions, by itself
+    bool? SecurityUpdates = null,
+    bool? SystemUpdates = null,
+    bool? SshOn = null,
+    bool? ScreenSharingOn = null,
+    IReadOnlyList<string>? Admins = null);
 
 /// <summary>A ZFS pool or a Linux software RAID (mdadm). <see cref="State"/> is in the system's own word (ONLINE, DEGRADED, active).</summary>
 public sealed record StoragePool(string Name, string Kind, string State, bool Healthy, string? Detail = null);
@@ -512,7 +529,7 @@ public static class DeviceKinds
     public const string RaspberryPi = "raspberry-pi";
 }
 
-/// <summary>The agent builds a server can carry for Linux, by .NET runtime identifier.</summary>
+/// <summary>The agent builds a server can carry for Linux and Macs, by .NET runtime identifier.</summary>
 public static class AgentRuntimes
 {
     public const string LinuxX64 = "linux-x64";
@@ -521,7 +538,13 @@ public static class AgentRuntimes
 
     public static readonly IReadOnlyList<string> Linux = [LinuxX64, LinuxArm64, LinuxMuslX64];
 
+    /// <summary>Macs with Apple silicon. Intel Macs aren't supported.</summary>
+    public const string MacArm64 = "osx-arm64";
+
     public static bool IsLinux(string? runtime) => runtime is not null && Linux.Contains(runtime);
+
+    /// <summary>A build that's one program, not a Windows installer.</summary>
+    public static bool IsProgram(string? runtime) => runtime == MacArm64 || IsLinux(runtime);
 }
 
 /// <summary>
