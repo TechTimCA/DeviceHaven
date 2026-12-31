@@ -13,7 +13,7 @@ static int s_clickedButton = -1;
 static NSMutableSet<NSNumber *> *s_keysDown;
 
 /// Browser KeyboardEvent.code → Mac key code: the same key on the keyboard, whatever is printed on it.
-static NSDictionary<NSString *, NSNumber *> *KeyMap(void) {
+static NSDictionary<NSString *, NSNumber *> *KeyCodes(void) {
     static NSDictionary *map;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -81,7 +81,7 @@ static void Move(NSDictionary *m) {
     else Mouse(kCGEventMouseMoved, kCGMouseButtonLeft, 0);
 }
 
-static void Button(int button, BOOL down) {
+static void PressButton(int button, BOOL down) {
     if (button < 0 || button > 2) return;
     static const CGEventType downs[] = { kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventOtherMouseDown };
     static const CGEventType ups[] = { kCGEventLeftMouseUp, kCGEventRightMouseUp, kCGEventOtherMouseUp };
@@ -107,15 +107,15 @@ static void Key(CGKeyCode key, BOOL down) {
 }
 
 void DHInputReleaseAll(void) {
-    @synchronized (KeyMap()) {
+    @synchronized (KeyCodes()) {
         for (NSNumber *key in s_keysDown.copy) Key(key.unsignedShortValue, NO);
-        for (int b = 0; b < 3; b++) Button(b, NO);
+        for (int b = 0; b < 3; b++) PressButton(b, NO);
         s_flags = 0;
     }
 }
 
 void DHInputMessage(NSString *kind, NSDictionary *m) {
-    @synchronized (KeyMap()) {
+    @synchronized (KeyCodes()) {
         if (!s_source) {
             s_source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
             s_keysDown = [NSMutableSet set];
@@ -125,7 +125,7 @@ void DHInputMessage(NSString *kind, NSDictionary *m) {
             static const int buttons[] = { 0, 2, 1 };   // the browser's middle and right are the other way round
             Move(m);
             int b = (int)DHNumber(m[@"b"]);
-            if (b >= 0 && b <= 2) Button(buttons[b], DHBool(m[@"d"]));
+            if (b >= 0 && b <= 2) PressButton(buttons[b], DHBool(m[@"d"]));
         }
         else if ([kind isEqualToString:@"w"]) {
             int lines = (int)(-MAX(-1200, MIN(1200, DHNumber(m[@"d"]))) / 40);
@@ -138,7 +138,7 @@ void DHInputMessage(NSString *kind, NSDictionary *m) {
                 if (down) s_flags ^= kCGEventFlagMaskAlphaShift;
                 return;
             }
-            NSNumber *key = KeyMap()[code];
+            NSNumber *key = KeyCodes()[code];
             if (key) Key(key.unsignedShortValue, down);
         }
         else if ([kind isEqualToString:@"clip"]) {
@@ -209,7 +209,7 @@ static void FileStart(NSString *fid, NSDictionary *m) {
 void DHFilesMessage(NSString *kind, NSDictionary *m) {
     NSString *fid = DHString(m[@"id"], 40);
     if (!fid.length) return;
-    @synchronized (KeyMap()) {
+    @synchronized (KeyCodes()) {
         if (!s_files) s_files = [NSMutableDictionary dictionary];
         DHIncoming *file = s_files[fid];
         if ([kind isEqualToString:@"file"]) FileStart(fid, m);
@@ -235,5 +235,5 @@ void DHFilesMessage(NSString *kind, NSDictionary *m) {
 }
 
 void DHFilesAbandon(void) {
-    @synchronized (KeyMap()) { for (NSString *fid in s_files.allKeys) Abandon(fid); }
+    @synchronized (KeyCodes()) { for (NSString *fid in s_files.allKeys) Abandon(fid); }
 }
