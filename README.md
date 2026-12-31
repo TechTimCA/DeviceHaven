@@ -50,7 +50,10 @@ on your own network: there is no cloud service, no account and no tracking.
   The console shows the hardware, storage, battery, apps and macOS version, checks FileVault, the firewall, Gatekeeper
   and System Integrity Protection, and gives you a remote shell, files, scripts, messages and restarts. Remote screen shows and controls the
   Mac once someone at it has allowed that in System Settings; the person is asked each time, unless the group says otherwise.
-  macOS updates and Mac apps aren't there yet.
+  About 3,900 Mac apps can be installed, updated and removed from the console, without Homebrew on the Mac: each app comes
+  from its maker, and is only installed when Apple has checked it (notarized) and, for an update, the same maker signed it.
+  macOS updates without a restart install by themselves; for the others Apple requires somebody at the Mac, so DeviceHaven
+  downloads them and asks that person. Update rings have a macOS tab.
 - **Server on Windows or Linux**: an MSI for Windows, or a `.deb` for Debian/Ubuntu and Proxmox LXC containers.
 - **Audit log** that can only be added to, never edited or deleted.
 

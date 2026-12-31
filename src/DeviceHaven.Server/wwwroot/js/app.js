@@ -1304,9 +1304,10 @@
     const macs = state.updates.filter((u) => u.kind === 'macos').sort(byDecline);
     $('mac-updates-card').hidden = macs.length === 0;
     $('mac-updates').replaceChildren(...macs.map((u) => el('tr', { class: u.declinedAt ? 'declined' : null },
-      el('td', { class: 'name' }, u.title), el('td', {}, u.severity ? el('span', { class: 'pill warn' }, 'Security') : ''),
+      el('td', { class: 'name' }, u.title), el('td', {}, u.severity ? el('span', { class: 'pill warn' }, 'Security') : '–'),
       el('td', {}, u.mayRestart ? 'Somebody at the Mac' : 'By itself'),
-      devicesCell(u), statusCell(u), actionsCell(u))));
+      el('td', { title: u.devices.map((d) => d.hostname).join(', ') }, u.devices.length === 1 ? u.devices[0].hostname : `${u.devices.length} Macs`),
+      u.mayRestart && !u.declinedAt && u.devices.every((d) => d.approvalStatus === 'approved') ? el('td', {}, el('span', { class: 'pill warn' }, 'Approved, asking the person')) : statusCell(u), actionsCell(u))));
 
     $('no-app-updates').hidden = apps.length > 0;
     $('no-windows-updates').hidden = wins.length > 0;
@@ -4251,6 +4252,8 @@
     const a = libraryApp;
     const plan = a?.package;
     $('lib-download').replaceChildren(approved && plan ? el('a', { href: plan.url, target: '_blank', rel: 'noopener' }, fileLabel(plan.fileName)) : document.createTextNode(isMacApp(a?.id) ? 'Each Mac downloads it from its maker' : 'Each PC downloads it from the publisher, with winget'));
+    $('lib-latest-text').textContent = isMacApp(a?.id) ? 'Macs install the newest version straight from its maker. Later versions follow the Apps tab of each Mac\'s update ring.'
+      : 'PCs install the newest version straight from the publisher, with winget, and stay up to date. Nothing is stored on your server.';
     $('lib-type').textContent = plan ? `${plan.installerType.toUpperCase()} (${plan.architecture})` : isMacApp(a?.id) ? 'With Apple\'s own installer' : '–';
     $('lib-switches').textContent = approved && plan ? (plan.kind === 'msi' ? `/qn /norestart${plan.installArgs ? ` ${plan.installArgs}` : ''}` : plan.installArgs ?? '–') : isMacApp(a?.id) ? 'Silent' : 'Silent, set by winget';
     $('lib-detect').textContent = approved && plan ? (plan.detectName ? `Installed programs list: "${plan.detectName}"` : 'Installed programs list, by name') : isMacApp(a?.id) ? 'By its name in the Applications folder' : 'winget checks it is installed';
@@ -4292,7 +4295,7 @@
   function openLibrary(title = 'Add an app', id = null) {
     $('lib-q').value = '';
     $('lib-card').hidden = true;
-    $('lib-status').textContent = lb.platform === 'macos' ? "From Homebrew's public list of about 3,700 Mac apps, updated daily." : "From winget's public list of about 16,000 Windows apps, updated daily.";
+    $('lib-status').textContent = lb.platform === 'macos' ? "From Homebrew's public list of about 3,900 Mac apps, updated daily." : "From winget's public list of about 16,000 Windows apps, updated daily.";
     $('lib-popular').hidden = $('lib-by-id').hidden = lb.platform === 'macos';
     openDrawer($('catalog-drawer'), title);
     if (id) showLibraryApp(id); else setTimeout(() => $('lib-q').focus(), 50);
@@ -4393,7 +4396,7 @@
   }
   const LIBRARY_ABOUT = {
     windows: ['About 16,000 Windows apps from winget\'s public list, updated daily.', 'Search 16,000 apps by name or publisher'],
-    macos: ['About 3,700 Mac apps from Homebrew\'s public list, updated daily. Macs don\'t need Homebrew: each one downloads the app from its maker.', 'Search 3,700 Mac apps by name or website'],
+    macos: ['About 3,900 Mac apps from Homebrew\'s public list, updated daily. Macs don\'t need Homebrew: each one downloads the app from its maker.', 'Search 3,900 Mac apps by name or website'],
   };
   $('lb-platform').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-platform]');
@@ -11197,7 +11200,7 @@
       upd.error ? el('div', { class: 'card-foot' }, el('div', { class: 'callout warn' }, icon('circle-alert', 'sm'), upd.error)) : null,
       list.length ? simpleTable(['Update', 'Installed', 'New', 'Status', ''], list.map((u) => el('tr', {},
         el('td', { class: 'name' }, u.title, about(u) ? el('span', { class: 'sub-line' }, u.severity ? el('span', { class: 'pill warn' }, 'Security') : null, u.severity ? ' ' : null, about(u)) : null),
-        el('td', {}, u.currentVersion ?? '–'), el('td', {}, u.availableVersion ?? '–'), el('td', {}, pill(u)),
+        el('td', {}, u.currentVersion || '–'), el('td', {}, u.availableVersion || '–'), el('td', {}, pill(u)),
         el('td', { class: 'actions-cell' }, admin && can(u) ? el('button', { type: 'button', class: 'btn small', onclick: () => install([u]) },
           u.approvalStatus === 'failed' ? 'Try again' : u.kind === 'macos' && u.mayRestart ? 'Ask the person' : 'Install') : null))))
         : el('div', { class: 'empty-state' }, icon('circle-check'), el('strong', {}, 'Nothing waiting'), el('span', {}, 'macOS and the apps DeviceHaven knows are up to date.')),

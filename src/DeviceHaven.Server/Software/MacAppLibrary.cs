@@ -25,9 +25,11 @@ public sealed class MacAppLibrary(string folder, IHttpClientFactory httpFactory,
     public async Task<string?> RefreshAsync(bool force, CancellationToken ct)
     {
         if (!force && UpdatedAt is { } at && time.GetUtcNow() - at < RefreshAfter) return null;
-        if (!await _refresh.WaitAsync(0, ct)) return null;   // someone else is already fetching it
+        // Someone else is already fetching it: use the old one meanwhile, or wait for the first.
+        if (!await _refresh.WaitAsync(UpdatedAt is null ? TimeSpan.FromSeconds(60) : TimeSpan.Zero, ct)) return null;
         try
         {
+            if (!force && UpdatedAt is { } now && time.GetUtcNow() - now < RefreshAfter) return null;
             Directory.CreateDirectory(folder);
             using var http = httpFactory.CreateClient("library");
             using var response = await http.GetAsync(new Uri(MacApps.Source), HttpCompletionOption.ResponseHeadersRead, ct);

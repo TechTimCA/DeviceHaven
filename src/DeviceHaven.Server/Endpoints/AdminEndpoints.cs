@@ -389,7 +389,7 @@ public static class AdminEndpoints
             suggestions = CatalogSuggestions.Apps.Select(a => new { id = a.Id, name = a.Name, publisher = a.Publisher }),
         });
 
-        admin.MapPost("/catalog", (CatalogAddRequest request, Store store, DeviceHaven.Server.Software.MacAppLibrary macs) =>
+        admin.MapPost("/catalog", async (CatalogAddRequest request, Store store, DeviceHaven.Server.Software.MacAppLibrary macs, CancellationToken stop) =>
         {
             var id = request.Id?.Trim();
             if (!PackageIds.IsValid(id))
@@ -400,6 +400,7 @@ public static class AdminEndpoints
             if (MacApps.IsId(id))
             {
                 // Which app it is on a Mac comes from the library, never from what was typed.
+                if (macs.UpdatedAt is null && await macs.RefreshAsync(false, stop) is { } problem) return AgentEndpoints.Error(502, "library", problem);
                 if (macs.Get(id!) is not { } mac) return AgentEndpoints.Error(404, "not_in_library", "That Mac app isn't in the app library.");
                 (id, detect) = (mac.Id, mac.Detect);
             }

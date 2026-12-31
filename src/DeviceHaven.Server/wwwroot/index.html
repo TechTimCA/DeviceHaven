@@ -1253,10 +1253,10 @@
               <div><p><strong id="lib-title"></strong></p><p class="muted small" id="lib-about"></p></div></div>
             <p class="small ok" id="lib-managed" hidden></p>
             <fieldset class="keep-choice">
-              <legend>How should PCs keep it current?</legend>
+              <legend>How should it be kept current?</legend>
               <label class="keep-card"><input type="radio" name="lib-keep" value="latest" checked>
                 <span><span class="keep-title"><strong>Always the latest</strong> <span class="pill ok">Recommended</span></span>
-                  <span class="small muted">PCs install the newest version straight from the publisher, with winget, and stay up to date. Nothing is stored on your server.</span></span></label>
+                  <span class="small muted" id="lib-latest-text">PCs install the newest version straight from the publisher, with winget, and stay up to date. Nothing is stored on your server.</span></span></label>
               <label class="keep-card" id="lib-keep-approved"><input type="radio" name="lib-keep" value="approved">
                 <span><strong>A version you approve</strong>
                   <span class="small muted" id="lib-approved-text">Your server downloads this installer, checks its fingerprint and keeps it. PCs get exactly this version until you approve a newer one.</span></span></label>
@@ -1266,7 +1266,7 @@
               <div><dt>Download</dt><dd id="lib-download"></dd></div>
               <div><dt>Installer</dt><dd id="lib-type"></dd></div>
               <div><dt>Install switches</dt><dd id="lib-switches"></dd></div>
-              <div><dt>How it's found on a PC</dt><dd id="lib-detect"></dd></div>
+              <div><dt>How it's found</dt><dd id="lib-detect"></dd></div>
               <div><dt>Restart</dt><dd>Never forced. If it needs one, the PC shows it as Restart needed.</dd></div>
             </dl>
             <p class="muted small" id="lib-note"></p>

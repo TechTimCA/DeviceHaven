@@ -78,7 +78,7 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 s.UpdatesHash = hash;
                 s.LastUpdateScanAt = DateTimeOffset.UtcNow;
             });
-            log.LogInformation("Update scan found {Apps} app, {Windows} Windows and {Packages} package update(s)", report.Apps.Count, report.Windows.Count, report.Packages?.Count ?? 0);
+            log.LogInformation("Update scan found {Apps} app, {Windows} Windows and {Packages} package update(s), {Mac} from macOS", report.Apps.Count, report.Windows.Count, report.Packages?.Count ?? 0, report.Mac?.Count ?? 0);
             WorkFinished?.Invoke();
             return report;
         }

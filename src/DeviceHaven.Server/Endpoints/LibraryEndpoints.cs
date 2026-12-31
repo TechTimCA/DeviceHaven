@@ -76,6 +76,7 @@ public static class LibraryEndpoints
         {
             var id = http.Request.Query["id"].ToString().Trim();
             if (!PackageIds.IsValid(id)) return AgentEndpoints.Error(400, "id", "That isn't an app ID.");
+            if (MacApps.IsId(id) && macs.UpdatedAt is null) await macs.RefreshAsync(false, http.RequestAborted);
             if (MacApps.IsId(id)) return macs.Details(id, store.GetCatalogApp(id) is not null) is { } m ? Results.Ok(m) : AgentEndpoints.Error(404, "app", "That app isn't in the library.");
             var (details, problem) = await library.DetailsAsync(id, store.GetCatalogApp(id) is not null, http.RequestAborted);
             return details is null ? AgentEndpoints.Error(404, "app", problem!) : Results.Ok(details);
