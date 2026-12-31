@@ -27,6 +27,7 @@ public static class MacSetup
         var keepData = args.Contains("--keep-data", StringComparer.Ordinal);
         LinuxFacts.Run("/bin/launchctl", ["bootout", $"system/{Label}"], 60_000);
         Remove(LaunchDaemon);
+        MacScreenApp.Remove();
         // Only our own link: something else may have put a program there.
         if (new FileInfo(Link).LinkTarget?.StartsWith(InstallDirectory + "/", StringComparison.Ordinal) == true) Remove(Link);
         Remove(InstallDirectory);

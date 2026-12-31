@@ -749,11 +749,11 @@
     const admin = canAct();
     return [
       { label: 'Open', icon: 'chevron-right', href: `#device/${d.id}` },
-      admin ? { label: 'Remote screen', icon: 'screen-share', onclick: () => openRemote(d, false) } : null,
+      admin && platformOf(d) !== 'linux' ? { label: 'Remote screen', icon: 'screen-share', onclick: () => openRemote(d, false) } : null,
       admin ? { label: 'Send message', icon: 'message-square', onclick: () => openMessage([d.id]) } : null,
       admin ? { label: 'Request restart', icon: 'rotate-ccw', onclick: () => openRestart([d.id]) } : null,
       admin ? { label: 'Scan now', icon: 'scan-search', onclick: () => scanDevices([d.id]) } : null,
-      admin ? { label: 'Driver and BIOS updates', icon: 'cpu', onclick: () => driverUpdates([d.id]) } : null,
+      admin && isWindowsPc(d) ? { label: 'Driver and BIOS updates', icon: 'cpu', onclick: () => driverUpdates([d.id]) } : null,
       admin && !isOnline(d) ? { label: 'Wake up', icon: 'power', onclick: () => wakeDevices([d.id]) } : null,
       admin ? { label: 'Move to group', icon: 'layers', onclick: () => groupMenu(anchor, [d.id]) } : null,
       admin ? '-' : null,
@@ -9640,10 +9640,13 @@
   // ---------- Remote screen ----------
 
   let remote = null;
+  const onAMac = /Mac/.test(navigator.platform ?? '');
 
   async function openRemote(d, viewOnly) {
     if (remote) return;
     const r = await api(`devices/${d.id}/remote`, { method: 'POST', body: JSON.stringify({ viewOnly }) });
+    const mac = platformOf(d) === 'macos';
+    const it = mac ? 'Mac' : 'PC';
     const canvas = $('rv-canvas');
     const ctx = canvas.getContext('2d', { alpha: false });
     const status = (s) => { $('rv-status').textContent = s; };
@@ -9656,6 +9659,13 @@
     for (const id of ['rv-paste', 'rv-copy', 'rv-send-file']) $(id).hidden = false;
     $('rv-chat').hidden = false;
     $('rv-monitor').hidden = true;
+    $('rv-command-box').hidden = !mac || viewOnly;
+    $('rv-command').checked = !onAMac;
+    $('rv-paste').textContent = `Paste to ${it}`;
+    $('rv-paste').title = `Put the text on your clipboard onto the ${it}'s clipboard`;
+    $('rv-copy').textContent = `Copy from ${it}`;
+    $('rv-copy').title = `Copy the ${it}'s clipboard text to yours`;
+    $('rv-chat-text').placeholder = `Message to the person at the ${it}`;
     $('rv-log').replaceChildren();
     $('remote-dialog').showModal();
 
@@ -9663,7 +9673,7 @@
     ws.binaryType = 'arraybuffer';
     let screen = null;
     let drawing = Promise.resolve();
-    remote = { ws, viewOnly };
+    remote = { ws, viewOnly, it };
     const stage = $('rv-stage');
     stage.querySelector('.rv-pointer')?.remove();
     // The PC's pointer, drawn here so it moves without waiting for a new picture (agents from 0.13.1).
@@ -9682,6 +9692,10 @@
     }
 
     const send = (m) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
+    // On a Mac, copy, paste and the like use Command, where other keyboards have Ctrl.
+    const swapKeys = () => mac && $('rv-command').checked;
+    const keyCode = (code) => (!swapKeys() ? code
+      : { ControlLeft: 'MetaLeft', ControlRight: 'MetaRight', MetaLeft: 'ControlLeft', MetaRight: 'ControlRight' }[code] ?? code);
 
     // Version 2: every change from one capture in one message, decoded side by side, then "done" back to the PC
     // so it never gets far ahead of what this browser can show.
@@ -9833,12 +9847,12 @@
           screen = m;
           canvas.width = m.w;
           canvas.height = m.h;
-          status(m.viewOnly ? 'Connected (view only)' : 'Connected. Click the picture to control the PC.');
+          status(m.viewOnly ? 'Connected (view only)' : `Connected. Click the picture to control the ${it}.`);
           const monitors = m.monitors ?? [];
           if (monitors.length > 1) {
             $('rv-monitor').replaceChildren(
               ...monitors.map((mon, i) => el('option', { value: i }, `Screen ${i + 1}${mon.primary ? ' (main)' : ''} · ${mon.w}×${mon.h}`)),
-              el('option', { value: -1 }, 'All screens'));
+              ...(m.all === false ? [] : [el('option', { value: -1 }, 'All screens')]));
             $('rv-monitor').value = String(m.m);
             $('rv-monitor').hidden = false;
           }
@@ -9847,8 +9861,8 @@
         }
         if (m.t === 'video') {
           const note = m.on
-            ? `Smooth video is on, made by the PC's ${m.hw ? 'graphics card' : 'processor'}.`
-            : 'This PC can\'t make video, so the picture updates in parts.';
+            ? `Smooth video is on, made by the ${it}'s ${m.hw ? (mac ? 'video chip' : 'graphics card') : 'processor'}.`
+            : `This ${it} can't make video, so the picture updates in parts.`;
           if (note !== videoNote) { videoNote = note; chatNote(note); }
         }
         if (m.t === 'size') {
@@ -9859,9 +9873,10 @@
           ctx.fillRect(0, 0, m.w, m.h);
           screen = { ...screen, w: m.w, h: m.h };
         }
+        if (m.t === 'note' || m.t === 'failed') chatNote(m.s);
         if (m.t === 'chat') chatLine(`${d.hostname}`, m.s, false);
         if (m.t === 'clip') gotClipboard(m.s);
-        if (m.t === 'filedone') fileDone(m.id, true, `Saved on the PC as Downloads\\DeviceHaven\\${m.name}`);
+        if (m.t === 'filedone') fileDone(m.id, true, mac ? `Saved on the Mac as ${m.name}, in the DeviceHaven folder in their home folder` : `Saved on the PC as Downloads\\DeviceHaven\\${m.name}`);
         if (m.t === 'fileerror') fileDone(m.id, false, m.message);
         return;
       }
@@ -9891,8 +9906,12 @@
       mouseup: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'b', b: e.button, d: false, ...at(e) }); },
       contextmenu: (e) => e.preventDefault(),
       wheel: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'w', d: Math.sign(e.deltaY) * 120 }); },
-      keydown: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'k', c: e.code, d: true }); },
-      keyup: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'k', c: e.code, d: false }); },
+      keydown: (e) => { if (viewOnly || !screen) return; e.preventDefault();
+        send({ t: 'k', c: keyCode(e.code), d: true });
+        // Browsers on a Mac never say that a key was let go while Command is held.
+        if (onAMac && e.metaKey && !/^(Meta|Shift|Control|Alt)/.test(e.code)) send({ t: 'k', c: keyCode(e.code), d: false });
+      },
+      keyup: (e) => { if (viewOnly || !screen) return; e.preventDefault(); send({ t: 'k', c: keyCode(e.code), d: false }); },
     };
     for (const [name, fn] of Object.entries(handlers)) canvas.addEventListener(name, fn, name === 'wheel' ? { passive: false } : undefined);
     stage.addEventListener('scroll', placePointer);
@@ -9931,7 +9950,8 @@
     if (!text) { showNotice('Your clipboard has no text.'); return; }
     if (new Blob([JSON.stringify({ t: 'clip', s: text })]).size > 8000) { showNotice('That\'s too much text to paste in one go (about 2,500 characters at most). Send it as a file instead.'); return; }
     remote.send({ t: 'clip', s: text });
-    chatNote('Your clipboard text is now on the PC\'s clipboard. Press Ctrl+V there to paste it.');
+    chatNote(remote.it === 'Mac' ? 'Your clipboard text is now on the Mac\'s clipboard. Press Command+V there to paste it.'
+      : 'Your clipboard text is now on the PC\'s clipboard. Press Ctrl+V there to paste it.');
     $('rv-canvas').focus();
   });
 
@@ -9939,13 +9959,14 @@
   $('rv-cad').addEventListener('click', () => { remote?.send({ t: 'cad' }); $('rv-canvas').focus(); });
 
   async function gotClipboard(text) {
-    if (!text) { chatNote('The PC\'s clipboard has no text.'); return; }
+    const it = remote?.it ?? 'PC';
+    if (!text) { chatNote(`The ${it}'s clipboard has no text.`); return; }
     try {
       await navigator.clipboard.writeText(text);
-      chatNote(`Copied ${text.length.toLocaleString()} characters from the PC's clipboard to yours.`);
+      chatNote(`Copied ${text.length.toLocaleString()} characters from the ${it}'s clipboard to yours.`);
     } catch {
-      chatNote('Your browser blocked the copy. Here is the PC\'s clipboard text:');
-      chatLine('PC clipboard', text, false);
+      chatNote(`Your browser blocked the copy. Here is the ${it}'s clipboard text:`);
+      chatLine(`${it} clipboard`, text, false);
     }
   }
 
@@ -10851,8 +10872,8 @@
 
     // Header
     const probs = problemsFor(d.id);
-    // Linux computers and Macs have no remote screen yet: their main button opens the shell.
-    const remoteBtn = admin && !isWindowsPc(d)
+    // Linux computers, and Macs whose agent is older than its remote screen: the main button opens the shell.
+    const remoteBtn = admin && !isWindowsPc(d) && !inv?.mac?.remoteScreen
       ? el('button', { type: 'button', class: 'btn primary', onclick: () => openLive(d, 'term') }, icon('square-terminal'), 'Open Bash')
       : admin ? el('div', { class: 'btn-group' },
       el('button', { type: 'button', class: 'btn primary', onclick: () => openRemote(d, false) }, icon('screen-share'), 'Remote screen'),
@@ -11062,6 +11083,10 @@
     return x?.fileVault == null ? 'Not known' : x.fileVault ? 'On' : el('span', { class: 'bad' }, x.fileVaultNote ? `Off (${x.fileVaultNote})` : 'Off');
   }
 
+  /** What macOS lets DeviceHaven's remote screen do; somebody allows it once, at the Mac. */
+  const macScreenText = (x) => (x.screenAllowed == null ? 'Not known until someone signs in' : !x.screenAllowed ? 'Not allowed at the Mac yet: click Remote screen for the steps'
+    : x.controlAllowed ? 'Allowed' : 'Allowed to see, not to control yet');
+
   /** What the security checks say about a Mac. */
   function macSecurityPane(d, r, inv) {
     const x = inv?.mac;
@@ -11080,6 +11105,7 @@
         fact('macOS updates by themselves', says(x.systemUpdates, 'On', 'Off')),
         fact('Remote Login (SSH)', says(x.sshOn, 'On', 'Off')),
         fact('Screen Sharing', says(x.screenSharingOn, 'On', 'Off')),
+        x.remoteScreen ? fact('DeviceHaven remote screen', macScreenText(x)) : null,
         fact('Administrators', x.admins?.length ? x.admins.join(', ') : 'Not known'))) : null);
   }
 

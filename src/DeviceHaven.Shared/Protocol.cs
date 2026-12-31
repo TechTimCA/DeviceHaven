@@ -495,7 +495,11 @@ public sealed record MacHealth(
     bool? SystemUpdates = null,
     bool? SshOn = null,
     bool? ScreenSharingOn = null,
-    IReadOnlyList<string>? Admins = null);
+    IReadOnlyList<string>? Admins = null,
+    // DeviceHaven Remote Screen: its version (null: not there, as with older agents), and what macOS allows it
+    int? RemoteScreen = null,
+    bool? ScreenAllowed = null,
+    bool? ControlAllowed = null);
 
 /// <summary>A ZFS pool or a Linux software RAID (mdadm). <see cref="State"/> is in the system's own word (ONLINE, DEGRADED, active).</summary>
 public sealed record StoragePool(string Name, string Kind, string State, bool Healthy, string? Detail = null);

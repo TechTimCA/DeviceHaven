@@ -26,12 +26,18 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
     public async Task<CommandResult> RunAsync(AgentCommand command, RemotePayload payload, CancellationToken ct)
     {
         var started = DateTimeOffset.UtcNow;
-        if (!OperatingSystem.IsWindows()) return Fail("Remote screen needs Windows.");
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) return await RefuseAsync("Remote screen isn't available on Linux.").ConfigureAwait(false);
         if (Interlocked.Exchange(ref _running, 1) == 1) return await RefuseAsync("Another remote session is already running on this PC.").ConfigureAwait(false);
         System.Diagnostics.Process? helper = null;
         try
         {
             var scriptsAllowed = store.LoadConfig().ScriptsAllowed;
+            if (OperatingSystem.IsMacOS())
+            {
+                if (await RunMacAsync(payload, scriptsAllowed, ct).ConfigureAwait(false) is { } reason) return await RefuseAsync(reason).ConfigureAwait(false);
+                return new CommandResult(command.Id, true, $"Remote session ended after {Math.Max(1, (int)Math.Round((DateTimeOffset.UtcNow - started).TotalMinutes))} min", DateTimeOffset.UtcNow);
+            }
+            if (!OperatingSystem.IsWindows()) return Fail("Not available here.");
             if (payload.Unattended && !scriptsAllowed)
                 payload = payload with { Unattended = false };   // a locked-down PC always asks first
 
@@ -114,6 +120,58 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
         return new ServerClient(url, config.Fingerprint!);
     }
 
+    /// <summary>A Mac: its own small app shows the screen. Returns why it couldn't, or null after a session.</summary>
+    [SupportedOSPlatform("macos")]
+    private async Task<string?> RunMacAsync(RemotePayload payload, bool scriptsAllowed, CancellationToken ct)
+    {
+        if (Mac.MacFacts.ConsoleUser() is not { } user) return Mac.MacRemoteScreen.NobodySignedIn;
+        if (!await Mac.MacScreenApp.Busy.WaitAsync(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false)) return "The Mac is busy with another remote session.";
+        try
+        {
+            Mac.MacScreenApp.EnsureInstalled(log);
+            await using var app = await Mac.MacScreenApp.StartAsync(user.Uid, replace: true, log, ct).ConfigureAwait(false);
+            if (app is null) return Mac.MacRemoteScreen.NotStarted;
+            if (await Mac.MacRemoteScreen.PrepareAsync(app, payload, scriptsAllowed, AnswerTimeout, ct).ConfigureAwait(false) is { } reason) return reason;
+            using var socket = await OpenSocketAsync(payload, ct).ConfigureAwait(false);
+            log.LogInformation("Remote session {Session} with {Admin} started", payload.SessionId, payload.Admin);
+            await Mac.MacRemoteScreen.RelayAsync(app, socket, payload.ViewOnly, ct).ConfigureAwait(false);
+            await CloseAsync(socket).ConfigureAwait(false);
+            log.LogInformation("Remote session {Session} ended", payload.SessionId);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or UnauthorizedAccessException)
+        {
+            log.LogWarning(ex, "Remote session failed");
+            return "The remote screen app on the Mac stopped before the session began.";
+        }
+        finally { Mac.MacScreenApp.Busy.Release(); }
+    }
+
+    /// <summary>The agent's side of the session at the server.</summary>
+    private async Task<ClientWebSocket> OpenSocketAsync(RemotePayload payload, CancellationToken ct)
+    {
+        var config = store.LoadConfig();
+        var fingerprint = config.Fingerprint!;
+        var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Authorization", $"Bearer {store.LoadToken()}");
+        socket.Options.SetRequestHeader("X-Remote-Token", payload.Token);
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+        socket.Options.RemoteCertificateValidationCallback = (_, cert, _, _) => Fingerprint.Matches(cert, fingerprint);
+        var uri = new UriBuilder(store.ReadState().ActiveServerUrl ?? config.ServerUrl!) { Scheme = "wss", Path = $"/api/agent/remote/{payload.SessionId}" }.Uri;
+        using var connect = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        connect.CancelAfter(TimeSpan.FromSeconds(30));
+        try { await socket.ConnectAsync(uri, connect.Token).ConfigureAwait(false); }
+        catch { socket.Dispose(); throw; }
+        return socket;
+    }
+
+    private static async Task CloseAsync(ClientWebSocket socket)
+    {
+        if (socket.State != WebSocketState.Open) return;
+        try { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "ended", CancellationToken.None).ConfigureAwait(false); }
+        catch (WebSocketException) { }
+    }
+
     /// <summary>
     /// Joins the screen helper's pipe and the tray's pipe to the server, both ways, until any of them closes.
     /// With no helper, the tray does everything (as in earlier versions).
@@ -121,16 +179,6 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
     [SupportedOSPlatform("windows")]
     private async Task BridgeAsync(RemotePayload payload, bool screenHelper, bool companion, CancellationToken ct)
     {
-        var config = store.LoadConfig();
-        var url = store.ReadState().ActiveServerUrl ?? config.ServerUrl!;
-        using var socket = new ClientWebSocket();
-        socket.Options.SetRequestHeader("Authorization", $"Bearer {store.LoadToken()}");
-        socket.Options.SetRequestHeader("X-Remote-Token", payload.Token);
-        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
-        var fingerprint = config.Fingerprint!;
-        socket.Options.RemoteCertificateValidationCallback = (_, cert, _, _) => Fingerprint.Matches(cert, fingerprint);
-        var uri = new UriBuilder(url) { Scheme = "wss", Path = $"/api/agent/remote/{payload.SessionId}" }.Uri;
-
         await using var screen = screenHelper ? CreatePipe(RemoteProtocol.PipeName(payload.SessionId) + RemoteProtocol.ScreenPipeSuffix, systemOnly: true) : null;
         await using var tray = companion ? CreatePipe(RemoteProtocol.PipeName(payload.SessionId), systemOnly: false) : null;
 
@@ -139,8 +187,8 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
             connect.CancelAfter(TimeSpan.FromSeconds(30));
             if (screen is not null) await screen.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);
             if (tray is not null) await tray.WaitForConnectionAsync(connect.Token).ConfigureAwait(false);   // the tray connects after its "Allow"
-            await socket.ConnectAsync(uri, connect.Token).ConfigureAwait(false);
         }
+        using var socket = await OpenSocketAsync(payload, ct).ConfigureAwait(false);
         log.LogInformation("Remote session {Session} with {Admin} started{Where}", payload.SessionId, payload.Admin, companion ? "" : " at the sign-in screen");
 
         // Tell each side what it does and may do.
@@ -216,15 +264,11 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
 
         try { await Task.WhenAll(tasks).ConfigureAwait(false); }
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or InvalidDataException) { }
-        if (socket.State == WebSocketState.Open)
-        {
-            try { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "ended", CancellationToken.None).ConfigureAwait(false); }
-            catch (WebSocketException) { }
-        }
+        await CloseAsync(socket).ConfigureAwait(false);
         log.LogInformation("Remote session {Session} ended", payload.SessionId);
     }
 
-    private static string? KindOf(byte[] json)
+    internal static string? KindOf(byte[] json)
     {
         try
         {

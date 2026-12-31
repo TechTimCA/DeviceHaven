@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "mac: only build and test the Mac agent"
+        required: false
+        default: ''
 
 permissions:
   contents: write   # needed to publish the installers on the Releases page
@@ -16,6 +21,7 @@ env:
 
 jobs:
   linux-agent:
+    if: inputs.only != 'mac'
     # The Linux agent, native for each kind of Linux computer. The server carries all three and hands them out.
     strategy:
       matrix:
@@ -80,6 +86,9 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Build DeviceHaven Remote Screen (the agent carries it)
+        run: bash src/DeviceHaven.MacScreen/build.sh
+
       - name: Publish agent (osx-arm64, native)
         run: |
           set -eu
@@ -108,6 +117,15 @@ jobs:
 
       - name: Install test (one command, inventory, tools, scripts, message, update in place, uninstall)
         run: bash .github/workflows/mac-install-test.sh
+
+      - name: Keep what the remote screen test saw
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-screen-test   # not agent-*: the installers don't take it
+          path: out/mac-screen-test
+          if-no-files-found: ignore
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         with:

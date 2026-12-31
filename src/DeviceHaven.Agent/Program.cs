@@ -35,7 +35,11 @@ builder.Services.AddSingleton(sp => InventoryCollectorFactory.Create(sp.GetRequi
 #pragma warning disable CA1416 // Each part runs behind an OperatingSystem check; the analyzer doesn't follow it into the lambdas.
 if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
 {
-    if (OperatingSystem.IsMacOS()) builder.Services.AddHostedService<DeviceHaven.Agent.Mac.MacNotices>();
+    if (OperatingSystem.IsMacOS())
+    {
+        builder.Services.AddHostedService<DeviceHaven.Agent.Mac.MacScreenKeeper>();
+        builder.Services.AddHostedService<DeviceHaven.Agent.Mac.MacNotices>();
+    }
     builder.Services.AddSingleton<IRemoteTools>(sp => OperatingSystem.IsMacOS()
         ? new DeviceHaven.Agent.Mac.MacRemoteTools(sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<DeviceHaven.Agent.Mac.MacRemoteTools>>())
         : new DeviceHaven.Agent.Linux.LinuxRemoteTools(sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<DeviceHaven.Agent.Linux.LinuxRemoteTools>>()));

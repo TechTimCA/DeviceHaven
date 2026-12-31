@@ -54,7 +54,10 @@ public sealed class MacInventoryCollector(ILogger<MacInventoryCollector> log) : 
             SystemUpdates: Setting("AutomaticallyInstallMacOSUpdates"),
             SshOn: Loaded("com.openssh.sshd"),
             ScreenSharingOn: Loaded("com.apple.screensharing"),
-            Admins: MacFacts.Admins(Read("/usr/bin/dscl", ".", "-read", "/Groups/admin", "GroupMembership") ?? ""));
+            Admins: MacFacts.Admins(Read("/usr/bin/dscl", ".", "-read", "/Groups/admin", "GroupMembership") ?? ""),
+            RemoteScreen: MacScreenApp.InstalledVersion(),
+            ScreenAllowed: MacScreenApp.LastState?.Screen,
+            ControlAllowed: MacScreenApp.LastState?.Control);
     }
 
     /// <summary>A Software Update switch. Null when it was never touched, so there's nothing to read.</summary>

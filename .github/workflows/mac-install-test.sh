@@ -110,6 +110,32 @@ echo "Somebody at the screen: $(stat -f %Su /dev/console); message window: ${SHO
 [ -n "$SHOWN" ] || [ "$(stat -f %u /dev/console)" -lt 500 ] || fail "the message wasn't shown"
 sudo pkill -f 'osascript.*Hello from the build' || true
 
+echo "== Remote screen"
+SHOTS=$PWD/out/mac-screen-test; mkdir -p "$SHOTS"
+SCREEN_APP='/Library/DeviceHaven/DeviceHaven Remote Screen.app'
+SCREEN="$SCREEN_APP/Contents/MacOS/DeviceHaven Remote Screen"
+codesign --verify --strict "$SCREEN_APP" || fail "the remote screen app isn't in place"
+[ "$(stat -f '%Lp %Su' "$SCREEN")" = "755 root" ] || fail "the remote screen app can be changed by others"
+remote() { # refused|session
+  local SESSION
+  SESSION=$(api POST "admin/devices/$ID/remote" '{"viewOnly":false}' | jq -r .sessionId)
+  KEY="$KEY" NODE_TLS_REJECT_UNAUTHORIZED=0 node .github/workflows/mac-screen-test.mjs "wss://localhost:8443/api/admin/remote/$SESSION" "$SHOTS" "$1"
+}
+screen_fail() { log show --last 5m --style compact --predicate 'process == "DeviceHaven Remote Screen" OR (process == "tccd" AND composedMessage CONTAINS "devicehaven")' 2>/dev/null | tail -60; fail "$1"; }
+node --version
+remote refused || screen_fail "remote screen before it's allowed"
+# What the person does in System Settings. Only possible like this on GitHub's Macs, where this protection is off.
+TCC='/Library/Application Support/com.apple.TCC/TCC.db'
+REQ=$(codesign -d -r- "$SCREEN_APP" 2>/dev/null | sed -n 's/.*designated => //p' | tee /dev/stderr | csreq -r- -b "$WORK/req" && xxd -p "$WORK/req" | tr -d '\n')
+sudo sqlite3 "$TCC" ".schema access" | head -30
+for SERVICE in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+  sudo sqlite3 "$TCC" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier, flags) VALUES ('$SERVICE', 'com.devicehaven.screen', 0, 2, 4, 1, X'$REQ', 'UNUSED', 0);"
+done
+sudo pkill tccd || true
+sleep 2
+remote session || screen_fail "remote screen"
+SCREEN_HASH=$(codesign -dvvv "$SCREEN_APP" 2>&1 | grep '^CDHash=')
+
 echo "== Install again over it, and restart by launchd"
 OLD=$(pgrep -x devicehaven-agent)
 curl -fsSk --pinnedpubkey "$PIN" "$SERVER/api/agent/install/macos.sh" | sudo sh -s || fail "installing over it"
@@ -135,12 +161,18 @@ for _ in $(seq 60); do [ "$(stat -f %i /Library/DeviceHaven/devicehaven-agent)" 
 sleep 15
 pgrep -x devicehaven-agent >/dev/null || fail "not running after updating itself"
 echo "Replaced itself and started again"
+[ "$(codesign -dvvv "$SCREEN_APP" 2>&1 | grep '^CDHash=')" = "$SCREEN_HASH" ] || fail "the update replaced the remote screen app, so macOS would forget what it was allowed"
+ALLOWED=
+for _ in $(seq 40); do api POST "admin/devices/$ID/commands" '{"kind":"inventory.scan"}' >/dev/null 2>&1 || true; sleep 3
+  [ "$(api GET "admin/devices/$ID" | jq -c '.inventory.mac | [.remoteScreen, .screenAllowed, .controlAllowed]')" = '[1,true,true]' ] && { ALLOWED=1; break; }; done
+[ -n "$ALLOWED" ] || { api GET "admin/devices/$ID" | jq -c .inventory.mac; fail "the console doesn't know the screen is still allowed after the update"; }
+echo "Remote screen is still allowed after the update"
 
 echo "== Uninstall"
 sudo devicehaven-agent uninstall
 sleep 2
 ! pgrep -x devicehaven-agent >/dev/null || fail "still running"
-for F in /Library/DeviceHaven /Library/LaunchDaemons/com.devicehaven.agent.plist /Library/Logs/DeviceHaven '/Library/Application Support/DeviceHaven/Agent' /usr/local/bin/devicehaven-agent; do
+for F in /Library/DeviceHaven /Library/LaunchDaemons/com.devicehaven.agent.plist /Library/Logs/DeviceHaven '/Library/Application Support/DeviceHaven/Agent' /usr/local/bin/devicehaven-agent /Library/LaunchAgents/com.devicehaven.screen.plist; do
   sudo test ! -e "$F" -a ! -L "$F" || fail "left $F behind"
 done
 echo "Mac agent: installed, used, updated and removed"
