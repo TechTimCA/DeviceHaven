@@ -36,6 +36,7 @@ static NSTextField *Label(NSString *text, CGFloat size, NSFontWeight weight) {
     NSTextField *label = [NSTextField wrappingLabelWithString:text];
     label.font = [NSFont systemFontOfSize:size weight:weight];
     label.selectable = NO;
+    label.preferredMaxLayoutWidth = 420;
     return label;
 }
 
@@ -184,6 +185,7 @@ void DHShowGuide(NSString *admin) {
     all.alignment = NSLayoutAttributeLeading;
     all.spacing = 14;
     all.edgeInsets = NSEdgeInsetsMake(20, 20, 20, 20);
+    for (NSView *view in all.views) if ([view isKindOfClass:NSTextField.class]) [view.widthAnchor constraintLessThanOrEqualToConstant:420].active = YES;
     all.translatesAutoresizingMaskIntoConstraints = NO;
     [s_guide.contentView addSubview:all];
     NSView *content = s_guide.contentView;

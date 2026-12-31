@@ -178,6 +178,7 @@ public static partial class MacScreenApp
           <key>Label</key><string>{Label}</string>
           <key>ProgramArguments</key><array><string>{Program}</string></array>
           <key>LimitLoadToSessionType</key><string>Aqua</string>
+          <key>ThrottleInterval</key><integer>1</integer>
           <key>ProcessType</key><string>Interactive</string>
           <key>AssociatedBundleIdentifiers</key><string>{Label}</string>
         </dict>

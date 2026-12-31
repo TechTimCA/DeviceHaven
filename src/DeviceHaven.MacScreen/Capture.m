@@ -64,7 +64,25 @@ static BOOL TakeCredit(void) {
 
 void DHCaptureAck(void) { if (s_credits) ReturnCredit(); }
 void DHCaptureMonitor(NSInteger index) { atomic_store(&s_wantMonitor, index); }
-void DHCaptureDisplaysChanged(void) { atomic_store(&s_reload, YES); }
+
+/// Where the displays are and how big. macOS also says "changed" when nothing about them did.
+static uint64_t DisplaysNow(void) {
+    CGDirectDisplayID ids[16];
+    uint32_t count = 0;
+    uint64_t sum = 14695981039346656037ULL;
+    if (CGGetActiveDisplayList(16, ids, &count) != kCGErrorSuccess) return 0;
+    for (uint32_t i = 0; i < count; i++) {
+        CGRect at = CGDisplayBounds(ids[i]);
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(ids[i]);
+        int64_t facts[] = { ids[i], (int64_t)at.origin.x, (int64_t)at.origin.y, (int64_t)at.size.width, (int64_t)at.size.height, mode ? (int64_t)CGDisplayModeGetPixelWidth(mode) : 0 };
+        if (mode) CGDisplayModeRelease(mode);
+        for (size_t f = 0; f < sizeof facts / sizeof *facts; f++) sum = (sum ^ (uint64_t)facts[f]) * 1099511628211ULL;
+    }
+    return sum;
+}
+
+static _Atomic uint64_t s_displays;
+void DHCaptureDisplaysChanged(void) { if (DisplaysNow() != atomic_load(&s_displays)) atomic_store(&s_reload, YES); }
 
 void DHCaptureCaps(int version) {
     if (!s_credits) return;
@@ -581,6 +599,7 @@ static void Run(void) {
     for (;;) {
         @autoreleasepool {
             atomic_store(&s_reload, NO);
+            atomic_store(&s_displays, DisplaysNow());
             NSError *error = nil;
             NSArray<SCDisplay *> *displays = Displays(&error);
             if (displays.count == 0) {

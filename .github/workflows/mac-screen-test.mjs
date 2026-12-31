@@ -115,7 +115,16 @@ try {
   await key('KeyS', 'MetaLeft');
   for (let i = 0; i < 30 && !readFileSync(text, 'utf8'); i++) await sleep(200);
   console.log('Typed:', JSON.stringify(readFileSync(text, 'utf8')));
-  if (readFileSync(text, 'utf8').trim() !== 'dh 42A') { shot('typing-failed.png'); throw new Error('Typing went wrong'); }
+  if (readFileSync(text, 'utf8').trim().toLowerCase() !== 'dh 42a')   // TextEdit writes a capital by itself
+    { shot('typing-failed.png'); throw new Error('Typing went wrong'); }
+
+  // macOS's own monthly question, if it's there: can it be answered from the console? (Good to know; not required.)
+  shot('4-before-clicking-allow.png');
+  send({ t: 'b', b: 0, d: true, x: Math.round(width / 2), y: 398 });
+  await sleep(80);
+  send({ t: 'b', b: 0, d: false, x: Math.round(width / 2), y: 398 });
+  await sleep(2500);
+  shot('5-after-clicking-allow.png');
 
   // A drag, which also makes the picture move
   send({ t: 'b', b: 0, d: true, x: Math.round(width / 2), y: 60 });
@@ -140,8 +149,8 @@ try {
 
   send({ t: 'chat', s: 'Hello from the build. I moved a window around.' });
   await sleep(3000);
-  shot('4-chat.png');
-  savePng('5-as-the-console-sees-it.png');
+  shot('6-chat.png');
+  savePng('7-as-the-console-sees-it.png');
   writeFileSync(`${folder}/video.h264`, Buffer.concat(video));
   console.log(`Picture ${width}x${height}; ${seen.batches} batches, ${seen.exact} exact areas, ${seen.video} video pictures (${seen.keys} key) of ${[...seen.sizes]}, ${Buffer.concat(video).length} bytes`);
   if (!seen.video || !seen.keys) throw new Error('No video');

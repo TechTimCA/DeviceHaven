@@ -83,7 +83,7 @@ public sealed class RemoteRelay(Store store, TimeProvider time, ILogger<RemoteRe
         session.Viewer.TrySetResult(viewer);
         await SendTextAsync(viewer, session.Shell
             ? """{"t":"status","s":"Waiting for the PC…"}"""
-            : """{"t":"status","s":"Waiting for the person at the PC to allow the connection…"}""", ct).ConfigureAwait(false);
+            : """{"t":"status","s":"Waiting for the person at the computer to allow the connection…"}""", ct).ConfigureAwait(false);
         var prefix = session.Shell ? "shell" : "remote";
 
         WebSocket pc;
