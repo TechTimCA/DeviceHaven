@@ -48,8 +48,9 @@ on your own network: there is no cloud service, no account and no tracking.
 - **Image versions**: earlier builds kept to go back to, monthly rebuilds after Patch Tuesday, capturing a reference PC set up by hand, and reinstalling Windows on a PC while keeping people's files.
 - **Macs with Apple silicon (first version)**: one command in Terminal installs the agent on macOS 14 or newer.
   The console shows the hardware, storage, battery, apps and macOS version, checks FileVault, the firewall, Gatekeeper
-  and System Integrity Protection, and gives you a remote shell, files, scripts, messages and restarts. macOS updates,
-  Mac apps and remote screen aren't there yet.
+  and System Integrity Protection, and gives you a remote shell, files, scripts, messages and restarts. Remote screen shows and controls the
+  Mac once someone at it has allowed that in System Settings; the person is asked each time, unless the group says otherwise.
+  macOS updates and Mac apps aren't there yet.
 - **Server on Windows or Linux**: an MSI for Windows, or a `.deb` for Debian/Ubuntu and Proxmox LXC containers.
 - **Audit log** that can only be added to, never edited or deleted.
 

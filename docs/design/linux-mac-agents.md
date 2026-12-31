@@ -24,7 +24,7 @@ Today these need a second set of tools, or none at all. Nobody notices a full di
 | Services | Windows services | systemd units, timers, journal | launchd jobs, unified log |
 | Security facts | BitLocker, Defender, firewall | unattended upgrades, SSH settings, ufw/firewalld, failed logins | FileVault, firewall, Gatekeeper, SIP, XProtect |
 | Shell | PowerShell | bash (or sh) | zsh |
-| Remote screen | DeviceHaven's own | Not at first (see questions) | The Mac's Screen Sharing, through DeviceHaven |
+| Remote screen | DeviceHaven's own | Not at first (see questions) | DeviceHaven's own |
 | App for the person | DeviceHaven window and tray | None (servers) | Menu bar app |
 
 **Builds:**
@@ -82,7 +82,7 @@ Today these need a second set of tools, or none at all. Nobody notices a full di
 7. **Proxmox** (`07.png`): a host's VMs and containers with state, CPU, memory, uptime and last backup, plus ZFS pool health and failed backups as alerts. Start, shut down, snapshot, back up now, open the console. Guests running the agent link to their own page.
    - It reads everything on the host through Proxmox's own tools (`pvesh`, `pct`, `qm`), so no API token is needed.
 8. **Docker** (`08.png`): any Linux computer with Docker gets a Containers tab with state, restarts, ports, and whether a newer image is out. A container stuck restarting is flagged with its last log lines. Restart, stop, update to the newer image (Compose projects together), logs, and a shell inside.
-9. **A Mac's page** (`09.png`): FileVault (with the recovery key kept in DeviceHaven, like BitLocker), firewall, Gatekeeper and SIP, automatic updates, battery health, and macOS and app updates. Remote screen uses the Mac's own Screen Sharing, tunnelled through the agent's existing connection, so nothing extra is opened on your network.
+9. **A Mac's page** (`09.png`): FileVault (with the recovery key kept in DeviceHaven, like BitLocker), firewall, Gatekeeper and SIP, automatic updates, battery health, and macOS and app updates. Remote screen is DeviceHaven's own (see section 8), through the agent's existing connection, so nothing extra is opened on your network.
 10. **Apps on a Mac** (`10.png`): the Apps area gets Mac apps from Homebrew casks, and your own .pkg or .dmg files, next to the Windows ones, with the same Required and Available assignments. Everything else installed is listed too (App Store, Homebrew, downloaded) with updates where known.
 11. **Update rings** (`11.png`): rings stay the one place for update timing. Each ring gets a **Linux** and a **macOS** tab next to Windows updates:
     - security fixes automatically at the maintenance window
@@ -103,7 +103,7 @@ Today these need a second set of tools, or none at all. Nobody notices a full di
 | App catalog, Required/Available | winget, MSI | Not at first (servers rarely need it) | Homebrew casks, .pkg/.dmg |
 | Disk encryption key escrow | BitLocker | Not at first (LUKS is rare on servers) | FileVault (needs the person once, or MDM) |
 | Settings (Group Policy-like) | Yes | SSH, firewall, auto-updates, sysctl | Screen lock, firewall, defaults |
-| Remote screen | Yes | Not at first | Screen Sharing |
+| Remote screen | Yes | Not at first | Yes, once someone has allowed it at the Mac |
 | Proxmox VMs/containers, ZFS, backups | — | Yes | — |
 | Docker containers | — | Yes | Docker Desktop: list only |
 | Imaging | Yes | — | — |
@@ -132,7 +132,7 @@ Today these need a second set of tools, or none at all. Nobody notices a full di
    - FileVault key escrow
 6. **Mac menu bar app and remote screen:**
    - the menu bar app: status, updates, apps, and Get help
-   - Screen Sharing through the agent's connection
+   - remote screen, with a small app of its own (section 8)
 7. **Settings and fixes for Linux and Mac:**
    - SSH hardening, firewall, automatic updates, Mac screen lock and defaults, as settings in the Group Policy editor
    - remediations ("Fix with a setting" on the pages above)
@@ -153,3 +153,15 @@ Each step ships on its own. Linux comes first because it needs nothing from Appl
 4. **Proxmox actions.** Should the first version be read-only (state, backups, storage, alerts), with start, stop, snapshot and back up added once you've seen it? Or all of it at once?
 5. **Agent in every container, or host only?** The Proxmox host alone already shows each guest's state, CPU, memory and backups. Putting the agent inside a container adds its own updates, services, shell and Docker.
    - Should DeviceHaven offer "add the agent to every new container" as a setting, or leave it to you per container?
+
+## 8. Remote screen on Macs
+
+The first plan was to pass macOS's own Screen Sharing through the agent. It was dropped: switching Screen Sharing on opens a port on the Mac for the whole network, it needs the Mac's password each time, and it can't ask the person first the way DeviceHaven does on Windows.
+
+- **A separate small app**, `DeviceHaven Remote Screen` (`src/DeviceHaven.MacScreen`, Objective-C, only what macOS includes). It runs only while someone is connecting. The agent starts it through launchd in the session of the person at the screen, and talks to it over a socket that only that person's session and the agent can use. The agent checks that the program on the other end really is its own app.
+- **The same rules as Windows:** the person is asked each time, unless the group allows connecting without asking. A bar at the top shows who is connected, with Chat and Stop.
+- **Permission.** Someone switches on Screen Recording and Accessibility once, in System Settings. macOS remembers that for the exact program file, because the app isn't signed with a paid Apple certificate. So the agent carries the app but replaces it only when the app's own version goes up, and ordinary agent updates leave the permission alone. A test fails when the app's source changes without a new version (`source.lock`).
+- **Limits.**
+  - macOS 15 and newer ask about once a month whether the app may keep seeing the screen. Only MDM can switch that off.
+  - Somebody has to be signed in: the sign-in screen after a restart can't be shown.
+  - One display at a time, with a choice between them.
