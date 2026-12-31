@@ -320,6 +320,7 @@ public sealed partial class Store
         {
             Maintenance = ring?.Window,
             Restarts = ring?.Restarts ?? RestartRules.Default,
+            MacAutomaticUpdates = ring is { MacAutomatic: true, Paused: false },
             RestartDeadlineHours = ring?.RestartDeadlineHours ?? global.RestartDeadlineHours,
         };
     }
@@ -349,7 +350,7 @@ public sealed partial class Store
         {
             cmd.CommandText = """
                 SELECT u.kind, u.key, u.severity, COALESCE(u.categories, ''), f.first_seen_at, u.available_version,
-                       EXISTS (SELECT 1 FROM update_marks m WHERE m.kind = u.kind AND m.key = u.key AND m.mark = 'pushed'), u.title
+                       EXISTS (SELECT 1 FROM update_marks m WHERE m.kind = u.kind AND m.key = u.key AND m.mark = 'pushed'), u.title, u.may_restart
                 FROM device_updates u
                 LEFT JOIN update_first_seen f ON f.kind = u.kind AND f.key = CASE WHEN u.kind IN ('app', 'linux') AND u.available_version IS NOT NULL THEN u.key || '@' || u.available_version ELSE u.key END
                 WHERE u.device_id = $d
@@ -358,15 +359,15 @@ public sealed partial class Store
                   AND NOT EXISTS (SELECT 1 FROM update_marks m WHERE m.kind = u.kind AND m.key = u.key AND m.mark = 'paused')
                 """;
             cmd.Parameters.AddWithValue("$d", deviceId.ToString());
-            var rows = new List<(string Kind, string Key, string? Severity, string[] Categories, TimeSpan Age, string? Version, bool Pushed, string Title)>();
+            var rows = new List<(string Kind, string Key, string? Severity, string[] Categories, TimeSpan Age, string? Version, bool Pushed, string Title, bool Restart)>();
             using (var r = cmd.ExecuteReader())
                 while (r.Read())
                 {
                     var firstSeen = r.IsDBNull(4) ? now : DateTimeOffset.Parse(r.GetString(4), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
                     rows.Add((r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
-                        r.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries), now - firstSeen, r.IsDBNull(5) ? null : r.GetString(5), r.GetInt64(6) != 0, r.GetString(7)));
+                        r.GetString(3).Split('|', StringSplitOptions.RemoveEmptyEntries), now - firstSeen, r.IsDBNull(5) ? null : r.GetString(5), r.GetInt64(6) != 0, r.GetString(7), !r.IsDBNull(8) && r.GetInt64(8) != 0));
                 }
-            foreach (var (kind, key, severity, categories, age, version, pushed, title) in rows)
+            foreach (var (kind, key, severity, categories, age, version, pushed, title, restart) in rows)
             {
                 // Pushed to every PC now: no waits, gates or ring rules (a PC that reports it later gets it too).
                 if (pushed) { items.Add(new ApprovalItem(kind, key, [deviceId])); continue; }
@@ -374,7 +375,8 @@ public sealed partial class Store
                 var allowed = definitions
                     || (settings is not null && kind == UpdateKinds.Windows && RingAllows(settings, severity, categories, age, title))
                     || (settings is not null && kind == UpdateKinds.App && RingAllowsApp(settings, key, age))
-                    || (settings is not null && kind == UpdateKinds.Linux && RingAllowsLinux(settings, !string.IsNullOrEmpty(severity), age));
+                    || (settings is not null && kind == UpdateKinds.Linux && RingAllowsLinux(settings, !string.IsNullOrEmpty(severity), age))
+                    || (settings is not null && kind == UpdateKinds.MacOS && RingAllowsMac(settings, restart, categories.Contains(MacUpdateFacts.Upgrade), age));
                 // The ring before has to have it working first (virus definitions never wait).
                 // A Linux security fix doesn't wait for another ring either: it's a small change to one package.
                 var rightAway = settings is not null && ((kind == UpdateKinds.App && AppRule(settings, key)?.Mode == RingAppModes.Now) || (kind == UpdateKinds.Linux && !string.IsNullOrEmpty(severity)));

@@ -286,7 +286,9 @@ public sealed partial class Store
     internal HashSet<Guid> RequiredOn(string appKey)
     {
         var resolver = AppResolver();
-        return Unscoped(ListDevices).Where(d => !d.Revoked && d.Platform == AgentPlatforms.Windows && resolver.For(appKey, d.Id, d.GroupId)?.Intent == AppIntents.Required).Select(d => d.Id).ToHashSet();
+        var (kind, id) = SplitAppKey(appKey);
+        var platform = PlatformOf(kind, id);
+        return Unscoped(ListDevices).Where(d => !d.Revoked && d.Platform == platform && resolver.For(appKey, d.Id, d.GroupId)?.Intent == AppIntents.Required).Select(d => d.Id).ToHashSet();
     }
 
     /// <summary>
@@ -434,7 +436,7 @@ public sealed partial class Store
                 var sent = kind == AppKinds.Catalog ? catalog.GetValueOrDefault(id) : Guid.TryParse(id, out var pid) ? packages.GetValueOrDefault(pid) : null;
                 // It has the app already: nothing will be sent, and nothing needs testing there.
                 if (kind == AppKinds.Catalog && sent is null)
-                    return GetCatalogApp(id) is { } app && AppPc(d.DeviceId)?.Programs is { } programs && FindProgram(programs, app.Name) is not null ? (true, null) : null;
+                    return GetCatalogApp(id) is { } app && AppPc(d.DeviceId)?.Programs is { } programs && FindProgram(programs, app.ProgramName, app.Platform) is not null ? (true, null) : null;
                 if (sent is not { Action: "install" } || (kind == AppKinds.Package && r.Version is { } v && sent.Version != v)) return null;
                 if (sent.CommandStatus is "pending" or "sent") return null;   // a job that's never finished fails by itself
                 if (sent.ItemStatus == "done" || (sent.ItemStatus is null && sent.CommandStatus == "done")) return (true, null);

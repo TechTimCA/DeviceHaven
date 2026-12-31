@@ -53,6 +53,10 @@ public static partial class MacFacts
     /// <c>system_profiler -json SPApplicationsDataType</c>: the apps people see, in the Applications folders. macOS's own
     /// helpers in /System and apps inside other apps are left out.
     /// </summary>
+    /// <summary>macOS's version from its own tool: .NET can say 16 for macOS 26. It only changes with a restart.</summary>
+    public static string SystemVersion => _systemVersion ??= Linux.LinuxFacts.Run("/usr/bin/sw_vers", ["-productVersion"], 10_000).Output.Trim();
+    private static string? _systemVersion;
+
     public static List<InstalledApp> ParseApps(string json)
     {
         var list = new List<InstalledApp>();

@@ -81,7 +81,7 @@ public static partial class ImagingEndpoints
             {
                 packages = store.ListPackages().Select(p => new { id = p.Id.ToString(), p.Name }),
                 // Your catalog's apps, then the suggested ones not in it; any other winget ID can be typed.
-                apps = store.ListCatalog().Select(a => new { a.Id, a.Name })
+                apps = store.ListCatalog().Where(a => a.Platform == AgentPlatforms.Windows).Select(a => new { a.Id, a.Name })
                     .Concat(CatalogSuggestions.Apps.Where(x => store.GetCatalogApp(x.Id) is null).Select(x => new { x.Id, x.Name }))
                     .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase),
                 capabilities = ImageCatalog.Capabilities,

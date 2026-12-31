@@ -148,7 +148,7 @@ public static class SecurityRules
     {
         var inv = f.Inventory;
         if (inv?.Linux is { } linux) return ScoreLinux(linux, f);
-        if (inv?.Mac is { } mac) return ScoreMac(mac);
+        if (inv?.Mac is { } mac) return ScoreMac(mac, f);
         var s = inv?.Security;
         var system = inv?.Disks.FirstOrDefault(d => d.Name.StartsWith("C", StringComparison.OrdinalIgnoreCase));
         bool? firewall = s is null || (s.FirewallDomain is null && s.FirewallPrivate is null && s.FirewallPublic is null) ? null
@@ -209,13 +209,14 @@ public static class SecurityRules
     }
 
     /// <summary>A Mac: its disk, and the protections macOS has built in.</summary>
-    private static SecurityScore ScoreMac(MacHealth mac) => Scored(
+    private static SecurityScore ScoreMac(MacHealth mac, Facts f) => Scored(
     [
         new("filevault", "Disk encrypted (FileVault)", mac.FileVault, 20, "Turn on FileVault in System Settings > Privacy & Security, and keep its recovery key safe."),
         new("sip", "System Integrity Protection on", mac.Sip, 15, "Start the Mac in Recovery, open Terminal there and run: csrutil enable"),
         new("gatekeeper", "Only apps from known makers open (Gatekeeper)", mac.Gatekeeper, 10, "In System Settings > Privacy & Security, allow apps from the App Store and known developers only."),
         new("firewall", "Firewall on", mac.FirewallOn, 10, "Turn it on in System Settings > Network > Firewall."),
-        new("auto-updates", "Security fixes install by themselves", mac.SecurityUpdates, 15, "In System Settings > General > Software Update > Automatic updates, turn on security responses and system files."),
+        new("auto-updates", "Security fixes install by themselves", mac.SecurityUpdates, 15, "Turn on macOS's own updates on the macOS tab of its update ring, or in System Settings > General > Software Update."),
+        new("updates", "No security updates waiting over 14 days", f.PendingSecurityUpdateDays is { } d ? d <= 14 : null, 15, "Approve or install the waiting macOS updates."),
         new("few-admins", "Two or fewer administrators", mac.Admins is { Count: > 0 } admins ? admins.Count <= 2 : null, 5, "Make everyday accounts standard users in System Settings > Users & Groups."),
     ]);
 

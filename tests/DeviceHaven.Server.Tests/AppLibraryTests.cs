@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using DeviceHaven.Shared;
 using DeviceHaven.Server.Data;
 using DeviceHaven.Server.Software;
 using Microsoft.Data.Sqlite;

@@ -117,6 +117,7 @@ public static class CommandKinds
     public const string InstallAppUpdates = "apps.upgrade";
     public const string InstallWindowsUpdates = "windows.install";
     public const string InstallLinuxUpdates = "linux.upgrade";   // new versions of installed packages, with apt, dnf, zypper or apk
+    public const string InstallMacUpdates = "macos.install";   // macOS updates, by softwareupdate's own names for them
     public const string Notify = "notify";
     public const string RequestRestart = "restart.request";
     public const string InstallApps = "apps.install";
@@ -148,7 +149,7 @@ public static class CommandKinds
 
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
-        ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, InstallLinuxUpdates, Notify, RequestRestart,
+        ScanInventory, ScanUpdates, InstallAppUpdates, InstallWindowsUpdates, InstallLinuxUpdates, InstallMacUpdates, Notify, RequestRestart,
         InstallApps, UninstallApps, RunScript, ListProcesses, StopProcess, ListServices, ControlService, ReadEventLog, RemoteStart,
         InstallPackage, UninstallPackage, SendWake, BuildImage, RotateAdminPassword, ShellStart, Defender, LostOn, LostOff, Wipe, Refresh, Shutdown, AdminGrant, VendorUpdates, ScanVendorUpdates, Reimage, PolicyTemplates,
     };
@@ -249,7 +250,8 @@ public sealed record UpdateReport(
     string? AppScanError = null,
     string? WindowsScanError = null,
     IReadOnlyList<VersionHold>? Holds = null,
-    IReadOnlyList<PackageUpdate>? Packages = null);
+    IReadOnlyList<PackageUpdate>? Packages = null,
+    IReadOnlyList<MacUpdate>? Mac = null);
 
 /// <summary>A Linux package with a newer version. <see cref="Security"/> is false where the distribution doesn't say (Alpine, Proxmox's own packages).</summary>
 public sealed record PackageUpdate(string Name, string? Current, string Available, bool Security, string? Source, bool MayRestart);
@@ -283,6 +285,7 @@ public static class UpdateKinds
     public const string App = "app";
     public const string Windows = "windows";
     public const string Linux = "linux";
+    public const string MacOS = "macos";
 }
 
 /// <summary>
@@ -305,7 +308,9 @@ public sealed record AgentSettings(
     MaintenanceWindow? Maintenance = null,
     IReadOnlyList<string>? ServerUrls = null,
     WindowsAppSettings? App = null,
-    RestartRules? Restarts = null)
+    RestartRules? Restarts = null,
+    // Macs: keep macOS's own automatic updates on (from the update ring)
+    bool MacAutomaticUpdates = false)
 {
     public const int MinCheckInSeconds = 30;
     public const int MaxCheckInSeconds = 86_400;      // once a day

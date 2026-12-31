@@ -56,6 +56,7 @@
   }
 
   const isWindowsPc = (d) => platformOf(d) === 'windows';
+  const isMacApp = (id) => /^cask\./i.test(id ?? '');   // apps for Macs come from Homebrew's list, the others from winget
   const platformIcon = (d) => (platformOf(d) === 'linux' ? 'server' : platformOf(d) === 'macos' && d?.kind !== 'desktop' && d?.kind !== 'vm' ? 'laptop' : 'monitor');
 
   function el(tag, props = {}, ...children) {
@@ -707,7 +708,8 @@
     const apps = state.updates.filter((u) => u.kind === 'app');
     const wins = state.updates.filter((u) => u.kind === 'windows');
     const pkgs = state.updates.filter((u) => u.kind === 'linux');
-    const security = [...wins, ...pkgs].filter((u) => /critical|important|security/i.test(`${u.severity ?? ''} ${u.title}`));
+    const macs = state.updates.filter((u) => u.kind === 'macos');
+    const security = [...wins, ...pkgs, ...macs].filter((u) => /critical|important|security/i.test(`${u.severity ?? ''} ${u.title}`));
     const waiting = state.updates.filter((u) => u.devices.some((d) => d.approvalStatus !== 'approved'));
     const failed = state.updates.filter((u) => u.devices.some((d) => d.approvalStatus === 'failed'));
     const row = (name, label, n, cls = '') => el('a', { class: 'list-row', href: '#updates' }, icon(name, cls), el('span', { class: 'grow' }, label), el('strong', {}, String(n)));
@@ -715,6 +717,7 @@
       row('app-window', 'App updates', apps.length),
       row('refresh-cw', 'Windows updates', wins.length),
       ...(pkgs.length ? [row('server', 'Linux packages', pkgs.length)] : []),
+      ...(macs.length ? [row('laptop', 'macOS updates', macs.length)] : []),
       row('shield-check', 'Security and critical', security.length, security.length ? 'ico-warn' : ''),
       row('clock', 'Waiting for your approval', waiting.length),
       ...(failed.length ? [row('circle-alert', 'Failed to install', failed.length, 'ico-bad')] : []));
@@ -1212,7 +1215,7 @@
     return el('span', { class: `pill ${severity.toLowerCase()}` }, severity);
   }
 
-  const updateKind = (kind) => ({ app: 'App', linux: 'Package' }[kind] ?? 'Windows');
+  const updateKind = (kind) => ({ app: 'App', linux: 'Package', macos: 'macOS' }[kind] ?? 'Windows');
 
   async function approve(items) {
     const r = await api('updates/approve', { method: 'POST', body: JSON.stringify({ items }) });
@@ -1297,6 +1300,13 @@
     $('approve-security-linux').hidden = pendingFixes.length === 0;
     $('approve-all-linux').onclick = () => approve(open(pkgs).map((u) => ({ kind: u.kind, key: u.key })));
     $('approve-security-linux').onclick = () => approve(pendingFixes.map((u) => ({ kind: u.kind, key: u.key })));
+
+    const macs = state.updates.filter((u) => u.kind === 'macos').sort(byDecline);
+    $('mac-updates-card').hidden = macs.length === 0;
+    $('mac-updates').replaceChildren(...macs.map((u) => el('tr', { class: u.declinedAt ? 'declined' : null },
+      el('td', { class: 'name' }, u.title), el('td', {}, u.severity ? el('span', { class: 'pill warn' }, 'Security') : ''),
+      el('td', {}, u.mayRestart ? 'Somebody at the Mac' : 'By itself'),
+      devicesCell(u), statusCell(u), actionsCell(u))));
 
     $('no-app-updates').hidden = apps.length > 0;
     $('no-windows-updates').hidden = wins.length > 0;
@@ -1978,7 +1988,7 @@
     { key: 'security', title: 'Only security and critical updates', text: 'Everything else waits for you on Updates waiting' },
     { key: 'approve', title: 'Only the ones I approve', text: 'Nothing installs until you press Approve' },
   ];
-  const RING_TABS = [['windows', 'Windows updates'], ['drivers', 'Drivers and firmware'], ['apps', 'Apps'], ['linux', 'Linux'], ['installs', 'Installs and restarts'], ['assigned', 'Assigned to'], ['history', 'History']];
+  const RING_TABS = [['windows', 'Windows updates'], ['drivers', 'Drivers and firmware'], ['apps', 'Apps'], ['linux', 'Linux'], ['macos', 'macOS'], ['installs', 'Installs and restarts'], ['assigned', 'Assigned to'], ['history', 'History']];
   const RING_ACTIONS = {
     'updates.ring_created': 'Made', 'updates.ring_saved': 'Changed', 'updates.ring_moved': 'Moved', 'updates.ring_paused': 'Paused',
     'updates.ring_resumed': 'Started again', 'updates.ring_deleted': 'Deleted',
@@ -2299,7 +2309,7 @@
     $('ring-tabs').replaceChildren(...RING_TABS.map(([k, label]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(ringPage.tab === k),
       onclick: () => { ringPage.tab = k; drawRingPage(); } }, label)));
     drawRingBar();
-    $('ring-pane').replaceChildren(({ windows: ringWindowsPane, drivers: ringDriversPane, apps: ringAppsPane, linux: ringLinuxPane, installs: ringInstallsPane, assigned: ringAssignedPane, history: ringHistoryPane })[ringPage.tab]());
+    $('ring-pane').replaceChildren(({ windows: ringWindowsPane, drivers: ringDriversPane, apps: ringAppsPane, linux: ringLinuxPane, macos: ringMacPane, installs: ringInstallsPane, assigned: ringAssignedPane, history: ringHistoryPane })[ringPage.tab]());
   }
 
   function drawRingBar() {
@@ -2447,11 +2457,11 @@
     mode.addEventListener('change', show);
     show();
     const ok = await askWith(rule ? `Exception for ${ringAppName(rule.id)}` : 'Add an exception', el('div', { class: 'ask-form' },
-      el('label', { class: 'field' }, el('span', {}, 'App (winget ID)'), id), el('datalist', { id: 'rule-apps' }, ...known.map(([k, t]) => el('option', { value: k }, t))),
+      el('label', { class: 'field' }, el('span', {}, 'App (its ID)'), id), el('datalist', { id: 'rule-apps' }, ...known.map(([k, t]) => el('option', { value: k }, t))),
       el('label', { class: 'field' }, el('span', {}, 'In this ring'), mode), daysRow, el('label', { class: 'field' }, el('span', {}, 'Note'), note)), { ok: rule ? 'Change' : 'Add' });
     if (!ok) return;
     const key = id.value.trim();
-    if (!/^[A-Za-z0-9][A-Za-z0-9.\-_+]{0,127}$/.test(key)) { toast('That isn\'t a winget ID. They look like Zoom.Zoom.', 'error'); return; }
+    if (!/^[A-Za-z0-9][A-Za-z0-9.\-_+]{0,127}$/.test(key)) { toast('That isn\'t an app ID. They look like Zoom.Zoom, or cask.zoom on a Mac.', 'error'); return; }
     const made = { id: key, mode: mode.value, days: mode.value === 'wait' ? Math.min(60, Math.max(0, Number(days.value) || 0)) : 0, note: note.value.trim() || null };
     s.appExceptions = [...(s.appExceptions ?? []).filter((x) => x.id.toLowerCase() !== key.toLowerCase()), made].sort((a, b) => a.id.localeCompare(b.id));
     ringChanged(true);
@@ -2485,18 +2495,18 @@
 
   function ringAppsPane() {
     const s = ringPage.draft.settings;
-    const list = el('textarea', { rows: '6', spellcheck: 'false', placeholder: 'Google.Chrome\nMozilla.Firefox\n7zip.7zip', disabled: isFullAdmin() ? null : '' });
+    const list = el('textarea', { rows: '6', spellcheck: 'false', placeholder: 'Google.Chrome\nMozilla.Firefox\ncask.google-chrome', disabled: isFullAdmin() ? null : '' });
     list.value = (s.appAllowList ?? []).join('\n');
     list.addEventListener('input', () => { s.appAllowList = list.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean); ringChanged(); });
     const waiting = [...new Set((state.updates ?? []).filter((u) => u.kind === 'app').map((u) => u.key))];
     return el('div', {},
-      ringSec('app-window', 'App updates', 'New versions of installed apps, from winget',
+      ringSec('app-window', 'App updates', 'New versions of installed apps, from winget on Windows PCs and from Homebrew\'s list on Macs',
         ringRow('Install automatically', null, ringRadios('ra', [
           { key: 'off', title: 'Only the ones I approve', text: 'They wait for you on Updates waiting' },
           { key: 'listed', title: 'Only the apps I list', text: 'Others wait for you' },
-          { key: 'all', title: 'All apps', text: 'Every app winget can update' },
+          { key: 'all', title: 'All apps', text: 'Every app there\'s a newer version of' },
         ], s.appsAuto, (k) => { s.appsAuto = k; ringChanged(true); })),
-        s.appsAuto === 'listed' ? ringRow('Apps to keep up to date', 'winget IDs, one per line', list,
+        s.appsAuto === 'listed' ? ringRow('Apps to keep up to date', 'App IDs, one per line. Mac apps start with cask.', list,
           waiting.length ? el('small', { class: 'muted' }, `Apps with updates waiting right now: ${waiting.slice(0, 12).join(', ')}`) : null) : null,
         s.appsAuto === 'off' ? null : ringRow('Wait after release', null,
           el('div', { class: 'inline' }, ringNumber(s.appDelayDays, 0, 60, (n) => { s.appDelayDays = n; }), el('span', {}, 'days after the new version appears'))),
@@ -2543,6 +2553,37 @@
         s.linuxRestart ? el('div', { class: 'callout warn' }, icon('triangle-alert', 'sm'), 'Restarting a Proxmox host restarts every VM and container on it. Put hosts in a ring that only tells you, unless that\'s fine.') : null),
       el('div', { class: 'callout info' }, icon('info', 'sm'), el('span', {}, 'Alpine and Proxmox\'s own packages don\'t say which updates are security fixes, so they follow Other updates. ',
         'An update that would remove another package is never installed by itself. Installs keep to the maintenance window on the Installs and restarts tab.')));
+  }
+
+  function ringMacText(s) {
+    const one = (auto, days, how) => (auto ? `${how}${days ? ` after ${plural(days, 'day')}` : ''}` : 'you approve');
+    return `Without a restart: ${one(s.macQuietAuto, s.macQuietDelayDays, 'automatic')}, with a restart: ${one(s.macSystemAuto, s.macSystemDelayDays, 'ask the person')}, macOS's own automatic updates: ${s.macAutomatic ? 'kept on' : 'left as they are'}`;
+  }
+
+  function ringMacPane() {
+    const s = ringPage.draft.settings;
+    const wait = (key, fallback) => ringRow('Wait first', 'Counted from when one of your Macs first saw it',
+      el('div', { class: 'inline' }, ringNumber(s[key] ?? fallback, 0, 60, (n) => { s[key] = n; }), 'days'));
+    return el('div', {},
+      ringSec('shield-check', 'macOS\'s own automatic updates', 'Apple\'s switches in System Settings, General, Software Update',
+        ringRow('On Macs in this ring', null, ringRadios('rma', [
+          { key: 'on', title: 'Keep them on', text: 'macOS checks, downloads and installs its updates and security fixes, usually at night. Someone may still have to enter a password' },
+          { key: 'leave', title: 'Leave them as they are', text: 'Each Mac keeps what\'s set on it' },
+        ], s.macAutomatic ? 'on' : 'leave', (k) => { s.macAutomatic = k === 'on'; ringChanged(true); }))),
+      ringSec('refresh-cw', 'Updates without a restart', 'Safari and other parts of macOS',
+        ringRow('Install', null, ringRadios('rmq', [
+          { key: 'auto', title: 'Automatically', text: 'Nobody at the Mac has to do anything' },
+          { key: 'approve', title: 'Only the ones I approve', text: 'They wait for you on Updates waiting and on the Mac\'s page' },
+        ], s.macQuietAuto ? 'auto' : 'approve', (k) => { s.macQuietAuto = k === 'auto'; ringChanged(true); })),
+        s.macQuietAuto ? wait('macQuietDelayDays', 0) : null),
+      ringSec('rotate-ccw', 'macOS updates with a restart', 'Such as 26.1 to 26.2',
+        ringRow('Start them', null, ringRadios('rms', [
+          { key: 'auto', title: 'Download it and ask the person at the Mac', text: 'A notice once a day with a button that opens Software Update, until it\'s installed' },
+          { key: 'approve', title: 'Only the ones I approve', text: 'Approving one does the same: it downloads, and the person is asked' },
+        ], s.macSystemAuto ? 'auto' : 'approve', (k) => { s.macSystemAuto = k === 'auto'; ringChanged(true); })),
+        s.macSystemAuto ? wait('macSystemDelayDays', 7) : null),
+      el('div', { class: 'callout info' }, icon('info', 'sm'), el('span', {}, 'On Macs with Apple silicon, Apple only lets someone who uses the Mac start these, with their password. ',
+        'A new macOS, like 26 to 27, never starts by itself: approve it when you want it. Mac apps follow the Apps tab.')));
   }
 
   function ringInstallsPane() {
@@ -2723,6 +2764,7 @@
     if ((sa.ifAppOpen ?? 'wait') !== (sb.ifAppOpen ?? 'wait')) out.push(`If an app is open: ${{ wait: 'wait until it\'s closed', ask: 'ask the person to close it', close: 'close it and update' }[sb.ifAppOpen]}`);
     if (JSON.stringify(sa.appExceptions ?? []) !== JSON.stringify(sb.appExceptions ?? [])) out.push(`App exceptions: ${(sb.appExceptions ?? []).map((x) => `${ringAppName(x.id)} (${appRuleText(x).toLowerCase()})`).join(', ') || 'none'}`);
     if (ringLinuxText(sa) !== ringLinuxText(sb)) out.push(`Linux. ${ringLinuxText(sb)}`);
+    if (ringMacText(sa) !== ringMacText(sb)) out.push(`macOS. ${ringMacText(sb)}`);
     if (!!sa.linuxRestart !== !!sb.linuxRestart) out.push(sb.linuxRestart ? 'Linux computers restart when updates need it' : 'Linux computers aren\'t restarted: you\'re told instead');
     if (ringWindowText(sa.window) !== ringWindowText(sb.window)) out.push(`Maintenance window: ${ringWindowText(sb.window) ?? 'any time'}`);
     if (sa.restartDeadlineHours !== sb.restartDeadlineHours) out.push(`Restart deadline: ${sb.restartDeadlineHours ? plural(sb.restartDeadlineHours, 'hour') : 'same as Agent settings'}`);
@@ -3783,7 +3825,7 @@
     const have = new Set(data.apps.map((a) => a.id.toLowerCase()));
     $('cat-suggestions').replaceChildren(...data.suggestions.filter((s) => !have.has(s.id.toLowerCase())).map((s) =>
       el('button', { type: 'button', title: s.id, onclick: () => { $('lib-q').value = s.name; showLibraryApp(s.id); } }, s.name)));
-    $('appjob-apps').replaceChildren(...data.apps.map((a) => el('label', {}, el('input', { type: 'checkbox', value: a.id }), a.name)));
+    $('appjob-apps').replaceChildren(...data.apps.map((a) => el('label', {}, el('input', { type: 'checkbox', value: a.id }), a.name, isMacApp(a.id) ? el('span', { class: 'sub' }, 'Mac') : null)));
     refreshAppViews();
     return data;
   }
@@ -3806,7 +3848,7 @@
   }
   function keepsPill(a) {
     return a.keepsCurrent === 'latest'
-      ? el('span', { class: 'pill ok', title: 'PCs install the newest version from the publisher, with winget.' }, 'Always latest')
+      ? el('span', { class: 'pill ok', title: a.platform === 'macos' ? 'Macs install the newest version from its maker.' : 'PCs install the newest version from the publisher, with winget.' }, 'Always latest')
       : el('span', { class: 'pill', title: 'Your server keeps this installer, and PCs get exactly this version.' }, 'Approved version');
   }
   function targetNames(list) { return list.map((t) => t.name).join(', '); }
@@ -3852,7 +3894,7 @@
       (!t || `${a.name} ${a.publisher ?? ''} ${a.wingetId ?? ''}`.toLowerCase().includes(t)));
     $('apps-list').replaceChildren(...shown.map((a) => clickableRow(el('tr', {},
       el('td', {}, el('div', { class: 'app-cell' }, appIcon(a),
-        el('div', {}, el('a', { href: `#app/${a.key}`, class: 'name' }, a.name),
+        el('div', {}, el('a', { href: `#app/${a.key}`, class: 'name' }, a.name), a.platform === 'macos' ? el('span', { class: 'pill' }, 'Mac') : null,
           el('div', { class: 'small muted' }, a.publisher ?? a.wingetId ?? '')))),
       el('td', {}, keepsPill(a)),
       el('td', {}, a.version ?? el('span', { class: 'muted' }, a.keepsCurrent === 'latest' ? 'Newest' : '–')),
@@ -3933,7 +3975,7 @@
     $('app-icon').replaceWith(Object.assign(appIcon(a, 'lg'), { id: 'app-icon' }));
     $('app-name').replaceChildren(a.name, ' ', keepsPill(a));
     $('app-sub').textContent = isCatalog
-      ? `${a.publisher ? `${a.publisher} · ` : ''}${a.wingetId} · installs the newest version${a.version ? ` (now ${a.version})` : ''} with winget`
+      ? `${a.publisher ? `${a.publisher} · ` : ''}${a.wingetId} · installs the newest version${a.version ? ` (now ${a.version})` : ''} ${a.platform === 'macos' ? 'from its maker, on Macs' : 'with winget'}`
       : `Version ${a.version} · uploaded ${ago(a.addedAt).toLowerCase()} by ${a.addedBy}`;
 
     const failed = devices.filter((d) => d.status === 'failed').length;
@@ -3945,7 +3987,7 @@
     const btn = (label, ico, onclick, extra = {}) => el('button', { type: 'button', class: 'btn', ...extra, onclick }, icon(ico), label);
     const cmds = [];
     if (isCatalog) {
-      if (admin) cmds.push(btn('Install on PCs', 'download', () => openAppJob(null, [a.wingetId])));
+      if (admin) cmds.push(btn(a.platform === 'macos' ? 'Install on Macs' : 'Install on PCs', 'download', () => openAppJob(null, [a.wingetId])));
       if (admin && failed) cmds.push(btn(`Retry ${plural(failed, 'failed PC')}`, 'rotate-ccw', retryAll));
       if (admin) {
         cmds.push(el('span', { class: 'grow' }));
@@ -4056,7 +4098,8 @@
     if (assignFor !== a.key) { assignFor = a.key; assignDraft = null; assignAdding = null; }
     const admin = canAct();
     const list = assignDraft ?? savedAssignments(a);
-    const sections = ASSIGN_INTENTS.map((i) => {
+    // Macs don't have the DeviceHaven app yet, so there's nowhere for people to pick an available one.
+    const sections = ASSIGN_INTENTS.filter((i) => i.key !== 'available' || a.platform !== 'macos').map((i) => {
       const rows = list.filter((x) => x.intent === i.key);
       const body = rows.length ? el('table', {}, el('tbody', {}, ...rows.map((x) => el('tr', {},
         el('td', {}, el('span', { class: 'who-in' }, icon(ASSIGN_KIND_ICON[x.kind] ?? 'monitor'), x.name)),
@@ -4171,7 +4214,7 @@
       const mine = ++seq;
       if (status) status.textContent = 'Searching…';
       let data;
-      try { data = await api(`library?q=${encodeURIComponent(q)}`); } catch { return; }
+      try { data = await api(`library?q=${encodeURIComponent(q)}${lb.platform === 'macos' && list.id === 'lib-results' ? '&platform=macos' : ''}`); } catch { return; }
       if (mine !== seq) return;
       items = data.results;
       if (status) status.textContent = data.problem ? `${data.problem} Searching your catalog and the popular apps instead.`
@@ -4207,11 +4250,12 @@
     $('lib-approved-opts').hidden = !approved;
     const a = libraryApp;
     const plan = a?.package;
-    $('lib-download').replaceChildren(approved && plan ? el('a', { href: plan.url, target: '_blank', rel: 'noopener' }, fileLabel(plan.fileName)) : document.createTextNode('Each PC downloads it from the publisher, with winget'));
-    $('lib-type').textContent = plan ? `${plan.installerType.toUpperCase()} (${plan.architecture})` : '–';
-    $('lib-switches').textContent = approved && plan ? (plan.kind === 'msi' ? `/qn /norestart${plan.installArgs ? ` ${plan.installArgs}` : ''}` : plan.installArgs ?? '–') : 'Silent, set by winget';
-    $('lib-detect').textContent = approved && plan ? (plan.detectName ? `Installed programs list: "${plan.detectName}"` : 'Installed programs list, by name') : 'winget checks it is installed';
-    $('lib-note').textContent = approved && plan ? plan.switchesNote : '';
+    $('lib-download').replaceChildren(approved && plan ? el('a', { href: plan.url, target: '_blank', rel: 'noopener' }, fileLabel(plan.fileName)) : document.createTextNode(isMacApp(a?.id) ? 'Each Mac downloads it from its maker' : 'Each PC downloads it from the publisher, with winget'));
+    $('lib-type').textContent = plan ? `${plan.installerType.toUpperCase()} (${plan.architecture})` : isMacApp(a?.id) ? 'With Apple\'s own installer' : '–';
+    $('lib-switches').textContent = approved && plan ? (plan.kind === 'msi' ? `/qn /norestart${plan.installArgs ? ` ${plan.installArgs}` : ''}` : plan.installArgs ?? '–') : isMacApp(a?.id) ? 'Silent' : 'Silent, set by winget';
+    $('lib-detect').textContent = approved && plan ? (plan.detectName ? `Installed programs list: "${plan.detectName}"` : 'Installed programs list, by name') : isMacApp(a?.id) ? 'By its name in the Applications folder' : 'winget checks it is installed';
+    $('lib-note').textContent = approved && plan ? plan.switchesNote : a?.note ?? '';
+    $('lib-latest-opts').hidden = approved || isMacApp(a?.id);   // nowhere for people to pick it on a Mac yet
     $('lib-add').disabled = !approved && a?.inCatalog;
   }
   document.querySelectorAll('input[name="lib-keep"]').forEach((r) => r.addEventListener('change', libKeepChanged));
@@ -4248,13 +4292,16 @@
   function openLibrary(title = 'Add an app', id = null) {
     $('lib-q').value = '';
     $('lib-card').hidden = true;
-    $('lib-status').textContent = "From winget's public list of about 16,000 Windows apps, updated daily.";
+    $('lib-status').textContent = lb.platform === 'macos' ? "From Homebrew's public list of about 3,700 Mac apps, updated daily." : "From winget's public list of about 16,000 Windows apps, updated daily.";
+    $('lib-popular').hidden = $('lib-by-id').hidden = lb.platform === 'macos';
     openDrawer($('catalog-drawer'), title);
     if (id) showLibraryApp(id); else setTimeout(() => $('lib-q').focus(), 50);
   }
   librarySearch($('lib-q'), $('lib-results'), (a) => { $('lib-q').value = a.name; showLibraryApp(a.id); }, $('lib-status'));
+  // These two are about Windows apps; Mac apps are added from the library page.
+  const openWindowsLibrary = (title) => { $('lb-platform').querySelector('[data-platform=windows]').click(); openLibrary(title); };
   $('cat-add').addEventListener('click', () => openLibrary());
-  $('pkg-library').addEventListener('click', () => openLibrary('Create a package from the app library'));
+  $('pkg-library').addEventListener('click', () => openWindowsLibrary('Create a package from the app library'));
 
   $('lib-add').addEventListener('click', async () => {
     const a = libraryApp;
@@ -4262,7 +4309,7 @@
     try {
       if (libKeep() === 'latest') {
         await api('catalog', { method: 'POST', body: JSON.stringify({ id: a.id, name: a.name, publisher: a.publisher, selfService: $('cat-self').checked }) });
-        toast(`Added ${a.name}. PCs will always get the newest version.`, 'ok');
+        toast(`Added ${a.name}. ${isMacApp(a.id) ? 'Macs' : 'PCs'} will always get the newest version.`, 'ok');
         closeDrawer();
         location.hash = `app/catalog/${a.id}`;
         loadCatalog();
@@ -4294,12 +4341,13 @@
 
   // ---------- App library: browse by category and publisher ----------
 
-  const lb = { category: '', publisher: '', q: '', skip: 0, apps: [], seq: 0, publishersLoaded: false };
+  const lb = { platform: 'windows', category: '', publisher: '', q: '', skip: 0, apps: [], seq: 0, publishersLoaded: false };
   async function loadLibraryBrowse(more = false) {
     if (!more) { lb.skip = 0; lb.apps = []; }
     const mine = ++lb.seq;
     $('lb-status').textContent = more ? '' : 'Loading…';
     const q = new URLSearchParams({ skip: String(lb.skip), take: '50' });
+    if (lb.platform !== 'windows') q.set('platform', lb.platform);
     if (lb.category) q.set('category', lb.category);
     if (lb.publisher) q.set('publisher', lb.publisher);
     if (lb.q) q.set('q', lb.q);
@@ -4320,7 +4368,7 @@
       el('td', {}, el('div', { class: 'app-cell' }, appIcon(a),
         el('div', {}, el('span', { class: 'name' }, a.name), el('div', { class: 'small muted' },
           el('button', { type: 'button', class: 'linklike', title: `Only apps from ${a.publisher}`, onclick: () => { lb.publisher = a.publisher; ensurePublisher(a.publisher); $('lb-pub').value = a.publisher; loadLibraryBrowse(); } }, a.publisher),
-          ` · ${a.id}`)))),
+          `${a.publisher ? ' · ' : ''}${a.id}`)))),
       el('td', { class: 'ver', title: a.version }, a.version),
       el('td', { class: 'small muted' }, a.categories.map((k) => catName[k]).filter(Boolean).slice(0, 2).join(', ') || '–'),
       el('td', { class: 'actions-cell' }, a.managed
@@ -4337,12 +4385,24 @@
   async function loadPublishers() {
     lb.publishersLoaded = true;
     try {
-      const data = await api('library/publishers');
+      const data = await api(`library/publishers${lb.platform === 'macos' ? '?platform=macos' : ''}`);
       $('lb-pub').replaceChildren(el('option', { value: '' }, 'All publishers'),
         ...data.publishers.map((p) => el('option', { value: p.name }, `${p.name} (${p.count})`)));
       if (lb.publisher) { ensurePublisher(lb.publisher); $('lb-pub').value = lb.publisher; }
     } catch { lb.publishersLoaded = false; }
   }
+  const LIBRARY_ABOUT = {
+    windows: ['About 16,000 Windows apps from winget\'s public list, updated daily.', 'Search 16,000 apps by name or publisher'],
+    macos: ['About 3,700 Mac apps from Homebrew\'s public list, updated daily. Macs don\'t need Homebrew: each one downloads the app from its maker.', 'Search 3,700 Mac apps by name or website'],
+  };
+  $('lb-platform').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-platform]');
+    if (!b || b.dataset.platform === lb.platform) return;
+    Object.assign(lb, { platform: b.dataset.platform, category: '', publisher: '', publishersLoaded: false });
+    $('lb-platform').querySelectorAll('button').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+    [$('lb-about').textContent, $('lb-q').placeholder] = LIBRARY_ABOUT[lb.platform];
+    loadLibraryBrowse();
+  });
   let lbTimer = null;
   $('lb-q').addEventListener('input', () => { clearTimeout(lbTimer); lbTimer = setTimeout(() => { lb.q = $('lb-q').value.trim(); loadLibraryBrowse(); }, 250); });
   $('lb-pub').addEventListener('change', () => { lb.publisher = $('lb-pub').value; loadLibraryBrowse(); });
@@ -10095,7 +10155,7 @@
     const appSelect = el('select', { class: 'group-select', 'aria-label': 'App' }, el('option', { value: '' }, 'Choose an app…'));
     const scriptSelect = el('select', { class: 'group-select', 'aria-label': 'Script' }, el('option', { value: '' }, 'Choose a script…'));
     Promise.all([api('catalog'), api('scripts'), loadLibrary()]).then(([cat, scripts, library]) => {
-      appSelect.append(...cat.apps.map((a) => el('option', { value: a.id }, a.name)));
+      appSelect.append(...cat.apps.filter((a) => isMacApp(a.id) === (platformOf(d) === 'macos')).map((a) => el('option', { value: a.id }, a.name)));
       if (scripts.length) scriptSelect.append(el('optgroup', { label: 'My scripts' }, ...scripts.map((s) => el('option', { value: s.id }, s.name))));
       const cats = [...new Set(library.map((x) => x.category))];
       scriptSelect.append(...cats.map((c) => el('optgroup', { label: `Ready-made: ${c}` },
@@ -10127,7 +10187,7 @@
         el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: services }, 'Services'),
         logSelect,
         el('button', { type: 'button', class: 'btn small', disabled: blocked ? '' : null, onclick: events }, !isWindowsPc(d) ? 'System log' : 'Event log')),
-      el('div', { class: 'tools-bar' }, ...(!isWindowsPc(d) ? [] : [appSelect,   // Linux packages and Mac apps come in a later step
+      el('div', { class: 'tools-bar' }, ...(platformOf(d) === 'linux' ? [] : [appSelect,
         el('button', { type: 'button', class: 'btn small', onclick: () => appJob(false) }, 'Install'),
         el('button', { type: 'button', class: 'btn small', onclick: () => appJob(true) }, 'Remove')]),
         scriptSelect,
@@ -10905,7 +10965,7 @@
         moreMenu((b) => [
           admin ? { label: 'Send message', icon: 'message-square', onclick: () => openMessage([d.id]) } : null,
           admin ? { label: 'Restart', icon: 'rotate-ccw', onclick: () => openRestart([d.id]) } : null,
-          admin && isWindowsPc(d) ? { label: 'Install an app', icon: 'download', onclick: () => openAppJob([d.id]) } : null,
+          admin && platformOf(d) !== 'linux' ? { label: 'Install an app', icon: 'download', onclick: () => openAppJob([d.id]) } : null,
           admin ? { label: !isWindowsPc(d) ? 'Open Bash' : 'Open PowerShell', icon: 'square-terminal', onclick: () => openLive(d, 'term') } : null,
           admin ? { label: 'Browse files', icon: 'hard-drive', onclick: () => openLive(d, 'files') } : null,
           admin ? { label: 'Run a saved script', icon: 'play', onclick: () => openScript(null, [d.id]) } : null,
@@ -10941,7 +11001,7 @@
       configs: deviceConfigsPane(d),
       policy: devicePolicyPane(d),
       vulns: deviceVulnsPane(d),
-      updates: platformOf(d) === 'macos' ? macUpdatesPane(d, inv) : platformOf(d) === 'linux' ? linuxUpdatesPane(d, upd) : updatesPane(d, upd),
+      updates: platformOf(d) === 'macos' ? macUpdatesPane(d, inv, upd) : platformOf(d) === 'linux' ? linuxUpdatesPane(d, upd) : updatesPane(d, upd),
       software: softwarePane(inv),
       hardware: hardwarePane(inv),
       diagnostics: diagnosticsPane(d),
@@ -11096,7 +11156,7 @@
       cardWith('Security checks', !x ? 'Not reported yet.' : r.score == null ? 'Too little to score here.' : `Score ${r.score} out of 100.`,
         checks.length ? el('ul', { class: 'checklist' }, ...checks.map((c) => el('li', { class: c.passed ? 'ok' : 'bad' }, el('span', {}, c.title), c.passed ? null : el('small', { class: 'muted' }, c.fix))))
           : el('p', { class: 'empty' }, 'Nothing reported yet.')),
-      x ? cardWith('This Mac', 'As macOS reports it. DeviceHaven only reads these in this version.', el('div', { class: 'facts' },
+      x ? cardWith('This Mac', 'As macOS reports it. DeviceHaven only reads these, except the two about updates when its update ring keeps them on.', el('div', { class: 'facts' },
         fact('FileVault', macFileVault(inv)),
         fact('Firewall', says(x.firewallOn, 'On', 'Off')),
         fact('Gatekeeper', says(x.gatekeeper, 'On', 'Off')),
@@ -11109,13 +11169,38 @@
         fact('Administrators', x.admins?.length ? x.admins.join(', ') : 'Not known'))) : null);
   }
 
-  /** Macs report their version; installing updates on them comes in a later release. */
-  function macUpdatesPane(d, inv) {
+  /** macOS and app updates waiting on a Mac. */
+  function macUpdatesPane(d, inv, upd) {
+    const admin = canAct();
     const says = (v) => (v == null ? 'Not known' : v ? 'On' : 'Off');
+    const can = (u) => u.approvalStatus !== 'approved' && u.approvalStatus !== 'declined';
+    const list = [...upd.updates].sort((a, b) => (a.kind === 'macos' ? 0 : 1) - (b.kind === 'macos' ? 0 : 1) || a.title.localeCompare(b.title));
+    // A new macOS is only ever installed on purpose, so "all" leaves it out.
+    const isNew = (u) => (u.categories ?? []).includes('New macOS');
+    const waiting = list.filter((u) => can(u) && !isNew(u));
+    const install = async (updates) => {
+      await approve(updates.map((u) => ({ kind: u.kind, key: u.key, deviceIds: [d.id] })));
+      openDevice(d.id);
+    };
+    const pill = (u) => (u.approvalStatus === 'approved' && u.approvalMessage ? [el('span', { class: 'pill warn' }, 'Waiting for the person'), el('span', { class: 'sub-line' }, u.approvalMessage)]
+      : u.approvalStatus === 'approved' ? el('span', { class: 'pill approved' }, 'Approved')
+        : u.approvalStatus === 'failed' ? [el('span', { class: 'pill failed' }, 'Failed'), el('span', { class: 'sub-line' }, u.approvalMessage ?? '')]
+          : u.approvalStatus === 'declined' ? el('span', { class: 'pill paused', title: 'Declined on the Updates page' }, 'Declined') : el('span', { class: 'pill' }, 'Waiting'));
+    const about = (u) => (u.kind !== 'macos' ? null : [isNew(u) ? 'A new version of macOS' : null, u.mayRestart ? 'Somebody at the Mac has to start it' : 'Installs by itself'].filter(Boolean).join('. '));
     return el('div', { class: 'card' },
-      el('div', { class: 'card-head' }, el('div', {}, el('h2', {}, inv?.osName ?? d.osName ?? 'macOS'), el('p', { class: 'muted small' }, inv?.osBuild ? `Build ${inv.osBuild}` : ''))),
-      el('div', { class: 'card-foot' }, el('div', { class: 'callout info' }, icon('circle-alert', 'sm'), el('span', {},
-        'DeviceHaven doesn\'t check for or install macOS updates yet, and update rings don\'t reach Macs. This Mac follows its own setting in System Settings > General > Software Update.'))),
+      el('div', { class: 'card-head' },
+        el('div', {}, el('h2', {}, list.length ? `${plural(list.length, 'update')} waiting` : 'Up to date'),
+          el('p', { class: 'muted small' }, [inv?.osName ?? d.osName ?? 'macOS', upd.scannedAt ? `last checked ${ago(upd.scannedAt).toLowerCase()}` : 'not checked yet, choose Scan now'].join(' · '))),
+        admin && waiting.length > 1 ? el('div', { class: 'row-actions' }, el('button', { type: 'button', class: 'btn small primary', onclick: () => install(waiting) }, `Install all ${waiting.length}`)) : null),
+      el('div', { class: 'card-foot' }, el('div', { class: 'callout info' }, icon('layers', 'sm'), el('span', {},
+        upd.ringId ? ['Update ring: ', el('a', { href: `#ring/${upd.ringId}` }, el('strong', {}, upd.ring)), '. Its macOS and Apps tabs say what installs by itself.'] : 'No update ring covers this Mac. Updates wait for you to install them.'))),
+      upd.error ? el('div', { class: 'card-foot' }, el('div', { class: 'callout warn' }, icon('circle-alert', 'sm'), upd.error)) : null,
+      list.length ? simpleTable(['Update', 'Installed', 'New', 'Status', ''], list.map((u) => el('tr', {},
+        el('td', { class: 'name' }, u.title, about(u) ? el('span', { class: 'sub-line' }, u.severity ? el('span', { class: 'pill warn' }, 'Security') : null, u.severity ? ' ' : null, about(u)) : null),
+        el('td', {}, u.currentVersion ?? '–'), el('td', {}, u.availableVersion ?? '–'), el('td', {}, pill(u)),
+        el('td', { class: 'actions-cell' }, admin && can(u) ? el('button', { type: 'button', class: 'btn small', onclick: () => install([u]) },
+          u.approvalStatus === 'failed' ? 'Try again' : u.kind === 'macos' && u.mayRestart ? 'Ask the person' : 'Install') : null))))
+        : el('div', { class: 'empty-state' }, icon('circle-check'), el('strong', {}, 'Nothing waiting'), el('span', {}, 'macOS and the apps DeviceHaven knows are up to date.')),
       el('div', { class: 'facts' }, fact('Security fixes by themselves', says(inv?.mac?.securityUpdates)), fact('macOS updates by themselves', says(inv?.mac?.systemUpdates))));
   }
 

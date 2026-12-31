@@ -128,7 +128,7 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 var report = await ScanUpdatesAsync(ct).ConfigureAwait(false);
                 return report is null
                     ? new CommandResult(command.Id, true, "A scan was already running", now)
-                    : new CommandResult(command.Id, true, $"Found {report.Apps.Count} app and {report.Windows.Count} Windows update(s)", DateTimeOffset.UtcNow);
+                    : new CommandResult(command.Id, true, report.Mac is { } mac ? $"Found {report.Apps.Count} app and {mac.Count} macOS update(s)" : $"Found {report.Apps.Count} app and {report.Windows.Count} Windows update(s)", DateTimeOffset.UtcNow);
             }
 
             case CommandKinds.Notify:
@@ -206,6 +206,16 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                     $"{items.Count(i => i.Success)} of {items.Count} installed{(reboot ? "; restart needed" : "")}", DateTimeOffset.UtcNow, items);
             }
 
+            case CommandKinds.InstallMacUpdates:
+            {
+                var items = await updates.InstallMacAsync(ValidKeys(Parse(command, ProtocolJson.Default.InstallUpdatesPayload)), ct).ConfigureAwait(false);
+                await ScanUpdatesAsync(ct).ConfigureAwait(false);
+                store.Update(s => s.ForceInventory = true);
+                var (done, waits) = (items.Count(i => i.Success), items.Count(i => i.Waiting));
+                return new CommandResult(command.Id, items.All(i => i.Success || i.Waiting),
+                    $"{done} of {items.Count} installed{(waits > 0 ? $"; {waits} waiting for somebody at the Mac" : "")}", DateTimeOffset.UtcNow, items);
+            }
+
             case CommandKinds.InstallApps:
             case CommandKinds.UninstallApps:
             {
@@ -240,6 +250,7 @@ public sealed class CommandRunner(AgentStore store, IUpdateService updates, ILog
                 if (failed.Count > 0)
                     store.Update(s => s.Notify(NotificationKinds.Health, install ? "Couldn't install" : "Couldn't remove",
                         Summarise(failed) + ". Your IT admin can see why in the console."));
+                store.Update(s => s.ForceInventory = true);   // so the console sees it right away
                 return new CommandResult(command.Id, failed.Count == 0,
                     $"{done.Count} of {items.Count} {(install ? "installed" : "removed")}", DateTimeOffset.UtcNow, items);
             }

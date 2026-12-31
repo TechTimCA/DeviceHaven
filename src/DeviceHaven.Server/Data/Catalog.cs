@@ -5,7 +5,14 @@ using DeviceHaven.Shared;
 
 namespace DeviceHaven.Server.Data;
 
-public sealed record CatalogEntry(string Id, string Name, string? Publisher, bool SelfService, DateTimeOffset AddedAt, string AddedBy);
+public sealed record CatalogEntry(string Id, string Name, string? Publisher, bool SelfService, DateTimeOffset AddedAt, string AddedBy, string? Detect = null)
+{
+    /// <summary>The computers it's for: Mac apps come from another list, with ids of their own.</summary>
+    public string Platform => MacApps.PlatformOf(Id);
+
+    /// <summary>What it's called in a computer's list of programs.</summary>
+    public string ProgramName => Detect ?? Name;
+}
 
 public sealed record ScriptInfo(long Id, string Name, string? Description, string Body, int TimeoutSeconds, DateTimeOffset UpdatedAt, string UpdatedBy);
 
@@ -68,25 +75,25 @@ public sealed partial class Store
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
             SELECT id, name, publisher, EXISTS (SELECT 1 FROM app_assignments a WHERE a.app_key = 'catalog/' || app_catalog.id AND a.intent = 'available'),
-                   added_at, added_by
+                   added_at, added_by, detect
             FROM app_catalog ORDER BY name COLLATE NOCASE
             """;
         using var r = cmd.ExecuteReader();
         var list = new List<CatalogEntry>();
         while (r.Read())
-            list.Add(new CatalogEntry(r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetInt64(3) != 0, ParseDate(r, 4)!.Value, r.GetString(5)));
+            list.Add(new CatalogEntry(r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetInt64(3) != 0, ParseDate(r, 4)!.Value, r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6)));
         return list;
     }
 
     public CatalogEntry? GetCatalogApp(string id) =>
         ListCatalog().FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
 
-    public bool AddCatalogApp(string id, string name, string? publisher, bool selfService, string actor)
+    public bool AddCatalogApp(string id, string name, string? publisher, bool selfService, string actor, string? detect = null)
     {
         var added = Execute("""
-            INSERT INTO app_catalog (id, name, publisher, self_service, added_at, added_by) VALUES ($id, $n, $p, 0, $now, $by)
+            INSERT INTO app_catalog (id, name, publisher, self_service, added_at, added_by, detect) VALUES ($id, $n, $p, 0, $now, $by, $det)
             ON CONFLICT(id) DO NOTHING
-            """, ("$id", id), ("$n", name), ("$p", (object?)publisher ?? DBNull.Value), ("$now", Now), ("$by", actor)) == 1;
+            """, ("$id", id), ("$n", name), ("$p", (object?)publisher ?? DBNull.Value), ("$now", Now), ("$by", actor), ("$det", (object?)detect ?? DBNull.Value)) == 1;
         if (added) RemoveAppAssignments(CatalogKey(id));   // left over from an earlier time it was in the list
         if (added && selfService) PutAppAssignment(CatalogKey(id), AppTargetKinds.Every, "", AppIntents.Available, actor);
         return added;
@@ -109,13 +116,16 @@ public sealed partial class Store
     }
 
     /// <summary>Queues an install or removal of catalog apps on each PC. Returns how many PCs got a job.</summary>
-    // (winget, MSI and EXE installs: other computers are left out.)
-    public int QueueAppJob(string kind, IReadOnlyList<CatalogEntry> apps, IReadOnlyList<Guid> deviceIds, string actor, string? requestedBy = null)
+    // Windows apps only go to Windows PCs and Mac apps only to Macs, whatever was picked.
+    public int QueueAppJob(string kind, IReadOnlyList<CatalogEntry> apps, IReadOnlyList<Guid> deviceIds, string actor, string? requestedBy = null) =>
+        apps.GroupBy(a => a.Platform).Sum(g => QueueAppJob(kind, g.ToList(), Only(g.Key, deviceIds), actor, requestedBy));
+
+    private int QueueAppJob(string kind, List<CatalogEntry> apps, List<Guid> devices, string actor, string? requestedBy)
     {
         var payload = JsonSerializer.Serialize(new AppsPayload(apps.Select(a => new CatalogApp(a.Id, a.Name)).ToList(), requestedBy), ProtocolJson.Default.AppsPayload);
         var count = 0;
         var action = kind == CommandKinds.UninstallApps ? "uninstall" : "install";
-        foreach (var device in OnlyWindows(deviceIds))
+        foreach (var device in devices)
         {
             var commandId = CreateCommand(device, kind, payload, actor);
             foreach (var app in apps)
@@ -128,10 +138,12 @@ public sealed partial class Store
         return count;
     }
 
-    /// <summary>The app library and your own installers are for Windows, so nothing is ever sent to a Mac or a Linux computer.</summary>
-    private List<Guid> OnlyWindows(IReadOnlyList<Guid> deviceIds)
+    /// <summary>Your own installers are for Windows, so they're never sent to a Mac or a Linux computer.</summary>
+    private List<Guid> OnlyWindows(IReadOnlyList<Guid> deviceIds) => Only(AgentPlatforms.Windows, deviceIds);
+
+    private List<Guid> Only(string platform, IReadOnlyList<Guid> deviceIds)
     {
-        var others = Unscoped(ListDevices).Where(d => d.Platform != AgentPlatforms.Windows).Select(d => d.Id).ToHashSet();
+        var others = Unscoped(ListDevices).Where(d => d.Platform != platform).Select(d => d.Id).ToHashSet();
         return deviceIds.Where(d => !others.Contains(d)).ToList();
     }
 

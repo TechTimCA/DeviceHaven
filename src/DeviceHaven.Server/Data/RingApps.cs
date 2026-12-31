@@ -35,7 +35,8 @@ public sealed partial class Store
             using var r = cmd.ExecuteReader();
             while (r.Read()) due.Add((r.GetString(0), ParseDate(r, 1)!.Value));
         }
-        if (due.Count == 0) return 0;
+        var asked = RetryMacUpdates(deviceId, now, c);
+        if (due.Count == 0) return asked;
         var mode = RingFor(deviceId).Ring?.Settings.IfAppOpen ?? OpenAppModes.Wait;
         using var tx = c.BeginTransaction();
         foreach (var group in due.GroupBy(x => mode == OpenAppModes.Wait && now - x.Approved > OpenAskAfter ? OpenAppModes.Ask : mode))
@@ -48,6 +49,31 @@ public sealed partial class Store
         }
         tx.Commit();
         return due.Count;
+    }
+
+    /// <summary>macOS updates only the person at the Mac can start: they're asked again every day until it's installed.</summary>
+    private int RetryMacUpdates(Guid deviceId, DateTimeOffset now, Microsoft.Data.Sqlite.SqliteConnection c)
+    {
+        var keys = new List<string>();
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT a.key FROM update_approvals a JOIN device_updates u ON u.device_id = a.device_id AND u.kind = a.kind AND u.key = a.key
+                WHERE a.device_id = $d AND a.kind = 'macos' AND a.status = 'approved' AND a.completed_at IS NOT NULL AND a.completed_at <= $due
+                  AND NOT EXISTS (SELECT 1 FROM update_declines x WHERE x.kind = a.kind AND x.key = a.key)
+                """;
+            cmd.Parameters.AddWithValue("$d", deviceId.ToString());
+            cmd.Parameters.AddWithValue("$due", (now - TimeSpan.FromHours(22)).ToString("O", CultureInfo.InvariantCulture));
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) keys.Add(r.GetString(0));
+        }
+        if (keys.Count == 0) return 0;
+        using var tx = c.BeginTransaction();
+        var command = CreateCommand(deviceId, CommandKinds.InstallMacUpdates, JsonSerializer.Serialize(new InstallUpdatesPayload(keys), ProtocolJson.Default.InstallUpdatesPayload), "DeviceHaven (waiting for the person)", c, tx);
+        foreach (var key in keys)
+            Exec(c, tx, "UPDATE update_approvals SET command_id = $c, completed_at = NULL WHERE device_id = $d AND kind = 'macos' AND key = $k", ("$c", command.ToString()), ("$d", deviceId.ToString()), ("$k", key));
+        tx.Commit();
+        return keys.Count;
     }
 
     /// <summary>App versions waiting or installed in this ring in the last 30 days, newest first.</summary>

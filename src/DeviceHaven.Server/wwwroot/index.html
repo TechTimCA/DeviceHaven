@@ -502,7 +502,7 @@
         </div>
         <div id="updates-self-installing" class="callout warn page-callout" hidden></div>
         <div class="card">
-          <div class="card-head"><div><h2>App updates</h2><p class="muted small">From winget</p></div>
+          <div class="card-head"><div><h2>App updates</h2><p class="muted small">From winget on Windows PCs, and Homebrew's list on Macs</p></div>
             <button type="button" class="btn small primary admin-only" id="approve-all-apps" hidden>Approve all app updates</button></div>
           <div class="table-wrap"><table>
             <thead><tr><th>App</th><th>Update to</th><th>PCs</th><th>Status</th><th></th></tr></thead>
@@ -527,6 +527,13 @@
           <div class="table-wrap"><table>
             <thead><tr><th>Package</th><th>New version</th><th>Kind</th><th>Computers</th><th>Status</th><th></th></tr></thead>
             <tbody id="linux-updates"></tbody>
+          </table></div>
+        </div>
+        <div class="card" id="mac-updates-card" hidden>
+          <div class="card-head"><div><h2>macOS updates</h2><p class="muted small">From Apple. Ones with a restart are downloaded, and the person at the Mac is asked to start them</p></div></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Update</th><th>Kind</th><th>Installs</th><th>Macs</th><th>Status</th><th></th></tr></thead>
+            <tbody id="mac-updates"></tbody>
           </table></div>
         </div>
       </section>
@@ -1271,7 +1278,7 @@
             <div class="row-actions left"><button type="button" class="btn primary" id="lib-add">Add app</button></div>
           </div>
 
-          <details class="d-section">
+          <details class="d-section" id="lib-by-id">
             <summary>Add by winget ID instead</summary>
             <form class="dest-form" id="catalog-form">
               <label>winget ID <input id="cat-id" required maxlength="128" placeholder="e.g. VideoLAN.VLC" spellcheck="false"></label>
@@ -1279,7 +1286,7 @@
               <div class="row-actions left"><button class="btn primary" type="submit">Add app</button></div>
             </form>
           </details>
-          <div class="d-section">
+          <div class="d-section" id="lib-popular">
             <h3>Popular apps</h3>
             <p class="muted small">Click one to see how it installs.</p>
             <div class="chips" id="cat-suggestions"></div>
@@ -1298,7 +1305,11 @@
 
       <section id="view-library" class="view" hidden>
         <div class="page-head">
-          <div><h1>App library</h1><p>About 16,000 Windows apps from winget's public list, updated daily. Find one by category, publisher or name and click <strong>Add</strong>: DeviceHaven works out how it installs silently. You don't need to look anything up on the internet.</p></div>
+          <div><h1>App library</h1><p><span id="lb-about">About 16,000 Windows apps from winget's public list, updated daily.</span> Find one by category, publisher or name and click <strong>Add</strong>: DeviceHaven works out how it installs silently. You don't need to look anything up on the internet.</p></div>
+        </div>
+        <div class="tabs" id="lb-platform" role="tablist" aria-label="Apps for">
+          <button type="button" role="tab" data-platform="windows" aria-selected="true">Windows</button>
+          <button type="button" role="tab" data-platform="macos" aria-selected="false">Mac</button>
         </div>
         <div class="lib-browse">
           <nav class="lib-cats" id="lb-cats" aria-label="Categories"></nav>

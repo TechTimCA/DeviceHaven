@@ -15,6 +15,10 @@ public interface IUpdateService
     Task<(IReadOnlyList<ItemResult> Results, bool RebootRequired)> InstallLinuxAsync(IReadOnlyList<string> names, CancellationToken ct) =>
         Task.FromResult<(IReadOnlyList<ItemResult>, bool)>((names.Select(n => new ItemResult(n, false, "This computer isn't running Linux.")).ToList(), false));
 
+    /// <summary>Installs macOS updates. The ones only the person at the Mac can start come back as waiting.</summary>
+    Task<IReadOnlyList<ItemResult>> InstallMacAsync(IReadOnlyList<string> labels, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<ItemResult>>(labels.Select(n => new ItemResult(n, false, "This computer isn't a Mac.")).ToList());
+
     /// <summary>Installs apps that aren't on the PC yet (winget install).</summary>
     Task<IReadOnlyList<ItemResult>> InstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct);
 
@@ -34,7 +38,7 @@ public sealed class UpdateService(ILogger<UpdateService> log, AgentStore? store 
         IReadOnlyList<VersionHold>? holds = null;
 
         if (OperatingSystem.IsLinux()) return await Task.Run(ScanLinux, ct).ConfigureAwait(false);
-        // Mac updates arrive in a later step.
+        if (OperatingSystem.IsMacOS()) return await ScanMacAsync(ct).ConfigureAwait(false);
         if (!OperatingSystem.IsWindows()) return new UpdateReport(apps, windows, DateTimeOffset.UtcNow, false);
         try { apps = await _winget.ListUpgradesAsync(ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -75,6 +79,49 @@ public sealed class UpdateService(ILogger<UpdateService> log, AgentStore? store 
         return new UpdateReport(apps, windows, DateTimeOffset.UtcNow, reboot, appError, windowsError, holds);
     }
 
+    private readonly Mac.MacSoftware? _mac = OperatingSystem.IsMacOS() && store is not null ? new Mac.MacSoftware(store.DataDirectory, log) : null;
+    private DateTimeOffset _askedToUpdate;
+
+    private async Task<UpdateReport> ScanMacAsync(CancellationToken ct)
+    {
+        IReadOnlyList<AppUpdate> apps = [];
+        IReadOnlyList<MacUpdate> system = [];
+        string? appError = null, systemError = null;
+        if (store?.ReadState().Settings?.MacAutomaticUpdates == true) Mac.MacSoftwareUpdate.TurnOnAutomatic(log);
+        if (_mac is not null)
+        {
+            try { apps = await _mac.ListUpdatesAsync(ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                appError = $"App updates: {ex.Message}";
+                log.LogWarning(ex, "App update scan failed");
+            }
+        }
+        try { system = await Task.Run(() => Mac.MacSoftwareUpdate.List(Mac.MacFacts.SystemVersion), ct).ConfigureAwait(false); }
+        catch (InvalidOperationException ex)
+        {
+            systemError = $"macOS updates: {ex.Message}";
+            log.LogWarning(ex, "macOS update scan failed");
+        }
+        return new UpdateReport(apps, [], DateTimeOffset.UtcNow, false, appError, systemError, Mac: system);
+    }
+
+    public Task<IReadOnlyList<ItemResult>> InstallMacAsync(IReadOnlyList<string> labels, CancellationToken ct) => Task.Run<IReadOnlyList<ItemResult>>(() =>
+        Mac.MacSoftwareUpdate.Install(labels.Where(Mac.MacSoftwareUpdate.IsLabel).ToList(), Mac.MacFacts.SystemVersion, AskToUpdate, log), ct);
+
+    /// <summary>Asks the person at the Mac, once a day at most, and says for the console what it's waiting for.</summary>
+    private string AskToUpdate(MacUpdate update)
+    {
+        const string why = "Apple lets only somebody at the Mac start this one, with their password.";
+        if (Mac.MacFacts.ConsoleUser() is null) return $"{why} Nobody is signed in now; they're asked when somebody is.";
+        if (DateTimeOffset.UtcNow - _askedToUpdate > TimeSpan.FromHours(20))
+        {
+            _askedToUpdate = DateTimeOffset.UtcNow;
+            Mac.MacNotices.AskToUpdate(update.Title, log);
+        }
+        return $"{why} They've been asked, and are asked again every day.";
+    }
+
     private static DateTimeOffset Boot => SystemActions.LastStart();
 
     private UpdateReport ScanLinux()
@@ -94,15 +141,15 @@ public sealed class UpdateService(ILogger<UpdateService> log, AgentStore? store 
         (new Linux.LinuxPackageManager(log).Install(names), Linux.LinuxPackageManager.RestartNeeded(Boot)), ct);
 
     public Task<IReadOnlyList<ItemResult>> InstallAppsAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
-        EachAsync(ids, _winget.UpgradeAsync, ct);
+        EachAsync(ids, _mac is null ? _winget.UpgradeAsync : (id, c) => _mac.InstallAsync(id, update: true, c), ct);
 
-    public IReadOnlyList<string> FindOpen(IReadOnlyList<AppUpdate> apps, bool close) => OpenApps.Find(apps, close);
+    public IReadOnlyList<string> FindOpen(IReadOnlyList<AppUpdate> apps, bool close) => _mac is null ? OpenApps.Find(apps, close) : _mac.FindOpen(apps, close);
 
     public Task<IReadOnlyList<ItemResult>> InstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
-        EachAsync(ids, _winget.InstallAsync, ct);
+        EachAsync(ids, _mac is null ? _winget.InstallAsync : (id, c) => _mac.InstallAsync(id, update: false, c), ct);
 
     public Task<IReadOnlyList<ItemResult>> UninstallPackagesAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
-        EachAsync(ids, _winget.UninstallAsync, ct);
+        EachAsync(ids, _mac is null ? _winget.UninstallAsync : _mac.UninstallAsync, ct);
 
     private static async Task<IReadOnlyList<ItemResult>> EachAsync(
         IReadOnlyList<string> ids, Func<string, CancellationToken, Task<ItemResult>> action, CancellationToken ct)

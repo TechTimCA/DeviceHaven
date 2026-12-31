@@ -1,3 +1,4 @@
+using DeviceHaven.Shared;
 using DeviceHaven.Server.Data;
 using DeviceHaven.Server.Software;
 
@@ -12,22 +13,25 @@ public sealed record AppAssignmentsRequest(IReadOnlyList<AppAssignmentInput>? As
 /// </summary>
 public static class AppEndpoints
 {
+    /// <summary>The newest version of an app, from the list its computers use.</summary>
+    private static Func<string, string?> Newest(AppLibrary windows, MacAppLibrary macs) => id => MacApps.IsId(id) ? macs.NewestVersion(id) : windows.NewestVersion(id);
+
     public static void MapAppsAdmin(RouteGroupBuilder admin)
     {
-        admin.MapGet("/apps", (Store store, AppLibrary library) => new { apps = store.ListApps(library.NewestVersion) });
+        admin.MapGet("/apps", (Store store, AppLibrary library, MacAppLibrary macs) => new { apps = store.ListApps(Newest(library, macs)) });
 
-        admin.MapGet("/apps/catalog/{id}", (string id, Store store, AppLibrary library) =>
-            store.GetCatalogAppStatus(id, library.NewestVersion) is { } a ? Results.Ok(new { app = a.App, devices = a.Devices }) : Results.NotFound());
+        admin.MapGet("/apps/catalog/{id}", (string id, Store store, AppLibrary library, MacAppLibrary macs) =>
+            store.GetCatalogAppStatus(id, Newest(library, macs)) is { } a ? Results.Ok(new { app = a.App, devices = a.Devices }) : Results.NotFound());
 
         admin.MapGet("/apps/package/{id:guid}", (Guid id, Store store) =>
             store.GetPackageAppStatus(id) is { } a ? Results.Ok(new { app = a.App, devices = a.Devices }) : Results.NotFound());
 
         // Assignments: Required, Available, Uninstall and Excluded, to every PC, groups, smart groups or single PCs.
-        admin.MapPut("/apps/catalog/{id}/assignments", (string id, AppAssignmentsRequest request, Store store, AppLibrary library) =>
+        admin.MapPut("/apps/catalog/{id}/assignments", (string id, AppAssignmentsRequest request, Store store, AppLibrary library, MacAppLibrary macs) =>
         {
             if (store.GetCatalogApp(id) is not { } app) return Results.NotFound();
-            return SaveAssignments(store, Store.CatalogKey(app.Id), app.Name, request, library.PortalFacts(app.Id).Category,
-                () => store.GetCatalogAppStatus(app.Id, library.NewestVersion)?.App);
+            return SaveAssignments(store, Store.CatalogKey(app.Id), app.Name, request, (MacApps.IsId(app.Id) ? macs.PortalFacts(app.Id) : library.PortalFacts(app.Id)).Category,
+                () => store.GetCatalogAppStatus(app.Id, Newest(library, macs))?.App);
         });
 
         admin.MapPut("/apps/package/{id:guid}/assignments", (Guid id, AppAssignmentsRequest request, Store store) =>

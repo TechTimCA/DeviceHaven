@@ -131,7 +131,7 @@ public sealed partial class Store
         cmd.CommandText = """
             SELECT h.at, COALESCE(f.title, h.key), COALESCE(f.categories, '') FROM update_history h
             LEFT JOIN update_first_seen f ON f.kind = h.kind AND f.key = h.key
-            WHERE h.device_id = $d AND h.kind IN ('windows', 'linux') AND h.status = 'installed' ORDER BY h.at DESC LIMIT 40
+            WHERE h.device_id = $d AND h.kind IN ('windows', 'linux', 'macos') AND h.status = 'installed' ORDER BY h.at DESC LIMIT 40
             """;
         cmd.Parameters.AddWithValue("$d", deviceId.ToString());
         using var r = cmd.ExecuteReader();
@@ -207,8 +207,8 @@ public sealed partial class Store
         }
     }
 
-    /// <summary>What a Linux computer's packages say about it. Null reason: its ring gets to them by itself, or there's nothing waiting.</summary>
-    private sealed record PackagesWaiting(int Failed, int Approved, int Security, int Other, string? FailedMessage, IReadOnlyList<string> Names);
+    /// <summary>What a Linux computer's packages, or a Mac's macOS updates, say about it. On a Mac, Security counts the ones without a restart and Other the ones with one. Null reason: its ring gets to them by itself, or there's nothing waiting.</summary>
+    private sealed record PackagesWaiting(int Failed, int Approved, int Security, int Other, string? FailedMessage, IReadOnlyList<string> Names, bool Mac, string? AskedMessage);
 
     /// <summary>Waiting Linux packages for each computer, declined ones left out.</summary>
     private Dictionary<Guid, PackagesWaiting> ReadPackagesWaiting()
@@ -217,35 +217,41 @@ public sealed partial class Store
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
             SELECT u.device_id, SUM(COALESCE(a.status, '') = 'failed'), SUM(COALESCE(a.status, '') = 'approved'),
-                   SUM(a.status IS NULL AND COALESCE(u.severity, '') <> ''), SUM(a.status IS NULL AND COALESCE(u.severity, '') = ''),
-                   MAX(CASE WHEN a.status = 'failed' THEN a.message END), GROUP_CONCAT(u.key, ' ')
+                   SUM(a.status IS NULL AND CASE u.kind WHEN 'macos' THEN u.may_restart = 0 ELSE COALESCE(u.severity, '') <> '' END),
+                   SUM(a.status IS NULL AND CASE u.kind WHEN 'macos' THEN u.may_restart <> 0 ELSE COALESCE(u.severity, '') = '' END),
+                   MAX(CASE WHEN a.status = 'failed' THEN a.message END), GROUP_CONCAT(CASE u.kind WHEN 'macos' THEN u.title ELSE u.key END, CHAR(31)), MAX(u.kind = 'macos'),
+                   MAX(CASE WHEN a.status = 'approved' AND a.completed_at IS NOT NULL THEN a.message END)
             FROM device_updates u
             LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
-            WHERE u.kind = 'linux' AND NOT EXISTS (SELECT 1 FROM update_declines x WHERE x.kind = u.kind AND x.key = u.key)
+            WHERE u.kind IN ('linux', 'macos') AND (COALESCE(u.categories, '') <> 'New macOS' OR a.status IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM update_declines x WHERE x.kind = u.kind AND x.key = u.key)
             GROUP BY u.device_id
             """;
         using var r = cmd.ExecuteReader();
         var map = new Dictionary<Guid, PackagesWaiting>();
         while (r.Read())
             map[Guid.Parse(r.GetString(0))] = new PackagesWaiting(r.GetInt32(1), r.GetInt32(2), r.GetInt32(3), r.GetInt32(4),
-                r.IsDBNull(5) ? null : r.GetString(5), r.GetString(6).Split(' ').Take(50).ToList());
+                r.IsDBNull(5) ? null : r.GetString(5), r.GetString(6).Split('\u001f').Take(50).ToList(), r.GetInt64(7) != 0, r.IsDBNull(8) ? null : r.GetString(8));
         return map;
     }
 
     /// <summary>Why a Linux computer is behind on its packages, or null when it isn't: its ring gets to them, or they're only waiting for their day.</summary>
     private static BehindPc? ExplainPackages(BehindPc pc, PackagesWaiting p, RingSettings? ring)
     {
-        string Packages(int n) => n == 1 ? "1 package update" : $"{n} package updates";
+        var what = p.Mac ? "macOS update" : "package update";
+        string Packages(int n) => n == 1 ? $"1 {what}" : $"{n} {what}s";
         if (p.Failed > 0)
-            return pc with { Reason = "failed", Why = $"{Packages(p.Failed)} didn't install", Detail = p.FailedMessage ?? "The package manager gave no reason.", Missing = p.Names, Fix = UpdateFixes.Retry };
+            return pc with { Reason = "failed", Why = $"{Packages(p.Failed)} didn't install", Detail = p.FailedMessage ?? (p.Mac ? "macOS gave no reason." : "The package manager gave no reason."), Missing = p.Names, Fix = UpdateFixes.Retry };
+        if (p.AskedMessage is { } asked)
+            return pc with { Reason = "installing", Why = "Waiting for the person", Detail = asked, Missing = p.Names };
         if (p.Approved > 0)
             return pc with { Reason = "installing", Why = "Installing", Detail = $"{Packages(p.Approved)} approved, installing at its next check-in or maintenance window.", Missing = p.Names };
-        var yours = (ring is { LinuxSecurityAuto: true, Paused: false } ? 0 : p.Security) + (ring is { LinuxOtherAuto: true, Paused: false } ? 0 : p.Other);
+        var yours = p.Mac ? (ring is { MacQuietAuto: true, Paused: false } ? 0 : p.Security) + (ring is { MacSystemAuto: true, Paused: false } ? 0 : p.Other)
+            : (ring is { LinuxSecurityAuto: true, Paused: false } ? 0 : p.Security) + (ring is { LinuxOtherAuto: true, Paused: false } ? 0 : p.Other);
         if (yours == 0) return null;
         return pc with
         {
             Reason = "approval", Why = ring?.Paused == true ? "Paused" : "Waiting for your approval", Missing = p.Names, Fix = UpdateFixes.Approve,
-            Detail = $"{Packages(yours)}{(p.Security > 0 && ring is not { LinuxSecurityAuto: true } ? $", {p.Security} for security," : "")} waiting for you to approve.",
+            Detail = $"{Packages(yours)}{(!p.Mac && p.Security > 0 && ring is not { LinuxSecurityAuto: true } ? $", {p.Security} for security," : "")} waiting for you to approve.",
         };
     }
 
@@ -348,7 +354,8 @@ public sealed partial class Store
     private int RetryFailed(Guid deviceId, string actor)
     {
         var failed = FailureMessages(deviceId).Keys.Select(k => new ApprovalItem(UpdateKinds.Windows, k, [deviceId]))
-            .Concat(FailureMessages(deviceId, UpdateKinds.Linux).Keys.Select(k => new ApprovalItem(UpdateKinds.Linux, k, [deviceId]))).ToList();
+            .Concat(FailureMessages(deviceId, UpdateKinds.Linux).Keys.Select(k => new ApprovalItem(UpdateKinds.Linux, k, [deviceId])))
+            .Concat(FailureMessages(deviceId, UpdateKinds.MacOS).Keys.Select(k => new ApprovalItem(UpdateKinds.MacOS, k, [deviceId]))).ToList();
         return failed.Count == 0 ? 0 : Approve(failed, actor);
     }
 }

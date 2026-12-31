@@ -1033,6 +1033,7 @@ public sealed class Database
 
         // How far each PC's clock is from the server's, in seconds (ahead is positive), at its last check-in.
         AddColumnIfMissing(connection, "devices", "clock_offset", "INTEGER");
+        AddColumnIfMissing(connection, "app_catalog", "detect", "TEXT");   // what a Mac app is called in the Applications folder
 
         // Network discovery: devices seen on your networks, by network card (or address when the card isn't known).
         using var discovered = connection.CreateCommand();

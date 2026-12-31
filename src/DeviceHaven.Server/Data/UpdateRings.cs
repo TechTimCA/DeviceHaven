@@ -30,6 +30,17 @@ public static class DriverModes
     public static readonly IReadOnlyList<string> Values = [Auto, Off, Never];
 }
 
+/// <summary>What Apple doesn't say outright about a macOS update.</summary>
+public static class MacUpdateFacts
+{
+    /// <summary>The category of a new macOS, as opposed to an update of the one the Mac has.</summary>
+    public const string Upgrade = "New macOS";
+
+    /// <summary>Apple fixes security problems in nearly every macOS and Safari update, and in its own data files.</summary>
+    public static bool IsSecurity(MacUpdate u) => !u.Upgrade && (u.Title.StartsWith("macOS", StringComparison.Ordinal) || u.Title.StartsWith("Safari", StringComparison.Ordinal)
+        || u.Title.Contains("Security", StringComparison.Ordinal) || u.Title.StartsWith("XProtect", StringComparison.Ordinal) || u.Title.StartsWith("Gatekeeper", StringComparison.Ordinal));
+}
+
 /// <summary>One app that a ring treats differently.</summary>
 public sealed record RingAppRule(string Id, string Mode, int Days = 0, string? Note = null);
 
@@ -72,7 +83,13 @@ public sealed record RingSettings(
     int LinuxSecurityDelayDays = 0,
     bool LinuxOtherAuto = false,
     int LinuxOtherDelayDays = 7,
-    bool LinuxRestart = false)
+    bool LinuxRestart = false,
+    // macOS: updates without a restart, updates that need one (the person at the Mac is asked), and macOS's own switches
+    bool MacQuietAuto = false,
+    int MacQuietDelayDays = 0,
+    bool MacSystemAuto = false,
+    int MacSystemDelayDays = 7,
+    bool MacAutomatic = false)
 {
     /// <summary>How long this kind of update waits after it's first seen. Drivers follow the monthly updates until they get their own wait.</summary>
     public int DelayFor(IEnumerable<string> categories) => Store.IsDriver(categories) ? DriverDelayDays ?? QualityDelayDays : QualityDelayDays;
@@ -91,6 +108,8 @@ public sealed record RingSettings(
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList(),
         AppDelayDays = Math.Clamp(AppDelayDays, 0, 60),
         LinuxSecurityDelayDays = Math.Clamp(LinuxSecurityDelayDays, 0, 60),
+        MacQuietDelayDays = Math.Clamp(MacQuietDelayDays, 0, 60),
+        MacSystemDelayDays = Math.Clamp(MacSystemDelayDays, 0, 60),
         LinuxOtherDelayDays = Math.Clamp(LinuxOtherDelayDays, 0, 60),
         IfAppOpen = OpenAppModes.All.Contains(IfAppOpen) ? IfAppOpen : OpenAppModes.Wait,
         AppExceptions = (AppExceptions ?? []).Where(x => PackageIds.IsValid(x.Id) && RingAppModes.All.Contains(x.Mode)).DistinctBy(x => x.Id, StringComparer.OrdinalIgnoreCase).Take(200)
@@ -649,6 +668,10 @@ public sealed partial class Store
     internal static bool RingAllowsLinux(RingSettings ring, bool security, TimeSpan age) => !ring.Paused
         && (security ? ring.LinuxSecurityAuto && age >= TimeSpan.FromDays(ring.LinuxSecurityDelayDays)
             : ring.LinuxOtherAuto && age >= TimeSpan.FromDays(ring.LinuxOtherDelayDays));
+
+    /// <summary>Whether a ring starts this macOS update by itself. A new macOS (26 to 27) never does: someone approves it.</summary>
+    internal static bool RingAllowsMac(RingSettings ring, bool restart, bool upgrade, TimeSpan age) => !ring.Paused && !upgrade
+        && (restart ? ring.MacSystemAuto && age >= TimeSpan.FromDays(ring.MacSystemDelayDays) : ring.MacQuietAuto && age >= TimeSpan.FromDays(ring.MacQuietDelayDays));
 
     /// <summary>Whether a ring updates this app by itself. An exception for the app decides over the ring's own choice.</summary>
     internal static bool RingAllowsApp(RingSettings ring, string wingetId, TimeSpan age)

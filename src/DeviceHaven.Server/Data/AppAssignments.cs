@@ -193,6 +193,7 @@ public sealed partial class Store
             var intent = a.Intent?.Trim().ToLowerInvariant() ?? "";
             var kind = a.Kind?.Trim().ToLowerInvariant() ?? "";
             if (!AppIntents.All.Contains(intent)) return "Pick Required, Available, Uninstall or Excluded for each assignment.";
+            if (intent == AppIntents.Available && MacApps.IsId(SplitAppKey(appKey).Id)) return "Macs don't have the DeviceHaven app yet, so nobody could pick it there. Use Required, or install it from here.";
             if (!AppTargetKinds.All.Contains(kind)) return "Pick a group, smart group, PC or Every PC for each assignment.";
             var target = (a.Target ?? "").Trim();
             switch (kind)
@@ -272,13 +273,13 @@ public sealed partial class Store
 
     // ---------- On each PC ----------
 
-    private sealed record PcApps(Guid Id, string Hostname, long GroupId, DateTimeOffset? InventoryAt, IReadOnlyList<InstalledApp>? Programs);
+    private sealed record PcApps(Guid Id, string Hostname, long GroupId, DateTimeOffset? InventoryAt, IReadOnlyList<InstalledApp>? Programs, string Platform);
 
     private PcApps? AppPc(Guid deviceId)
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, hostname, COALESCE(group_id, 1), inventory_at, inventory_json FROM devices WHERE id = $d AND revoked = 0 AND " + WindowsOnly;
+        cmd.CommandText = "SELECT id, hostname, COALESCE(group_id, 1), inventory_at, inventory_json, " + PlatformSql + " FROM devices WHERE id = $d AND revoked = 0 AND " + TakesApps;
         cmd.Parameters.AddWithValue("$d", deviceId.ToString());
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;
@@ -288,7 +289,7 @@ public sealed partial class Store
             try { inventory = JsonSerializer.Deserialize(r.GetString(4), ProtocolJson.Default.InventorySnapshot); }
             catch (JsonException) { }
         }
-        return new PcApps(deviceId, r.GetString(1), r.GetInt64(2), ParseDate(r, 3), inventory?.Apps);
+        return new PcApps(deviceId, r.GetString(1), r.GetInt64(2), ParseDate(r, 3), inventory?.Apps, r.GetString(5));
     }
 
     /// <summary>The last install or removal sent to one PC for each catalog app (by winget id) and package (by id).</summary>
@@ -383,9 +384,10 @@ public sealed partial class Store
         foreach (var e in effective)
         {
             var (kind, id) = SplitAppKey(e.AppKey);
+            if (PlatformOf(kind, id) != pc.Platform) continue;   // a Mac app on a Windows PC, or the other way around
             if (kind == AppKinds.Catalog && catalog.TryGetValue(id, out var app))
             {
-                var found = known && FindProgram(programs, app.Name) is not null;
+                var found = known && FindProgram(programs, app.ProgramName, pc.Platform) is not null;
                 // Without a program list yet, don't remove anything; install what was never sent.
                 if (!known && e.Intent == AppIntents.Uninstall) continue;
                 switch (AssignmentAction(e.Intent, sentApps.GetValueOrDefault(app.Id), found, false, pc.InventoryAt, now))
@@ -417,6 +419,9 @@ public sealed partial class Store
     private Dictionary<string, CatalogEntry> CatalogById() =>
         ListCatalog().GroupBy(a => a.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The computers an app is for: your own installers and winget apps are for Windows.</summary>
+    internal static string PlatformOf(string kind, string id) => kind == AppKinds.Catalog ? MacApps.PlatformOf(id) : AgentPlatforms.Windows;
+
     internal static (string Kind, string Id) SplitAppKey(string key)
     {
         var slash = key.IndexOf('/', StringComparison.Ordinal);
@@ -434,14 +439,15 @@ public sealed partial class Store
         if (effective.Count == 0) return [];
         var (sentApps, sentPackages) = SentTo(deviceId);
         var catalog = CatalogById();
-        var facts = new PcFacts(pc.Id, pc.Hostname, pc.GroupId, null, null, pc.Programs ?? []);
+        var facts = new PcFacts(pc.Id, pc.Hostname, pc.GroupId, null, null, pc.Programs ?? [], pc.Platform);
         var list = new List<PortalApp>();
         foreach (var e in effective)
         {
             var (kind, id) = SplitAppKey(e.AppKey);
+            if (PlatformOf(kind, id) != pc.Platform) continue;
             if (kind == AppKinds.Catalog && catalog.TryGetValue(id, out var app))
             {
-                var status = PortalStatus(facts, sentApps.GetValueOrDefault(app.Id), app.Name);
+                var status = PortalStatus(facts, sentApps.GetValueOrDefault(app.Id), app.ProgramName);
                 var (category, version) = library?.Invoke(app.Id) ?? (null, null);
                 list.Add(new PortalApp(app.Id, app.Name, app.Publisher, e.Category ?? category, version, e.Intent, status.Status, status.Detail, status.Version));
             }
@@ -478,10 +484,12 @@ public sealed partial class Store
     public IReadOnlyList<CatalogApp> SelfServiceAppsFor(Guid deviceId)
     {
         var list = new List<CatalogApp>();
+        if (AppPc(deviceId)?.Platform is not { } platform) return list;
         var catalog = CatalogById();
         foreach (var e in EffectiveAppsFor(deviceId).Where(e => e.Intent == AppIntents.Available))
         {
             var (kind, id) = SplitAppKey(e.AppKey);
+            if (PlatformOf(kind, id) != platform) continue;
             if (kind == AppKinds.Catalog && catalog.TryGetValue(id, out var app)) list.Add(new CatalogApp(app.Id, app.Name));
             else if (kind == AppKinds.Package && Guid.TryParse(id, out var pid) && GetPackage(pid) is { } package) list.Add(new CatalogApp(PortalPackageId(pid), package.Name));
         }

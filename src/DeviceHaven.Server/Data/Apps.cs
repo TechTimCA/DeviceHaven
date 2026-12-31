@@ -32,7 +32,8 @@ public sealed record ManagedApp(
     DateTimeOffset AddedAt,
     string AddedBy,
     IReadOnlyList<AppTarget>? Uninstall = null,
-    IReadOnlyList<AppTarget>? Excluded = null);
+    IReadOnlyList<AppTarget>? Excluded = null,
+    string Platform = AgentPlatforms.Windows);
 
 /// <summary>Where an app stands on one PC, in words.</summary>
 public sealed record AppDeviceStatus(
@@ -64,7 +65,7 @@ public static class AppStatuses
 
 public sealed partial class Store
 {
-    private sealed record PcFacts(Guid Id, string Hostname, long GroupId, DateTimeOffset? LastSeen, string? User, IReadOnlyList<InstalledApp> Programs);
+    private sealed record PcFacts(Guid Id, string Hostname, long GroupId, DateTimeOffset? LastSeen, string? User, IReadOnlyList<InstalledApp> Programs, string Platform);
 
     internal sealed record Sent(Guid DeviceId, string Action, string Version, string CommandStatus, string? ItemStatus, string? Message,
         DateTimeOffset At, DateTimeOffset? CompletedAt, string By);
@@ -103,14 +104,16 @@ public sealed partial class Store
 
     private ManagedApp CatalogApp(CatalogEntry a, IReadOnlyList<PcFacts> pcs, Func<string, string?>? newestVersion, GroupTree tree, AppResolver resolver)
     {
+        pcs = pcs.Where(p => p.Platform == a.Platform).ToList();
         var devices = CatalogDevices(a, pcs, resolver);
         var t = Targets(CatalogKey(a.Id), pcs, tree, resolver);
         return new ManagedApp(CatalogKey(a.Id), AppKinds.Catalog, a.Name, a.Publisher, "latest", newestVersion?.Invoke(a.Id), a.Id, null,
-            t[AppIntents.Required], t[AppIntents.Available], Count(devices), a.AddedAt, a.AddedBy, t[AppIntents.Uninstall], t[AppIntents.Excluded]);
+            t[AppIntents.Required], t[AppIntents.Available], Count(devices), a.AddedAt, a.AddedBy, t[AppIntents.Uninstall], t[AppIntents.Excluded], a.Platform);
     }
 
     private ManagedApp PackageApp(SoftwarePackage p, IReadOnlyList<PcFacts> pcs, GroupTree tree, AppResolver resolver)
     {
+        pcs = pcs.Where(x => x.Platform == AgentPlatforms.Windows).ToList();
         var devices = PackageDevices(p, pcs, resolver);
         var t = Targets(PackageKey(p.Id), pcs, tree, resolver);
         return new ManagedApp(PackageKey(p.Id), AppKinds.Package, p.Name, null, "approved", p.Version, null, p.Id,
@@ -155,7 +158,7 @@ public sealed partial class Store
                 sent[Guid.Parse(r.GetString(0))] = new Sent(Guid.Parse(r.GetString(0)), r.GetString(1), "", r.GetString(2),
                     r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4), ParseDate(r, 5)!.Value, ParseDate(r, 6), r.GetString(7));
         }
-        return Statuses(pcs, sent, app.Name, pc => resolver.For(CatalogKey(app.Id), pc.Id, pc.GroupId));
+        return Statuses(pcs.Where(p => p.Platform == app.Platform).ToList(), sent, app.ProgramName, pc => resolver.For(CatalogKey(app.Id), pc.Id, pc.GroupId));
     }
 
     private IReadOnlyList<AppDeviceStatus> PackageDevices(SoftwarePackage package, IReadOnlyList<PcFacts> pcs, AppResolver resolver)
@@ -175,7 +178,7 @@ public sealed partial class Store
                 sent[Guid.Parse(r.GetString(0))] = new Sent(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetString(2), r.GetString(3), null,
                     r.IsDBNull(4) ? null : r.GetString(4), ParseDate(r, 5)!.Value, ParseDate(r, 6), r.GetString(7));
         }
-        return Statuses(pcs, sent, package.DetectName ?? package.Name, pc => resolver.For(PackageKey(package.Id), pc.Id, pc.GroupId));
+        return Statuses(pcs.Where(p => p.Platform == AgentPlatforms.Windows).ToList(), sent, package.DetectName ?? package.Name, pc => resolver.For(PackageKey(package.Id), pc.Id, pc.GroupId));
     }
 
     private static IReadOnlyList<AppDeviceStatus> Statuses(IReadOnlyList<PcFacts> pcs, IReadOnlyDictionary<Guid, Sent> sent, string programName,
@@ -187,7 +190,7 @@ public sealed partial class Store
         {
             if (!InScope(pc.Id)) continue;
             var online = pc.LastSeen is { } seen && now - seen < TimeSpan.FromMinutes(10);
-            var found = FindProgram(pc.Programs, programName);
+            var found = FindProgram(pc.Programs, programName, pc.Platform);
             if (sent.TryGetValue(pc.Id, out var s))
             {
                 var install = s.Action == "install";
@@ -233,8 +236,10 @@ public sealed partial class Store
     /// The program as it shows in the PC's installed programs, matched by name: "Zoom Workplace (64-bit)"
     /// matches "Zoom Workplace". Exact names win over longer ones.
     /// </summary>
-    internal static InstalledApp? FindProgram(IReadOnlyList<InstalledApp> programs, string name)
+    internal static InstalledApp? FindProgram(IReadOnlyList<InstalledApp> programs, string name, string platform = AgentPlatforms.Windows)
     {
+        // A Mac app has one name, its file's: "Slack" isn't "Slack Helper".
+        if (platform == AgentPlatforms.MacOS) return programs.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length < 3) return null;
         var n = name.Trim();
         return programs.FirstOrDefault(p => p.Name.Equals(n, StringComparison.OrdinalIgnoreCase))
@@ -242,15 +247,16 @@ public sealed partial class Store
                 .OrderBy(p => p.Name.Length).FirstOrDefault();
     }
 
-    private const string WindowsOnly = "COALESCE(platform, CASE WHEN os_name LIKE 'mac%' THEN 'macos' ELSE 'windows' END) = 'windows'";
+    private const string PlatformSql = "COALESCE(platform, CASE WHEN os_name LIKE 'mac%' THEN 'macos' ELSE 'windows' END)";
+    /// <summary>The computers apps are installed on from the console.</summary>
+    private const string TakesApps = PlatformSql + " IN ('windows', 'macos')";
 
-    /// <summary>Each enrolled Windows PC with what's installed on it, read once per request.</summary>
+    /// <summary>Each enrolled Windows PC and Mac with what's installed on it, read once per request.</summary>
     private IReadOnlyList<PcFacts> AppPcs()
     {
         using var c = Db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT id, hostname, COALESCE(group_id, 1), last_seen, inventory_json FROM devices WHERE revoked = 0 AND "
-            + WindowsOnly;
+        cmd.CommandText = "SELECT id, hostname, COALESCE(group_id, 1), last_seen, inventory_json, " + PlatformSql + " FROM devices WHERE revoked = 0 AND " + TakesApps;
         using var r = cmd.ExecuteReader();
         var list = new List<PcFacts>();
         while (r.Read())
@@ -261,7 +267,7 @@ public sealed partial class Store
                 try { inventory = JsonSerializer.Deserialize(r.GetString(4), ProtocolJson.Default.InventorySnapshot); }
                 catch (JsonException) { }
             }
-            list.Add(new PcFacts(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetInt64(2), ParseDate(r, 3), inventory?.LoggedOnUser, inventory?.Apps ?? []));
+            list.Add(new PcFacts(Guid.Parse(r.GetString(0)), r.GetString(1), r.GetInt64(2), ParseDate(r, 3), inventory?.LoggedOnUser, inventory?.Apps ?? [], r.GetString(5)));
         }
         return list;
     }

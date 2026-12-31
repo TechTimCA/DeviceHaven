@@ -389,14 +389,21 @@ public static class AdminEndpoints
             suggestions = CatalogSuggestions.Apps.Select(a => new { id = a.Id, name = a.Name, publisher = a.Publisher }),
         });
 
-        admin.MapPost("/catalog", (CatalogAddRequest request, Store store) =>
+        admin.MapPost("/catalog", (CatalogAddRequest request, Store store, DeviceHaven.Server.Software.MacAppLibrary macs) =>
         {
             var id = request.Id?.Trim();
             if (!PackageIds.IsValid(id))
                 return AgentEndpoints.Error(400, "invalid_id", "That isn't a winget package ID. Find IDs with \"winget search <name>\" or at winget.run.");
             var name = string.IsNullOrWhiteSpace(request.Name) ? id! : request.Name.Trim();
             if (name.Length > 100) return AgentEndpoints.Error(400, "invalid_name", "Names can be up to 100 characters.");
-            if (!store.AddCatalogApp(id!, name, request.Publisher?.Trim() is { Length: > 0 and <= 100 } p ? p : null, request.SelfService, Actor!))
+            string? detect = null;
+            if (MacApps.IsId(id))
+            {
+                // Which app it is on a Mac comes from the library, never from what was typed.
+                if (macs.Get(id!) is not { } mac) return AgentEndpoints.Error(404, "not_in_library", "That Mac app isn't in the app library.");
+                (id, detect) = (mac.Id, mac.Detect);
+            }
+            if (!store.AddCatalogApp(id!, name, request.Publisher?.Trim() is { Length: > 0 and <= 100 } p ? p : null, request.SelfService && detect is null, Actor!, detect))
                 return AgentEndpoints.Error(409, "exists", "That app is already in the catalog.");
             store.Audit(Actor, "catalog.added", id, request.SelfService ? "self-service" : null);
             return Results.Ok();
@@ -426,7 +433,9 @@ public static class AdminEndpoints
             var devices = Targets(store, request.DeviceIds);
             var kind = request.Uninstall ? CommandKinds.UninstallApps : CommandKinds.InstallApps;
             var count = store.QueueAppJob(kind, apps, devices, Actor!);
-            if (count == 0 && devices.Count > 0) return AgentEndpoints.Error(400, "windows_only", "These are Windows apps, and none of the devices you picked runs Windows.");
+            if (count == 0 && devices.Count > 0) return apps.All(a => a.Platform == AgentPlatforms.MacOS)
+                ? AgentEndpoints.Error(400, "macs_only", "These are Mac apps, and none of the devices you picked is a Mac.")
+                : AgentEndpoints.Error(400, "windows_only", "These are Windows apps, and none of the devices you picked runs Windows.");
             store.Audit(Actor, request.Uninstall ? "apps.uninstall_sent" : "apps.install_sent", $"{count} PC(s)", string.Join(", ", apps.Select(a => a.Id)));
             return Results.Ok(new { devices = count });
         });

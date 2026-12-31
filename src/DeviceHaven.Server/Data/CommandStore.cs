@@ -28,7 +28,8 @@ public sealed record DeviceUpdateRow(
     long? SizeBytes,
     bool MayRestart,
     string? ApprovalStatus,
-    string? ApprovalMessage);
+    string? ApprovalMessage,
+    IReadOnlyList<string>? Categories = null);
 
 public sealed record DeviceUpdateState(
     DateTimeOffset? ScannedAt,
@@ -51,7 +52,8 @@ public sealed record UpdateGroup(
     IReadOnlyList<UpdateGroupDevice> Devices,
     DateTimeOffset? DeclinedAt = null,
     string? DeclinedBy = null,
-    IReadOnlyList<RolloutStatus>? Rollout = null);
+    IReadOnlyList<RolloutStatus>? Rollout = null,
+    bool MayRestart = false);
 
 public sealed record UpdateGroupDevice(Guid Id, string Hostname, string? CurrentVersion, string? ApprovalStatus, string? ApprovalMessage);
 
@@ -142,7 +144,7 @@ public sealed partial class Store
             read.Transaction = tx;
             read.CommandText = $"""
                 SELECT id, kind, payload FROM commands WHERE device_id = $d AND status = 'pending'
-                {(installsAllowed ? "" : $"AND (kind NOT IN ('{CommandKinds.InstallAppUpdates}', '{CommandKinds.InstallWindowsUpdates}', '{CommandKinds.InstallLinuxUpdates}') OR created_at <= $cutoff OR id IN ({PushedCommands}))")}
+                {(installsAllowed ? "" : $"AND (kind NOT IN ('{CommandKinds.InstallAppUpdates}', '{CommandKinds.InstallWindowsUpdates}', '{CommandKinds.InstallLinuxUpdates}', '{CommandKinds.InstallMacUpdates}') OR created_at <= $cutoff OR id IN ({PushedCommands}))")}
                 ORDER BY created_at LIMIT 20
                 """;
             read.Parameters.AddWithValue("$d", deviceId.ToString());
@@ -204,7 +206,7 @@ public sealed partial class Store
                 }
                 continue;
             }
-            if (kind is not (CommandKinds.InstallAppUpdates or CommandKinds.InstallWindowsUpdates or CommandKinds.InstallLinuxUpdates)) continue;
+            if (kind is not (CommandKinds.InstallAppUpdates or CommandKinds.InstallWindowsUpdates or CommandKinds.InstallLinuxUpdates or CommandKinds.InstallMacUpdates)) continue;
 
             // A job that stopped before any update (Windows Update couldn't be reached, for example) reports no items:
             // every update in it failed for that reason. Without this they'd look like they're still installing.
@@ -212,9 +214,9 @@ public sealed partial class Store
             if (items.Count == 0 && !result.Success) items = ApprovedIn(c, tx, deviceId, result.Id).Select(k => new ItemResult(k, false, result.Message)).ToList();
             foreach (var item in items)
             {
-                if (item.Waiting && kind == CommandKinds.InstallAppUpdates)
+                if (item.Waiting && (kind is CommandKinds.InstallAppUpdates or CommandKinds.InstallMacUpdates))
                 {
-                    // Somebody has the app open: still approved, and sent again later (RetryOpenApps).
+                    // Somebody has the app open, or has to start a macOS update: still approved, and sent again later (RetryOpenApps).
                     using var wait = c.CreateCommand();
                     wait.Transaction = tx;
                     wait.CommandText = "UPDATE update_approvals SET message = $m, completed_at = $now WHERE device_id = $d AND key = $k AND command_id = $cid AND status = 'approved'";
@@ -236,7 +238,7 @@ public sealed partial class Store
                             (SELECT approved_by FROM update_approvals WHERE device_id = $d AND kind = $k AND key = $key))
                         """;
                     history.Parameters.AddWithValue("$d", deviceId.ToString());
-                    history.Parameters.AddWithValue("$k", kind switch { CommandKinds.InstallAppUpdates => UpdateKinds.App, CommandKinds.InstallLinuxUpdates => UpdateKinds.Linux, _ => UpdateKinds.Windows });
+                    history.Parameters.AddWithValue("$k", kind switch { CommandKinds.InstallAppUpdates => UpdateKinds.App, CommandKinds.InstallLinuxUpdates => UpdateKinds.Linux, CommandKinds.InstallMacUpdates => UpdateKinds.MacOS, _ => UpdateKinds.Windows });
                     history.Parameters.AddWithValue("$key", item.Key);
                     history.Parameters.AddWithValue("$s", item.Success ? "installed" : "failed");
                     history.Parameters.AddWithValue("$m", (object?)Clip(item.Message, 500) ?? DBNull.Value);
@@ -364,6 +366,27 @@ public sealed partial class Store
         foreach (var package in (report.Packages ?? []).Take(1000))
             Insert(UpdateKinds.Linux, package.Name, package.Name, package.Current, package.Available, package.Security ? "Security" : null, null, null, package.MayRestart, package.Source);
 
+        foreach (var mac in (report.Mac ?? []).Take(100))
+            Insert(UpdateKinds.MacOS, mac.Label, mac.Title.Contains(mac.Version, StringComparison.Ordinal) ? mac.Title : $"{mac.Title} {mac.Version}", null, mac.Version,
+                MacUpdateFacts.IsSecurity(mac) ? "Security" : null, null, mac.SizeBytes, mac.Restart, mac.Upgrade ? MacUpdateFacts.Upgrade : null);
+
+        // A macOS update somebody at the Mac installed: approved here, and gone from the list macOS gives, with no newer one in its place.
+        if (report.Mac is not null && report.WindowsScanError is null)
+        {
+            using var done = c.CreateCommand();
+            done.Transaction = tx;
+            done.CommandText = """
+                INSERT INTO update_history (device_id, kind, key, version, status, message, at, approved_by)
+                SELECT a.device_id, a.kind, a.key, NULL, 'installed', 'Installed at the Mac', $now, a.approved_by FROM update_approvals a
+                WHERE a.device_id = $d AND a.kind = 'macos' AND a.status = 'approved' AND a.completed_at IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM device_updates u WHERE u.device_id = a.device_id AND u.kind = a.kind AND u.key = a.key)
+                  AND NOT EXISTS (SELECT 1 FROM device_updates u WHERE u.device_id = a.device_id AND u.kind = 'macos' AND u.may_restart <> 0 AND COALESCE(u.categories, '') <> 'New macOS')
+                """;
+            done.Parameters.AddWithValue("$d", deviceId.ToString());
+            done.Parameters.AddWithValue("$now", Now);
+            done.ExecuteNonQuery();
+        }
+
         // Approvals for updates that are no longer waiting are finished: drop them.
         using (var tidy = c.CreateCommand())
         {
@@ -418,7 +441,7 @@ public sealed partial class Store
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
             SELECT u.kind, u.key, u.title, u.current_version, u.available_version, u.severity, u.kb, u.size_bytes, u.may_restart,
-                   COALESCE(a.status, CASE WHEN x.key IS NOT NULL THEN 'declined' END), a.message
+                   COALESCE(a.status, CASE WHEN x.key IS NOT NULL THEN 'declined' END), a.message, u.categories
             FROM device_updates u
             LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
             LEFT JOIN update_declines x ON x.kind = u.kind AND x.key = u.key
@@ -433,7 +456,8 @@ public sealed partial class Store
                 rows.IsDBNull(3) ? null : rows.GetString(3), rows.IsDBNull(4) ? null : rows.GetString(4),
                 rows.IsDBNull(5) ? null : rows.GetString(5), rows.IsDBNull(6) ? null : rows.GetString(6),
                 rows.IsDBNull(7) ? null : rows.GetInt64(7), rows.GetInt64(8) != 0,
-                rows.IsDBNull(9) ? null : rows.GetString(9), rows.IsDBNull(10) ? null : rows.GetString(10)));
+                rows.IsDBNull(9) ? null : rows.GetString(9), rows.IsDBNull(10) ? null : rows.GetString(10),
+                rows.IsDBNull(11) ? null : rows.GetString(11).Split('|', StringSplitOptions.RemoveEmptyEntries)));
         }
         var membership = RingFor(deviceId);
         return new DeviceUpdateState(scanned, reboot, error, list, GetDeviceGroup(deviceId).Policy.WindowsManaged,
@@ -447,7 +471,7 @@ public sealed partial class Store
         using var cmd = c.CreateCommand();
         cmd.CommandText = """
             SELECT u.kind, u.key, u.title, u.available_version, u.severity, u.kb, d.id, d.hostname, u.current_version, a.status, a.message,
-                   x.declined_at, x.declined_by
+                   x.declined_at, x.declined_by, u.may_restart
             FROM device_updates u
             JOIN devices d ON d.id = u.device_id AND d.revoked = 0
             LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
@@ -465,7 +489,7 @@ public sealed partial class Store
                 var devices = new List<UpdateGroupDevice>();
                 entry = (new UpdateGroup(key.Item1, key.Item2, r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
                     r.IsDBNull(4) ? null : r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5), devices,
-                    ParseDate(r, 11), r.IsDBNull(12) ? null : r.GetString(12)), devices);
+                    ParseDate(r, 11), r.IsDBNull(12) ? null : r.GetString(12), MayRestart: r.GetInt64(13) != 0), devices);
                 groups[key] = entry;
                 order.Add(key);
             }
@@ -492,7 +516,7 @@ public sealed partial class Store
         using var c = Db.Open();
         using var tx = c.BeginTransaction();
         var count = 0;
-        foreach (var item in items.Where(i => i.Kind is UpdateKinds.Windows or UpdateKinds.App or UpdateKinds.Linux && !string.IsNullOrWhiteSpace(i.Key)).DistinctBy(i => (i.Kind, i.Key)))
+        foreach (var item in items.Where(i => i.Kind is UpdateKinds.Windows or UpdateKinds.App or UpdateKinds.Linux or UpdateKinds.MacOS && !string.IsNullOrWhiteSpace(i.Key)).DistinctBy(i => (i.Kind, i.Key)))
         {
             using var cmd = c.CreateCommand();
             cmd.Transaction = tx;
@@ -524,7 +548,7 @@ public sealed partial class Store
 
         foreach (var item in items.Take(1500))
         {
-            if (item.Kind is not (UpdateKinds.App or UpdateKinds.Windows or UpdateKinds.Linux)) continue;
+            if (item.Kind is not (UpdateKinds.App or UpdateKinds.Windows or UpdateKinds.Linux or UpdateKinds.MacOS)) continue;
             using var find = c.CreateCommand();
             find.Transaction = tx;
             find.CommandText = """
@@ -548,7 +572,7 @@ public sealed partial class Store
         foreach (var ((device, kind), keys) in perDevice)
         {
             var payload = JsonSerializer.Serialize(new InstallUpdatesPayload(keys, kind == UpdateKinds.App ? IfAppOpen(device) : null, kind == UpdateKinds.Linux && RestartsItself(device)), ProtocolJson.Default.InstallUpdatesPayload);
-            var commandKind = kind switch { UpdateKinds.App => CommandKinds.InstallAppUpdates, UpdateKinds.Linux => CommandKinds.InstallLinuxUpdates, _ => CommandKinds.InstallWindowsUpdates };
+            var commandKind = kind switch { UpdateKinds.App => CommandKinds.InstallAppUpdates, UpdateKinds.Linux => CommandKinds.InstallLinuxUpdates, UpdateKinds.MacOS => CommandKinds.InstallMacUpdates, _ => CommandKinds.InstallWindowsUpdates };
             var commandId = CreateCommand(device, commandKind, payload, actor, c, tx);
             foreach (var key in keys)
             {

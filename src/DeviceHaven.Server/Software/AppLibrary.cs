@@ -20,7 +20,7 @@ public sealed record LibraryInstaller(string Architecture, string Type, string U
 /// the catalog (winget) can still install it.
 /// </summary>
 public sealed record LibraryDetails(string Id, string Name, string Version, string? Publisher, string? Description, string? Homepage, string? License,
-    LibraryPackagePlan? Package, string? WhyNoPackage, bool InCatalog);
+    LibraryPackagePlan? Package, string? WhyNoPackage, bool InCatalog, string? Note = null);
 
 public sealed record LibraryPackagePlan(string FileName, string Kind, string Url, string Sha256, string InstallerType, string Architecture,
     string? InstallArgs, string? DetectName, string SwitchesNote);
@@ -320,27 +320,5 @@ public sealed partial class AppLibrary(string folder, IHttpClientFactory httpFac
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
-    }
-}
-
-/// <summary>Orders version strings the way people read them: 8.12.48 after 8.9.1, numbers before words.</summary>
-public sealed class VersionOrder : IComparer<string>
-{
-    public static readonly VersionOrder Instance = new();
-
-    public int Compare(string? x, string? y)
-    {
-        var a = (x ?? "").Split('.', '-', '+', '_');
-        var b = (y ?? "").Split('.', '-', '+', '_');
-        for (var i = 0; i < Math.Max(a.Length, b.Length); i++)
-        {
-            var pa = i < a.Length ? a[i] : "0";
-            var pb = i < b.Length ? b[i] : "0";
-            var na = long.TryParse(pa, NumberStyles.None, CultureInfo.InvariantCulture, out var ia);
-            var nb = long.TryParse(pb, NumberStyles.None, CultureInfo.InvariantCulture, out var ib);
-            var c = na && nb ? ia.CompareTo(ib) : na ? 1 : nb ? -1 : string.Compare(pa, pb, StringComparison.OrdinalIgnoreCase);
-            if (c != 0) return c;
-        }
-        return 0;
     }
 }

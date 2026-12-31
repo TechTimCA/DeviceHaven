@@ -78,7 +78,7 @@ jobs:
   mac-agent:
     # The Mac agent (Apple silicon), native, and a real install on a Mac: the server runs there too, only for the test.
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -116,6 +116,8 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" tests
 
       - name: Install test (one command, inventory, tools, scripts, message, update in place, uninstall)
+        env:
+          MANY_APPS: ${{ inputs.only == 'mac' && '1' || '' }}
         run: bash .github/workflows/mac-install-test.sh
 
       - name: Keep what the remote screen test saw

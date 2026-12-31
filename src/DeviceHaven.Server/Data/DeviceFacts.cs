@@ -87,7 +87,7 @@ public sealed partial class Store
         {
             cmd.CommandText = $"""
                 SELECT u.device_id, SUM(u.kind = 'windows' AND COALESCE(u.categories, '') NOT LIKE '%Driver%'), SUM({IsSecurityUpdate}),
-                       SUM(u.kind IN ('app', 'linux')), SUM(a.status = 'failed')
+                       SUM(u.kind IN ('app', 'linux', 'macos')), SUM(a.status = 'failed')
                 FROM device_updates u
                 LEFT JOIN update_approvals a ON a.device_id = u.device_id AND a.kind = u.kind AND a.key = u.key
                 GROUP BY u.device_id

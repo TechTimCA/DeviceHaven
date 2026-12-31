@@ -121,6 +121,9 @@ builder.Services.AddHttpClient("library", c =>
     c.Timeout = TimeSpan.FromMinutes(3);
     c.DefaultRequestHeaders.UserAgent.ParseAdd("DeviceHaven");
 });
+builder.Services.AddSingleton(sp => new DeviceHaven.Server.Software.MacAppLibrary(Path.Combine(dataDirectory, "library"),
+    sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<DeviceHaven.Server.Software.MacAppLibrary>>()));
 builder.Services.AddSingleton(sp => new DeviceHaven.Server.Software.AppLibrary(Path.Combine(dataDirectory, "library"),
     sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<TimeProvider>(),
     sp.GetRequiredService<ILogger<DeviceHaven.Server.Software.AppLibrary>>()));

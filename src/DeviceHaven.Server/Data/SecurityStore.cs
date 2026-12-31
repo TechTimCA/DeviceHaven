@@ -309,7 +309,7 @@ public sealed partial class Store
     /// SQL, on device_updates u: a security update for Windows, or a Linux package its distribution marks as one. Microsoft leaves
     /// the severity out of many monthly updates, so their category counts too. An empty severity means there is none.
     /// </summary>
-    private const string IsSecurityUpdate = "(u.kind IN ('windows', 'linux') AND (COALESCE(u.severity, '') <> '' OR u.categories LIKE '%Security Updates%' OR u.categories LIKE '%Critical Updates%'))";
+    private const string IsSecurityUpdate = "(u.kind IN ('windows', 'linux', 'macos') AND (COALESCE(u.severity, '') <> '' OR u.categories LIKE '%Security Updates%' OR u.categories LIKE '%Critical Updates%'))";
 
     /// <summary>For each PC, how many days its oldest waiting security update has been waiting.</summary>
     private Dictionary<Guid, int> PendingSecurityUpdateDays()

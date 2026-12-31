@@ -1,3 +1,4 @@
+using DeviceHaven.Shared;
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 
@@ -164,9 +165,11 @@ public sealed partial class AppLibrary
 
     /// <summary>A page of apps in a category (or "popular"), from a publisher, matching words; with counts per category.</summary>
     public (LibraryPage Page, IReadOnlyList<LibraryCategory> Categories) Browse(string? category, string? publisher, string? query, int skip, int take,
+        IReadOnlySet<string> popular) => BrowseIn(Entries(), category, publisher, query, skip, take, popular);
+
+    internal static (LibraryPage Page, IReadOnlyList<LibraryCategory> Categories) BrowseIn(IReadOnlyList<LibraryEntry> all, string? category, string? publisher, string? query, int skip, int take,
         IReadOnlySet<string> popular)
     {
-        var all = Entries();
         IEnumerable<LibraryEntry> matching = all;
         var q = query?.Trim() ?? "";
         if (q.Length > 0)
@@ -194,8 +197,10 @@ public sealed partial class AppLibrary
     }
 
     /// <summary>Publishers with the most apps, for the publisher filter.</summary>
-    public IReadOnlyList<(string Name, int Count)> Publishers(int take = 400) =>
-        Entries().GroupBy(e => e.Publisher, StringComparer.OrdinalIgnoreCase)
+    public IReadOnlyList<(string Name, int Count)> Publishers(int take = 400) => PublishersIn(Entries(), take);
+
+    internal static IReadOnlyList<(string Name, int Count)> PublishersIn(IReadOnlyList<LibraryEntry> entries, int take = 400) =>
+        entries.Where(e => e.Publisher.Length > 0).GroupBy(e => e.Publisher, StringComparer.OrdinalIgnoreCase)
             .Select(g => (Name: g.First().Publisher, Count: g.Count()))
             .OrderByDescending(p => p.Count).ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
             .Take(take).ToList();

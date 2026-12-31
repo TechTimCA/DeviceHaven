@@ -110,6 +110,69 @@ echo "Somebody at the screen: $(stat -f %Su /dev/console); message window: ${SHO
 [ -n "$SHOWN" ] || [ "$(stat -f %u /dev/console)" -lt 500 ] || fail "the message wasn't shown"
 sudo pkill -f 'osascript.*Hello from the build' || true
 
+echo "== Apps and macOS updates"
+# An app its maker is ahead of: an old one is put in place, opened, updated, and removed again. Then one that comes as an installer.
+RING=$(api GET admin/update-rings | jq '.rings[] | select(.isDefault)')
+api PUT "admin/update-rings/$(jq .id <<< "$RING")" "$(jq '{name, description, assigned, settings: (.settings + {ifAppOpen: "close"})}' <<< "$RING")" >/dev/null || fail "ring settings"
+curl -fsSL -o "$WORK/keka.dmg" https://github.com/aonez/Keka/releases/download/v1.4.8/Keka-1.4.8.dmg
+hdiutil attach -nobrowse -readonly -mountpoint "$WORK/keka" "$WORK/keka.dmg" >/dev/null
+sudo ditto "$WORK/keka/Keka.app" /Applications/Keka.app
+hdiutil detach "$WORK/keka" >/dev/null
+version() { defaults read "/Applications/$1.app/Contents/Info" CFBundleShortVersionString; }
+open -g -a /Applications/Keka.app || true
+waiting() { api GET "admin/devices/$ID/updates"; }
+api POST "admin/devices/$ID/commands" '{"kind":"updates.scan"}' > "$WORK/scan.json"
+job "$(jq -r '.id // .commandId' "$WORK/scan.json")"
+jq -r '"\(.status): \(.result)"' "$WORK/job.json"
+waiting | jq -c '{error, updates: [.updates[] | {kind, key, title, currentVersion, availableVersion, mayRestart}]}'
+softwareupdate --list 2>&1 | tail -12
+waiting | jq -e '.error == null and any(.updates[]; .key == "cask.keka" and .currentVersion == "1.4.8")' >/dev/null || fail "the old app wasn't found, or a check failed"
+echo "Open: $(pgrep -f '/Applications/Keka.app/Contents/MacOS/' | wc -l | tr -d ' ') process(es)"
+api POST admin/updates/approve "$(jq -n --arg id "$ID" '{items:[{kind:"app",key:"cask.keka",deviceIds:[$id]}]}')" >/dev/null
+GONE=
+for _ in $(seq 90); do waiting | jq -e 'any(.updates[]; .key == "cask.keka") | not' >/dev/null && { GONE=1; break; }; sleep 2; done
+[ -n "$GONE" ] && [ "$(version Keka)" != 1.4.8 ] || { waiting | jq -c '.updates[]'; fail "the app wasn't updated"; }
+codesign --verify --strict /Applications/Keka.app && spctl --assess /Applications/Keka.app || fail "the updated app is damaged"
+echo "Updated Keka to $(version Keka)"
+apps() { # install|remove id...
+  local REMOVE=false; [ "$1" = remove ] && REMOVE=true; shift
+  api POST admin/catalog/jobs "$(jq -n --arg id "$ID" --argjson r $REMOVE '{appIds: $ARGS.positional, deviceIds: [$id], uninstall: $r}' --args "$@")" >/dev/null
+  sleep 1
+  local KIND=apps.install; [ $REMOVE = true ] && KIND=apps.uninstall
+  api GET "admin/devices/$ID/commands" > "$WORK/commands.json"
+  JOB=$(jq -r --arg k $KIND '[.[] | select(.kind == $k)][0].id' "$WORK/commands.json")
+  for _ in $(seq 300); do api GET "admin/commands/$JOB" > "$WORK/job.json"; case "$(jq -r .status "$WORK/job.json")" in done|failed) break ;; esac; sleep 2; done
+  jq -r '"\(.status): \(.result)"' "$WORK/job.json"
+  for A in "$@"; do api GET "admin/apps/catalog/$A" | jq -r '"   \(.app.name): \(.devices[0] | [.status, .version, .detail] | map(. // "-") | join(" | "))"'; done
+}
+add() { api POST admin/catalog "$(jq -n --arg i "$1" --arg n "$2" '{id:$i,name:$n}')" >/dev/null || fail "adding $2"; }
+add cask.keka Keka
+add cask.low-profile "Low Profile"
+apps install cask.low-profile
+[ -d "/Applications/Low Profile.app" ] || fail "the app with an installer isn't there"
+apps remove cask.keka cask.low-profile
+[ ! -e /Applications/Keka.app ] && [ ! -e "/Applications/Low Profile.app" ] || fail "an app wasn't removed"
+! pkgutil --pkgs | grep -E 'ninxsoft|devicehaven.app' || fail "a receipt was left behind"
+apps install cask.keka
+[ "$(stat -f '%Su:%Sg' /Applications/Keka.app)" = root:admin ] || fail "a new app belongs to somebody else"
+[ "$(stat -f '%Lp %Su:%Sg' /Applications)" = "775 root:admin" ] || fail "the Applications folder was changed"
+# Everyday apps, only when just the Mac part is built: it's a few GB.
+if [ -n "${MANY_APPS:-}" ]; then
+  while read -r TOKEN NAME; do
+    echo "-- $NAME"; add "cask.$TOKEN" "$NAME"; apps install "cask.$TOKEN"
+    [ -d "/Applications/$NAME.app" ] && codesign --verify --strict "/Applications/$NAME.app" && echo "OK $(version "$NAME") $(stat -f %Su "/Applications/$NAME.app")" || echo "PROBLEM with $NAME"
+  done <<'L'
+google-chrome Google Chrome
+firefox Firefox
+zoom zoom.us
+visual-studio-code Visual Studio Code
+slack Slack
+vlc VLC
+1password 1Password
+L
+  sudo rm -rf "/Applications/zoom.us.app" && apps install cask.zoom && [ -d /Applications/zoom.us.app ] || echo "PROBLEM installing Zoom again"
+fi
+
 echo "== Remote screen"
 SHOTS=$PWD/out/mac-screen-test; mkdir -p "$SHOTS"
 SCREEN_APP='/Library/DeviceHaven/DeviceHaven Remote Screen.app'

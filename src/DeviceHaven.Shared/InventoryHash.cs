@@ -38,6 +38,7 @@ public static class InventoryHash
             ScannedAt = default,
             Apps = report.Apps.OrderBy(a => a.Id, StringComparer.OrdinalIgnoreCase).ToList(),
             Windows = report.Windows.OrderBy(w => w.UpdateId, StringComparer.OrdinalIgnoreCase).ToList(),
+            Mac = report.Mac?.OrderBy(m => m.Label, StringComparer.Ordinal).ToList(),
             Packages = report.Packages?.OrderBy(p => p.Name, StringComparer.Ordinal).ToList(),
         };
         var json = JsonSerializer.SerializeToUtf8Bytes(stable, ProtocolJson.Default.UpdateReport);
