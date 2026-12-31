@@ -239,9 +239,13 @@ public sealed class LinuxAgentMacServerTests : IDisposable
 
         // Installed at the Mac: it's gone from the list, and the history says so.
         Report(mac, All[..1]);
+        Store.AutoApprove(mac);
+        Assert.Empty(History(mac));   // gone from the list, but the Mac still has the old version
+        Now(mac, "26.2");
+        Store.AutoApprove(mac);
         var done = Assert.Single(History(mac));
         Assert.Equal((System262, true, "tim"), (done.Key, done.Ok, done.ApprovedBy));
-        Report(mac, All[..1]);
+        Store.AutoApprove(mac);
         Assert.Single(History(mac));
     }
 
@@ -253,7 +257,31 @@ public sealed class LinuxAgentMacServerTests : IDisposable
         Store.Approve([new ApprovalItem(UpdateKinds.MacOS, System262, [mac])], "tim");
         Store.RecordResults(mac, [new CommandResult(Installs(mac).Single().Id, true, "", _factory.Time.GetUtcNow(), [new ItemResult(System262, false, "Asked", Waiting: true)])]);
         Report(mac, new MacUpdate("macOS Tahoe 26.3-25D10", "macOS Tahoe 26.3", "26.3", 1, true, false));
+        Store.AutoApprove(mac);
         Assert.Empty(History(mac));
+    }
+
+    /// <summary>The Mac says which macOS it has now.</summary>
+    private void Now(Guid mac, string version) => Store.RecordCheckIn(mac, "0.13.0", null, new InventorySnapshot("STUDIO", "macOS " + version, version, null, null, null, null, null, 8, 1, null, [], [], _factory.Time.GetUtcNow())
+        with { Platform = AgentPlatforms.MacOS }, Guid.NewGuid().ToString());
+
+    [Fact]
+    public async Task A_check_that_failed_doesnt_empty_the_list()
+    {
+        var mac = await EnrollAsync("STUDIO");
+        void Send(UpdateReport r) => Store.SaveUpdateReport(mac, r, Guid.NewGuid().ToString());
+        List<string> Waiting() => Store.GetDeviceUpdates(mac).Updates.Select(u => u.Key).Order(StringComparer.Ordinal).ToList();
+        var at = _factory.Time.GetUtcNow();
+        var app = new AppUpdate("cask.slack", "Slack", "1", "2", "homebrew");
+        Send(new UpdateReport([app], [], at, false, Mac: All[..1]));
+        Store.Approve([new ApprovalItem(UpdateKinds.App, "cask.slack", [mac])], "tim");
+        Send(new UpdateReport([], [], at, false, "App updates: no internet", null, Mac: All[..1]));
+        Assert.Equal([Safari, "cask.slack"], Waiting());
+        Send(new UpdateReport([app], [], at, false, null, "macOS updates: no internet", Mac: []));
+        Assert.Equal([Safari, "cask.slack"], Waiting());
+        Assert.Equal("approved", Store.GetDeviceUpdates(mac).Updates.Single(u => u.Kind == UpdateKinds.App).ApprovalStatus);
+        Send(new UpdateReport([], [], at, false, Mac: []));
+        Assert.Empty(Waiting());
     }
 
     private async Task SeedLibraryAsync()

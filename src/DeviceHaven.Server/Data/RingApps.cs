@@ -51,9 +51,43 @@ public sealed partial class Store
         return due.Count;
     }
 
+    /// <summary>
+    /// macOS updates the person at the Mac was asked for, and that macOS no longer lists: installed when the Mac now has
+    /// that version. Otherwise it's only forgotten after two weeks, because macOS also lists nothing when it can't reach Apple.
+    /// </summary>
+    private void FinishMacUpdates(Guid deviceId, DateTimeOffset now, Microsoft.Data.Sqlite.SqliteConnection c)
+    {
+        var gone = new List<(string Key, string Title, string Version, string By, DateTimeOffset Asked)>();
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT a.key, COALESCE(f.title, a.key), d.os_version, a.approved_by, a.completed_at FROM update_approvals a
+                JOIN devices d ON d.id = a.device_id LEFT JOIN update_first_seen f ON f.kind = a.kind AND f.key = a.key
+                WHERE a.device_id = $d AND a.kind = 'macos' AND a.status = 'approved' AND a.completed_at IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM device_updates u WHERE u.device_id = a.device_id AND u.kind = a.kind AND u.key = a.key)
+                """;
+            cmd.Parameters.AddWithValue("$d", deviceId.ToString());
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) gone.Add((r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), ParseDate(r, 4)!.Value));
+        }
+        foreach (var (key, title, has, by, asked) in gone)
+        {
+            var version = title.Split(' ')[^1];
+            var installed = title.StartsWith("macOS ", StringComparison.Ordinal) && char.IsAsciiDigit(version[0]) && VersionOrder.Instance.Compare(has, version) >= 0;
+            if (!installed && now - asked < TimeSpan.FromDays(14)) continue;
+            using var tx = c.BeginTransaction();
+            if (installed)
+                Exec(c, tx, "INSERT INTO update_history (device_id, kind, key, version, status, message, at, approved_by) VALUES ($d, 'macos', $k, $v, 'installed', 'Installed at the Mac', $now, $by)",
+                    ("$d", deviceId.ToString()), ("$k", key), ("$v", version), ("$now", Now), ("$by", by));
+            Exec(c, tx, "DELETE FROM update_approvals WHERE device_id = $d AND kind = 'macos' AND key = $k", ("$d", deviceId.ToString()), ("$k", key));
+            tx.Commit();
+        }
+    }
+
     /// <summary>macOS updates only the person at the Mac can start: they're asked again every day until it's installed.</summary>
     private int RetryMacUpdates(Guid deviceId, DateTimeOffset now, Microsoft.Data.Sqlite.SqliteConnection c)
     {
+        FinishMacUpdates(deviceId, now, c);
         var keys = new List<string>();
         using (var cmd = c.CreateCommand())
         {

@@ -323,7 +323,12 @@ public sealed partial class Store
         using (var clear = c.CreateCommand())
         {
             clear.Transaction = tx;
-            clear.CommandText = "DELETE FROM device_updates WHERE device_id = $d";
+            // A check that failed (no internet, say) found nothing, which doesn't mean there's nothing: what it found before stays.
+            var (noApps, noSystem) = (report.AppScanError is not null && report.Apps.Count == 0,
+                report.WindowsScanError is not null && report.Windows.Count == 0 && report.Packages is not { Count: > 0 } && report.Mac is not { Count: > 0 });
+            clear.CommandText = "DELETE FROM device_updates WHERE device_id = $d AND CASE kind WHEN 'app' THEN $apps ELSE $system END";
+            clear.Parameters.AddWithValue("$apps", noApps ? 0 : 1);
+            clear.Parameters.AddWithValue("$system", noSystem ? 0 : 1);
             clear.Parameters.AddWithValue("$d", deviceId.ToString());
             clear.ExecuteNonQuery();
         }
@@ -370,23 +375,6 @@ public sealed partial class Store
             Insert(UpdateKinds.MacOS, mac.Label, mac.Title.Contains(mac.Version, StringComparison.Ordinal) ? mac.Title : $"{mac.Title} {mac.Version}", null, mac.Version,
                 MacUpdateFacts.IsSecurity(mac) ? "Security" : null, null, mac.SizeBytes, mac.Restart, mac.Upgrade ? MacUpdateFacts.Upgrade : null);
 
-        // A macOS update somebody at the Mac installed: approved here, and gone from the list macOS gives, with no newer one in its place.
-        if (report.Mac is not null && report.WindowsScanError is null)
-        {
-            using var done = c.CreateCommand();
-            done.Transaction = tx;
-            done.CommandText = """
-                INSERT INTO update_history (device_id, kind, key, version, status, message, at, approved_by)
-                SELECT a.device_id, a.kind, a.key, NULL, 'installed', 'Installed at the Mac', $now, a.approved_by FROM update_approvals a
-                WHERE a.device_id = $d AND a.kind = 'macos' AND a.status = 'approved' AND a.completed_at IS NOT NULL
-                  AND NOT EXISTS (SELECT 1 FROM device_updates u WHERE u.device_id = a.device_id AND u.kind = a.kind AND u.key = a.key)
-                  AND NOT EXISTS (SELECT 1 FROM device_updates u WHERE u.device_id = a.device_id AND u.kind = 'macos' AND u.may_restart <> 0 AND COALESCE(u.categories, '') <> 'New macOS')
-                """;
-            done.Parameters.AddWithValue("$d", deviceId.ToString());
-            done.Parameters.AddWithValue("$now", Now);
-            done.ExecuteNonQuery();
-        }
-
         // Approvals for updates that are no longer waiting are finished: drop them.
         using (var tidy = c.CreateCommand())
         {
@@ -395,6 +383,7 @@ public sealed partial class Store
                 DELETE FROM update_approvals WHERE device_id = $d AND NOT EXISTS (
                     SELECT 1 FROM device_updates u WHERE u.device_id = update_approvals.device_id
                     AND u.kind = update_approvals.kind AND u.key = update_approvals.key)
+                  AND NOT (kind = 'macos' AND status = 'approved' AND completed_at IS NOT NULL)   -- until the Mac's version says it's in: FinishMacUpdates
                 """;
             tidy.Parameters.AddWithValue("$d", deviceId.ToString());
             tidy.ExecuteNonQuery();

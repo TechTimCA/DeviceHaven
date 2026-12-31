@@ -449,7 +449,7 @@ public sealed partial class MacSoftware(string dataDirectory, ILogger log)
         var notes = ReadNotes();
         var current = kept is not null && notes.GetValueOrDefault("list:macos") == macOS.ToString(CultureInfo.InvariantCulture) && notes.GetValueOrDefault("list:agent") == AgentInfo.Version;
         if (current && DateTime.UtcNow - File.GetLastWriteTimeUtc(IndexPath) < RefreshAfter) return kept!;
-        try
+        for (var tried = 1; ; tried++) try
         {
             using var http = Client();
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -476,6 +476,10 @@ public sealed partial class MacSoftware(string dataDirectory, ILogger log)
                 if (response.Headers.ETag is { } tag) n["list:etag"] = tag.ToString(); else n.Remove("list:etag");
             });
             return apps;
+        }
+        catch (HttpRequestException ex) when (tried < 3 && ex.StatusCode is null)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(10 * tried), ct).ConfigureAwait(false);   // just woken up, or changing networks
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException or InvalidOperationException || (ex is OperationCanceledException && !ct.IsCancellationRequested))
         {

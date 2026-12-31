@@ -126,7 +126,7 @@ job "$(jq -r '.id // .commandId' "$WORK/scan.json")"
 jq -r '"\(.status): \(.result)"' "$WORK/job.json"
 waiting | jq -c '{error, updates: [.updates[] | {kind, key, title, currentVersion, availableVersion, mayRestart}]}'
 softwareupdate --list 2>&1 | tail -12
-waiting | jq -e '.error == null and any(.updates[]; .key == "cask.keka" and .currentVersion == "1.4.8")' >/dev/null || fail "the old app wasn't found, or a check failed"
+waiting | jq -e '.error == null and any(.updates[]; .key == "cask.keka" and .currentVersion == "1.4.8")' >/dev/null || { dscacheutil -q host -a name formulae.brew.sh; fail "the old app wasn't found, or a check failed"; }
 echo "Open: $(pgrep -f '/Applications/Keka.app/Contents/MacOS/' | wc -l | tr -d ' ') process(es)"
 api POST admin/updates/approve "$(jq -n --arg id "$ID" '{items:[{kind:"app",key:"cask.keka",deviceIds:[$id]}]}')" >/dev/null
 GONE=

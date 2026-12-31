@@ -55,7 +55,8 @@ public static partial class MacSoftwareUpdate
     {
         var (code, output, error) = LinuxFacts.Run(Tool, ["--list"], 600_000);
         var found = Parse(output, macOS);
-        if (found.Count == 0 && code != 0 && !error.Contains("No new software", StringComparison.OrdinalIgnoreCase))
+        // Nothing found is only good news when it says so: without a connection it can end just as calmly.
+        if (found.Count == 0 && (code != 0 || !(output + error).Contains("No new software", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException(error == "timed out" ? "Apple's update service didn't answer in time." : Last(error, output));
         return found;
     }
@@ -83,7 +84,9 @@ public static partial class MacSoftwareUpdate
         // softwareupdate can say it's fine and leave an update where it was: what it still lists wasn't installed.
         if (results.Any(r => r.Success && r.Message == "Installed"))
         {
-            var left = List(macOS).Select(u => u.Label).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> left = [];
+            try { left = List(macOS).Select(u => u.Label).ToHashSet(StringComparer.Ordinal); }
+            catch (InvalidOperationException ex) { log.LogWarning(ex, "Couldn't check what's left after installing"); }
             results = results.Select(r => r.Success && r.Message == "Installed" && left.Contains(r.Key) ? r with { Success = false, Message = "macOS still lists it after installing it. It may need a restart first." } : r).ToList();
         }
         return results;
