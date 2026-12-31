@@ -62,7 +62,7 @@ public static class MacApps
     /// <summary>In front of a Mac app's name wherever apps have an id, so it's never mistaken for a winget one.</summary>
     public const string Prefix = "cask.";
 
-    /// <summary>What the list calls ":fake": the few sites that only answer a browser.</summary>
+    /// <summary>What the list calls ":fake" or ":browser": the few sites that only answer a browser.</summary>
     private const string Browser = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
     public static string IdOf(string token) => Prefix + token;
@@ -173,7 +173,7 @@ public static class MacApps
             choices is { Count: > 0 } ? choices : null, known is null ? title : known[..^4], known is not null, bundleIds.Count > 0 ? bundleIds : null,
             services.Count + receipts.Count + files.Count > 0 ? new MacAppRemoval(services, receipts, files) : null, minimum,
             Get(cask, "container") is { } container && Text(container, "nested") is { } nested && IsInside(nested) ? nested : null,
-            url1 is { } spec && Text(spec, "user_agent") is { } agent ? agent.StartsWith(':') ? Browser : agent : null, url1 is { } s2 ? Text(s2, "referer") : null,
+            url1 is { } spec && Text(spec, "user_agent") is { } agent ? agent is ":fake" or ":browser" ? Browser : agent.StartsWith(':') ? null : agent : null, url1 is { } s2 ? Text(s2, "referer") : null,
             Get(cask, "caveats_rosetta") is { ValueKind: not JsonValueKind.False });
     }
 
