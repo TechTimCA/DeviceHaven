@@ -69,7 +69,9 @@ public static partial class MacFacts
                 var signer = a.TryGetProperty("signed_by", out var by) && by.ValueKind == JsonValueKind.Array && by.GetArrayLength() > 0 && by[0].ValueKind == JsonValueKind.String ? by[0].GetString() : null;
                 var publisher = signer is not null && Signer().Match(signer) is { Success: true } m ? m.Groups[1].Value.Trim()
                     : Text(a, "obtained_from") switch { "apple" => "Apple", "mac_app_store" => "App Store", _ => null };
-                list.Add(new InstalledApp(name, Text(a, "version"), publisher));
+                // Named as in the Applications folder. macOS's own list makes "zoom" of zoom.us.app.
+                var file = path[(path.LastIndexOf('/') + 1)..];
+                list.Add(new InstalledApp(file.EndsWith(".app", StringComparison.OrdinalIgnoreCase) ? file[..^4] : name, Text(a, "version"), publisher));
             }
         }
         catch (JsonException) { }

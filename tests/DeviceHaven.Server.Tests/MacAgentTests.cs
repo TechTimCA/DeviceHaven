@@ -54,7 +54,7 @@ public sealed class LinuxAgentMacFactsTests
               {"_name":"AirPort Base Station Agent","path":"/System/Library/CoreServices/AirPort Base Station Agent.app","version":"2"},
               {"_name":"No path"}]}
             """);
-        Assert.Equal([new("Compressor", null, null), new("Keynote", "14.2", "App Store"), new("Slack", "4.41", "Slack Technologies, Inc."), new InstalledApp("Zoom", "6.1", null)], apps);
+        Assert.Equal([new("Compressor", null, null), new("Keynote", "14.2", "App Store"), new("Slack", "4.41", "Slack Technologies, Inc."), new InstalledApp("zoom.us", "6.1", null)], apps);
     }
 
     [Fact]

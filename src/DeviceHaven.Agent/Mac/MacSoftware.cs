@@ -205,6 +205,8 @@ public sealed partial class MacSoftware(string dataDirectory, ILogger log)
         var owner = have is null ? "root:admin" : LinuxFacts.Run("/usr/bin/stat", ["-f", "%u:%g", have.Path], 10_000).Output.Trim();
         Must("/usr/sbin/chown", ["-R", OwnerPattern().IsMatch(owner) ? owner : "root:admin", root], "prepare the app", 120_000);
         if (have is null) Must("/bin/chmod", ["-R", "g+w", root], "prepare the app", 120_000);
+        // Some downloads unpack so only their owner can read them, and here that's root: everyone has to be able to open the app.
+        Must("/bin/chmod", ["-R", "u+rwX,go+rX", root], "prepare the app", 120_000);
         Must("/usr/sbin/chown", ["root:admin", root], "prepare the app", 10_000);   // stands for the Applications folder itself
         Must("/bin/chmod", ["775", root], "prepare the app", 10_000);
 
@@ -259,11 +261,14 @@ public sealed partial class MacSoftware(string dataDirectory, ILogger log)
         if (code != 0) throw new InvalidOperationException($"macOS couldn't install it: {Last(error, output)}");
     }
 
+    /// <summary>Links may only point inside the app. Leftover Finder information is let through, as macOS does: Chrome and Zoom come with it.</summary>
+    private const string Strict = "--strict=symlinks";
+
     /// <summary>Signed, unchanged since, and checked by Apple. This doesn't depend on whether Gatekeeper is switched on.</summary>
     private static void CheckApp(string path, MacApp app, string? team)
     {
-        var (code, _, error) = LinuxFacts.Run("/usr/bin/codesign", ["--verify", "--strict", "--check-notarization", "-R=notarized", path], 600_000);
-        if (code != 0) throw new InvalidOperationException($"{app.Name} isn't signed by its maker and checked by Apple (notarized), so it wasn't installed. ({Last(error, "").Replace(path + ": ", "", StringComparison.Ordinal)})");
+        var (code, _, error) = LinuxFacts.Run("/usr/bin/codesign", ["--verify", Strict, "--check-notarization", "-R=notarized", path], 600_000);
+        if (code != 0) throw new InvalidOperationException($"{app.Name} isn't signed by its maker and checked by Apple (notarized), so it wasn't installed. ({Last(error, "").Replace(path, app.Name, StringComparison.Ordinal)})");
         var maker = TeamOf(path) ?? throw new InvalidOperationException($"{app.Name} doesn't say who made it, so it wasn't installed.");
         SameMaker(app, team, maker, null);
     }
@@ -274,7 +279,7 @@ public sealed partial class MacSoftware(string dataDirectory, ILogger log)
             throw new InvalidOperationException($"The copy on this Mac was signed by another maker ({before}) than the new one ({name ?? now}). If that's right, remove {app.Name} first, then install it again.");
     }
 
-    private static bool Verifies(string path) => Directory.Exists(path) && LinuxFacts.Run("/usr/bin/codesign", ["--verify", "--strict", path], 600_000).Code == 0;
+    private static bool Verifies(string path) => Directory.Exists(path) && LinuxFacts.Run("/usr/bin/codesign", ["--verify", Strict, path], 600_000).Code == 0;
 
     /// <summary>Apple's ten-character id of the maker who signed it, or null.</summary>
     private static string? TeamOf(string path) =>
@@ -292,7 +297,8 @@ public sealed partial class MacSoftware(string dataDirectory, ILogger log)
     {
         using var http = Client();
         using var request = new HttpRequestMessage(HttpMethod.Get, app.Url);
-        request.Headers.TryAddWithoutValidation("User-Agent", app.UserAgent ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) DeviceHaven");
+        // SourceForge, VideoLAN and others answer a browser with a web page, and a download tool with the file.
+        request.Headers.TryAddWithoutValidation("User-Agent", app.UserAgent ?? "curl/8.7.1");
         request.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("identity"));
         if (app.Referer is not null) request.Headers.TryAddWithoutValidation("Referer", app.Referer);
         using var stalled = CancellationTokenSource.CreateLinkedTokenSource(stop);

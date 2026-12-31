@@ -160,7 +160,7 @@ apps install cask.keka
 if [ -n "${MANY_APPS:-}" ]; then
   while read -r TOKEN NAME; do
     echo "-- $NAME"; add "cask.$TOKEN" "$NAME"; apps install "cask.$TOKEN"
-    [ -d "/Applications/$NAME.app" ] && codesign --verify --strict "/Applications/$NAME.app" && echo "OK $(version "$NAME") $(stat -f %Su "/Applications/$NAME.app")" || echo "PROBLEM with $NAME"
+    [ -d "/Applications/$NAME.app" ] && codesign --verify --strict=symlinks "/Applications/$NAME.app" && echo "OK $(version "$NAME") $(stat -f %Su "/Applications/$NAME.app")" || echo "PROBLEM with $NAME"
   done <<'L'
 google-chrome Google Chrome
 firefox Firefox
@@ -170,6 +170,7 @@ slack Slack
 vlc VLC
 1password 1Password
 L
+  api GET "admin/devices/$ID" | jq -c '[.inventory.apps[] | select(.name | test("zoom|Chrome|Code")) | [.name, .version]]'
   sudo rm -rf "/Applications/zoom.us.app" && apps install cask.zoom && [ -d /Applications/zoom.us.app ] || echo "PROBLEM installing Zoom again"
 fi
 
