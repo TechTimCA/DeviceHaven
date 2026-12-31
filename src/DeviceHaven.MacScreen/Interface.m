@@ -83,7 +83,9 @@ void DHShowBanner(NSString *admin, BOOL viewOnly) {
     s_banner.hidesOnDeactivate = NO;
     s_banner.movableByWindowBackground = YES;
     s_banner.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
-    [s_banner setContentSize:row.fittingSize];
+    NSSize size = row.fittingSize;
+    [s_banner setContentSize:size];
+    s_banner.contentMinSize = s_banner.contentMaxSize = size;   // or dragging its edge stretches it
     PlaceBanner();
     [s_banner orderFrontRegardless];
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:NSOperationQueue.mainQueue
@@ -114,7 +116,9 @@ static void MakeChat(void) {
     [s_chat.contentView addSubview:scroll];
     [s_chat.contentView addSubview:reply];
     s_chat.initialFirstResponder = reply;
-    [s_chat center];
+    // Bottom right, clear of the bar at the top and the middle of the screen.
+    NSRect screen = NSScreen.mainScreen.visibleFrame;
+    [s_chat setFrameOrigin:NSMakePoint(NSMaxX(screen) - s_chat.frame.size.width - 20, NSMinY(screen) + 20)];
 }
 
 static void ChatLine(NSString *who, NSString *text) {

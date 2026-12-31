@@ -127,9 +127,9 @@ try {
   shot('5-after-clicking-allow.png');
 
   // A drag, which also makes the picture move
-  send({ t: 'b', b: 0, d: true, x: Math.round(width / 2), y: 60 });
-  for (let i = 0; i < 40; i++) { send({ t: 'm', x: Math.round(width / 2) + i * 4, y: 60 + i * 5 }); await sleep(33); }
-  send({ t: 'b', b: 0, d: false, x: Math.round(width / 2) + 160, y: 260 });
+  send({ t: 'b', b: 0, d: true, x: 200, y: 66 });
+  for (let i = 0; i < 40; i++) { send({ t: 'm', x: 200 + i * 4, y: 66 + i * 5 }); await sleep(33); }
+  send({ t: 'b', b: 0, d: false, x: 360, y: 266 });
   send({ t: 'w', d: 120 });
 
   send({ t: 'clip', s: 'From the console: é' });

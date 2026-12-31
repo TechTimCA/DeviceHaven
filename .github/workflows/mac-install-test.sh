@@ -121,7 +121,7 @@ remote() { # refused|session
   SESSION=$(api POST "admin/devices/$ID/remote" '{"viewOnly":false}' | jq -r .sessionId)
   KEY="$KEY" NODE_TLS_REJECT_UNAUTHORIZED=0 node .github/workflows/mac-screen-test.mjs "wss://localhost:8443/api/admin/remote/$SESSION" "$SHOTS" "$1"
 }
-screen_fail() { log show --last 5m --style compact --predicate 'process == "DeviceHaven Remote Screen" OR (process == "tccd" AND composedMessage CONTAINS "devicehaven")' 2>/dev/null | tail -60; fail "$1"; }
+screen_fail() { log show --last 5m --style compact --predicate 'process == "DeviceHaven Remote Screen" OR (process == "tccd" AND composedMessage CONTAINS "devicehaven")' 2>/dev/null | grep -v SCContentFilter | tail -60; fail "$1"; }
 node --version
 remote refused || screen_fail "remote screen before it's allowed"
 # What the person does in System Settings. Only possible like this on GitHub's Macs, where this protection is off.
@@ -165,7 +165,9 @@ echo "Replaced itself and started again"
 ALLOWED=
 for _ in $(seq 40); do api POST "admin/devices/$ID/commands" '{"kind":"inventory.scan"}' >/dev/null 2>&1 || true; sleep 3
   [ "$(api GET "admin/devices/$ID" | jq -c '.inventory.mac | [.remoteScreen, .screenAllowed, .controlAllowed]')" = '[1,true,true]' ] && { ALLOWED=1; break; }; done
-[ -n "$ALLOWED" ] || { api GET "admin/devices/$ID" | jq -c .inventory.mac; fail "the console doesn't know the screen is still allowed after the update"; }
+[ -n "$ALLOWED" ] || { api GET "admin/devices/$ID" | jq -c .inventory.mac
+  sudo sqlite3 "$TCC" "SELECT service, client, auth_value, auth_reason FROM access WHERE client LIKE '%devicehaven%'"
+  screen_fail "the console doesn't know the screen is still allowed after the update"; }
 echo "Remote screen is still allowed after the update"
 
 echo "== Uninstall"
