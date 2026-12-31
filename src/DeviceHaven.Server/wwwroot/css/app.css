@@ -607,7 +607,7 @@ dialog.remote label.check { color: #C9D4E3; }
 .remote-bar .btn.danger { background: #B91C1C; border-color: transparent; color: #fff; }
 .rv-chat { display: flex; gap: 6px; }
 .rv-chat input { height: 32px !important; border-color: #36507A !important; background: #0E1A2C !important; color: #E6EDF6 !important; }
-.rv-select { height: 30px !important; width: auto !important; border-color: #36507A !important; background: #0E1A2C !important; color: #E6EDF6 !important; }
+.rv-select { height: 30px !important; width: auto !important; max-width: 190px; border-color: #36507A !important; background: #0E1A2C !important; color: #E6EDF6 !important; }
 .rv-control { display: inline-flex; gap: 6px; }
 .remote-body { flex: 1; display: flex; min-height: 0; }
 .rv-side { width: 300px; display: flex; flex-direction: column; gap: 8px; padding: 12px; border-left: 1px solid #1C2B42; background: #08111D; }
