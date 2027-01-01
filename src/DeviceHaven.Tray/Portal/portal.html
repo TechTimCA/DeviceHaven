@@ -219,8 +219,8 @@ let appTab = 'browse', appCat = 'all', appOpen = null;   // the Apps page: tab, 
 
 // ---------- Talking to the tray program ----------
 const bridge = window.chrome && window.chrome.webview;
-const webkit = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dh;   // the Mac app
-function send(msg) { if (bridge) bridge.postMessage(msg); else if (webkit) webkit.postMessage(msg); }
+const macApp = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dh;   // the Mac app (not called webkit: that name is taken there)
+function send(msg) { if (bridge) bridge.postMessage(msg); else if (macApp) macApp.postMessage(msg); }
 if (bridge) bridge.addEventListener('message', e => receive(e.data));
 window.dhReceive = receive;   // the Mac app, and tests outside WebView2
 

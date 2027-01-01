@@ -223,7 +223,8 @@ static NSMenuItem *Item(NSMenu *menu, NSString *title, id target, SEL action, NS
     if (!_window) {
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
         config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
-        NSString *start = [NSString stringWithFormat:@"window.DH_MODE='window';window.DH_PLATFORM='macos';window.DH_PAGE='%@';", _page];
+        NSString *start = [NSString stringWithFormat:@"window.DH_MODE='window';window.DH_PLATFORM='macos';window.DH_PAGE='%@';"
+            "addEventListener('error',e=>webkit.messageHandlers.dh.postMessage({type:'error',text:e.message+' line '+e.lineno}));", _page];
         [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:start injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
         [config.userContentController addScriptMessageHandler:self name:@"dh"];
         _web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 1060, 740) configuration:config];
@@ -262,6 +263,7 @@ static NSMenuItem *Item(NSMenu *menu, NSString *title, id target, SEL action, NS
     decide([action.request.URL.absoluteString isEqualToString:@"about:blank"] ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 
+- (void)webView:(WKWebView *)web didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error { NSLog(@"The page didn't open: %@", error); }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)web { [_window close]; }
 
 - (void)send:(NSDictionary *)message {
@@ -309,7 +311,8 @@ static NSMenuItem *Item(NSMenu *menu, NSString *title, id target, SEL action, NS
         if (_status) [self sendState];
         _asking = NO;
         [self refresh];
-    } else if ([type isEqualToString:@"close"]) [_window close];
+    } else if ([type isEqualToString:@"error"]) NSLog(@"The page has an error: %@", DHIs(NSString, m[@"text"]));
+    else if ([type isEqualToString:@"close"]) [_window close];
     else if ([type isEqualToString:@"copy"]) {
         NSString *text = DHIs(NSString, m[@"text"]);
         if (!text.length || text.length > 10000) return;
@@ -347,7 +350,12 @@ static NSMenuItem *Item(NSMenu *menu, NSString *title, id target, SEL action, NS
 // ---------- The build's check ----------
 
 - (void)takeSnapshots {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self takeSnapshot:@[@"home", @"apps", @"updates", @"mypc", @"help"]]; });
+    static int seconds;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        // The first web page on a fresh Mac takes a while.
+        if ((!self->_ready || !self->_status) && (seconds += 2) < 60) [self takeSnapshots];
+        else [self takeSnapshot:@[@"home", @"apps", @"updates", @"mypc", @"help"]];
+    });
 }
 
 /// Of the first page, then the rest.
