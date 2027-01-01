@@ -233,7 +233,10 @@ void DHShowGuide(NSString *admin) {
         [all.leadingAnchor constraintEqualToAnchor:content.leadingAnchor], [all.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
         [all.topAnchor constraintEqualToAnchor:content.topAnchor], [all.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
         [all.widthAnchor constraintEqualToConstant:460]]];
-    [s_guide center];
+    // To the left: macOS puts its own question in the middle, and this window would cover it.
+    [s_guide layoutIfNeeded];
+    NSRect screen = (NSScreen.mainScreen ?: NSScreen.screens.firstObject).visibleFrame;
+    [s_guide setFrameTopLeftPoint:NSMakePoint(NSMinX(screen) + 24, NSMaxY(screen) - 60)];
     [NSApp activateIgnoringOtherApps:YES];
     [s_guide makeKeyAndOrderFront:nil];
     // Asking is what puts the app in macOS's list. Without it, somebody who opens System Settings by hand finds nothing there.
