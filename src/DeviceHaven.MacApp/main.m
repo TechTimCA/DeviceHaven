@@ -347,25 +347,24 @@ static NSMenuItem *Item(NSMenu *menu, NSString *title, id target, SEL action, NS
 // ---------- The build's check ----------
 
 - (void)takeSnapshots {
-    NSArray *pages = @[@"home", @"apps", @"updates", @"mypc", @"help"];
-    __block NSUInteger at = 0;
-    __block void (^next)(void);
-    next = ^{
-        if (at == pages.count) exit(0);
-        NSString *page = pages[at++];
-        [self send:@{ @"type": @"open", @"page": page }];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            [self->_web takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
-                NSData *png = image ? [[NSBitmapImageRep imageRepWithData:image.TIFFRepresentation] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
-                if (!self->_status || !self->_ready || ![png writeToFile:[NSString stringWithFormat:@"%@/app-%@.png", self->_snapshots, page] atomically:YES]) {
-                    fprintf(stderr, "no picture of %s: page %s, agent %s\n", page.UTF8String, self->_ready ? "ready" : "not ready", self->_status ? "answered" : "silent");
-                    exit(1);
-                }
-                next();
-            }];
-        });
-    };
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), next);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self takeSnapshot:@[@"home", @"apps", @"updates", @"mypc", @"help"]]; });
+}
+
+/// Of the first page, then the rest.
+- (void)takeSnapshot:(NSArray<NSString *> *)pages {
+    NSString *page = pages.firstObject;
+    if (!page) exit(0);
+    [self send:@{ @"type": @"open", @"page": page }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [self->_web takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
+            NSData *png = image ? [[NSBitmapImageRep imageRepWithData:image.TIFFRepresentation] representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
+            if (!self->_status || !self->_ready || ![png writeToFile:[NSString stringWithFormat:@"%@/app-%@.png", self->_snapshots, page] atomically:YES]) {
+                fprintf(stderr, "no picture of %s: page %s, agent %s\n", page.UTF8String, self->_ready ? "ready" : "not ready", self->_status ? "answered" : "silent");
+                exit(1);
+            }
+            [self takeSnapshot:[pages subarrayWithRange:NSMakeRange(1, pages.count - 1)]];
+        }];
+    });
 }
 
 @end
