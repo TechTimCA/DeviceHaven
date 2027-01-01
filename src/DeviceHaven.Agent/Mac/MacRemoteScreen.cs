@@ -23,8 +23,19 @@ public static class MacRemoteScreen
     {
         await SendAsync(app, w => { w.WriteString("t", "start"); w.WriteString("admin", admin); }, ct).ConfigureAwait(false);
         using var answer = await WaitForAsync(app, "state", TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
-        return answer is null ? null : new MacScreenState(Is(answer, "screen"), Is(answer, "control"), Is(answer, "locked"));
+        return State(answer);
     }
+
+    private static MacScreenState? State(JsonDocument? answer) => answer is null ? null : new(Is(answer, "screen"), Is(answer, "control"), Is(answer, "locked"));
+
+    /// <summary>The next time the app says what macOS allows; null once its window is closed.</summary>
+    public static async Task<MacScreenState?> NextStateAsync(Stream app, CancellationToken ct)
+    {
+        using var answer = await WaitForAsync(app, "state", TimeSpan.FromHours(1), ct).ConfigureAwait(false);
+        return State(answer);
+    }
+
+    public static Task GuideAsync(Stream app, CancellationToken ct) => SendAsync(app, w => w.WriteString("t", "guide"), ct);
 
     /// <summary>Null when the session may start; otherwise why not.</summary>
     public static async Task<string?> PrepareAsync(Stream app, RemotePayload payload, bool scriptsAllowed, TimeSpan answerWithin, CancellationToken ct)
@@ -33,7 +44,7 @@ public static class MacRemoteScreen
         MacScreenApp.LastState = state;
         if (!state.Screen)
         {
-            await SendAsync(app, w => w.WriteString("t", "guide"), ct).ConfigureAwait(false);
+            await GuideAsync(app, ct).ConfigureAwait(false);
             return NotAllowed;
         }
         if (state.Locked)

@@ -5,7 +5,8 @@ namespace DeviceHaven.Agent.Mac;
 
 /// <summary>
 /// Messages from IT and restart warnings, as a small window on the Mac's screen. The agent runs without a screen of
-/// its own, so macOS's osascript shows it, as the person who's signed in.
+/// its own, so macOS's osascript shows it, as the person who's signed in. Only when the DeviceHaven app, which shows
+/// these itself, isn't running.
 /// </summary>
 public sealed class MacNotices(AgentStore store, ILogger<MacNotices> log) : BackgroundService
 {
@@ -17,7 +18,7 @@ public sealed class MacNotices(AgentStore store, ILogger<MacNotices> log) : Back
         {
             var waiting = store.ReadState().Notifications.Where(n => n.CreatedAt > shown && (n.Kind is NotificationKinds.Message or NotificationKinds.Restart)).ToList();
             if (waiting.Count == 0 || MacFacts.ConsoleUser() is null) continue;   // nobody there yet: keep them for when somebody is
-            foreach (var n in waiting.TakeLast(3)) Show(n.Title, n.Message, TimeSpan.FromHours(8), log);
+            if (!MacAppServer.AppIsRunning) foreach (var n in waiting.TakeLast(3)) Show(n.Title, n.Message, TimeSpan.FromHours(8), log);
             shown = waiting.Max(n => n.CreatedAt);
         }
     }

@@ -129,6 +129,27 @@ public sealed class LinuxAgentMacScreenTests
     }
 
     [Fact]
+    public async Task While_the_permission_window_is_open_the_agent_hears_what_was_allowed()
+    {
+        var (agent, app) = await PairAsync();
+        await using var app1 = app;
+        await MacScreenApp.Busy.WaitAsync();
+        var changed = 0;
+        MacScreenApp.StateChanged = () => changed++;
+        try
+        {
+            var following = MacScreenApp.FollowGuideAsync(agent, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+            await RemoteProtocol.WriteFrameAsync(app, RemoteProtocol.FrameText, Encoding.UTF8.GetBytes("""{"t":"state","screen":true,"control":false}"""), CancellationToken.None);
+            for (var i = 0; i < 100 && (MacScreenApp.LastState?.Screen, MacScreenApp.LastState?.Control) != (true, false); i++) await Task.Delay(50);
+            Assert.Equal((true, false), (MacScreenApp.LastState!.Screen, MacScreenApp.LastState.Control));
+            MacScreenApp.EndGuide();   // somebody from IT connects: the window makes way
+            await following.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Equal((1, 1), (changed, MacScreenApp.Busy.CurrentCount));
+        }
+        finally { MacScreenApp.StateChanged = null; }
+    }
+
+    [Fact]
     public void The_version_comes_from_the_apps_info_file()
     {
         Assert.Equal(12, MacScreenApp.VersionOf("<dict><key>CFBundleShortVersionString</key><string>3</string>\n  <key>CFBundleVersion</key><string>12</string></dict>"));

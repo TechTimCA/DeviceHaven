@@ -29,7 +29,8 @@ static NSPanel *s_banner;
 static NSWindow *s_chat, *s_guide;
 static NSTextView *s_chatText;
 static NSString *s_admin;
-static NSTextField *s_screenState, *s_controlState;
+static NSTextField *s_screenState, *s_controlState, *s_guideText;
+static NSString *const s_guideSteps = @"macOS wants you to allow that first, once. Click each button, then switch on \"DeviceHaven Remote Screen\" in the list that opens. macOS asks for your password. If it offers to quit and reopen the app, choose Later.";
 static NSButton *s_screenButton, *s_controlButton;
 
 static NSTextField *Label(NSString *text, CGFloat size, NSFontWeight weight) {
@@ -142,6 +143,24 @@ void DHShowChat(NSString *admin, NSString *text) {
 
 BOOL DHGuideShowing(void) { return s_guide != nil; }
 
+/// The app itself as a picture that can be dragged into the list in System Settings, for when it isn't there by itself.
+@interface DHDragIcon : NSImageView <NSDraggingSource>
+@end
+
+@implementation DHDragIcon
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context { return NSDragOperationCopy | NSDragOperationLink | NSDragOperationGeneric; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (void)mouseDown:(NSEvent *)event {
+    NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:NSBundle.mainBundle.bundleURL];
+    [item setDraggingFrame:self.bounds contents:self.image];
+    [self beginDraggingSessionWithItems:@[item] event:event source:self];
+}
+@end
+
+static void AskForScreen(void) { CGRequestScreenCaptureAccess(); }
+static void AskForControl(void) { AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES }); }
+
 static void CheckAgain(void) {
     // This app may not notice until it starts again, so a fresh copy of it looks.
     NSTask *check = [NSTask new];
@@ -157,6 +176,14 @@ static void CheckAgain(void) {
             s_controlState.textColor = control ? NSColor.systemGreenColor : NSColor.secondaryLabelColor;
             s_screenButton.enabled = !screen;
             s_controlButton.enabled = !control;
+            // One question from macOS at a time: the second once the first is done.
+            static BOOL askedControl;
+            if (screen && !control && !askedControl) { askedControl = YES; AskForControl(); }
+            s_guideText.stringValue = screen && control ? @"All set. Your IT team can now help you on this Mac. You can close this window." : s_guideSteps;
+            static int told = -1;
+            if (told == allowed) return;
+            told = allowed;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ DHSendState(screen, control); });
         });
     };
     [check launchAndReturnError:nil];
@@ -178,12 +205,21 @@ void DHShowGuide(NSString *admin) {
     grid.rowSpacing = 10;
     grid.columnSpacing = 14;
     grid.rowAlignment = NSGridRowAlignmentFirstBaseline;
+    DHDragIcon *icon = [DHDragIcon new];
+    icon.image = [NSWorkspace.sharedWorkspace iconForFile:NSBundle.mainBundle.bundlePath];
+    [icon.widthAnchor constraintEqualToConstant:44].active = YES;
+    [icon.heightAnchor constraintEqualToConstant:44].active = YES;
+    NSTextField *dragText = Label(@"Not in the list? Drag this icon into it.", 12, NSFontWeightRegular);
+    NSStackView *missing = [NSStackView stackViewWithViews:@[icon, dragText]];
+    missing.spacing = 10;
+    s_guideText = Label(s_guideSteps, 13, NSFontWeightRegular);
     NSButton *close = [NSButton buttonWithTitle:@"Close" target:s_guide action:@selector(performClose:)];
     NSStackView *all = [NSStackView stackViewWithViews:@[
-        Label([NSString stringWithFormat:@"%@ would like to help you on this Mac", admin], 15, NSFontWeightSemibold),
-        Label(@"macOS wants you to allow that first, once. Click each button, then switch on \"DeviceHaven Remote Screen\" in the list. If macOS offers to quit and reopen it, choose Later.", 13, NSFontWeightRegular),
+        Label(@"Let your IT team help you on this Mac", 15, NSFontWeightSemibold),
+        s_guideText,
         grid,
-        Label(@"DeviceHaven only looks at the screen while someone is connected, and a bar at the top shows when that is. When both are allowed, ask them to connect again.", 12, NSFontWeightRegular),
+        missing,
+        Label(@"DeviceHaven only looks at the screen while someone is connected, and a bar at the top shows when that is.", 12, NSFontWeightRegular),
         close]];
     all.orientation = NSUserInterfaceLayoutOrientationVertical;
     all.alignment = NSLayoutAttributeLeading;
@@ -200,6 +236,8 @@ void DHShowGuide(NSString *admin) {
     [s_guide center];
     [NSApp activateIgnoringOtherApps:YES];
     [s_guide makeKeyAndOrderFront:nil];
+    // Asking is what puts the app in macOS's list. Without it, somebody who opens System Settings by hand finds nothing there.
+    if (!CGPreflightScreenCaptureAccess()) AskForScreen();
     CheckAgain();
     [NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(NSTimer *timer) { CheckAgain(); }];
     [NSTimer scheduledTimerWithTimeInterval:30 * 60 repeats:NO block:^(NSTimer *timer) { exit(0); }];
@@ -230,12 +268,12 @@ void DHShowGuide(NSString *admin) {
 
 // Asking macOS first is what puts the app in the list, switched off.
 - (void)openScreenSettings:(id)sender {
-    CGRequestScreenCaptureAccess();
+    AskForScreen();
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]];
 }
 
 - (void)openControlSettings:(id)sender {
-    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES });
+    AskForControl();
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
 }
 

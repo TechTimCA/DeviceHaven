@@ -61,6 +61,19 @@ job() { # command id: waits and prints the finished command
 }
 tool() { job "$(api POST "admin/devices/$ID/tools" "$1" | jq -r .commandId)"; }
 
+echo "== The DeviceHaven app"
+SHOTS=$PWD/out/mac-screen-test; mkdir -p "$SHOTS"
+APP=/Applications/DeviceHaven.app
+for _ in $(seq 30); do pgrep -f "^$APP/Contents/MacOS/DeviceHaven --background" >/dev/null && break; sleep 1; done
+codesign --verify --strict "$APP" || fail "the app isn't in the Applications folder"
+[ "$(stat -f '%Lp %Su' "$APP/Contents/MacOS/DeviceHaven")" = "755 root" ] || fail "the app can be changed by others"
+pgrep -f "^$APP/Contents/MacOS/DeviceHaven --background" >/dev/null || { sudo launchctl print "gui/$(id -u)/com.devicehaven.app" | head -40; fail "the app didn't start"; }
+app_asks() { echo "$1" | nc -w 45 -U /var/run/com.devicehaven.agent.sock; }
+app_asks '{"action":"portal"}' > "$WORK/portal.json"
+jq -c '.status | {deviceName, connected, updatesWaiting, remote, waiting, mac: .portal.device.mac}' "$WORK/portal.json"
+jq -e '.ok and .status.connected and .status.portal.device.mac.sip != null' "$WORK/portal.json" >/dev/null || fail "the app doesn't get its answers"
+[ -z "$(echo '{"action":"status"}' | sudo nc -w 5 -U /var/run/com.devicehaven.agent.sock)" ] || fail "somebody else than the person at the screen got an answer"
+
 echo "== Processes, services, log"
 tool '{"kind":"system.processes"}'
 [ "$(jq -r .status "$WORK/job.json")" = done ] || fail "process list"
@@ -105,10 +118,21 @@ jq -r .output "$WORK/job.json"
 jq -e '.status == "done" and (.output | contains(", root, /var/root") and contains("[a b]"))' "$WORK/job.json" >/dev/null || fail "script"
 api POST "admin/devices/$ID/commands" '{"kind":"notify","title":"Test","message":"Hello from the build"}' >/dev/null
 SHOWN=
-for _ in $(seq 40); do pgrep -f 'osascript.*Hello from the build' >/dev/null && { SHOWN=1; break; }; sleep 1; done
-echo "Somebody at the screen: $(stat -f %Su /dev/console); message window: ${SHOWN:-no}"
-[ -n "$SHOWN" ] || [ "$(stat -f %u /dev/console)" -lt 500 ] || fail "the message wasn't shown"
-sudo pkill -f 'osascript.*Hello from the build' || true
+for _ in $(seq 40); do
+  NOTE=$(app_asks '{"action":"status"}' | jq -r '.status.notifications[] | select(.message == "Hello from the build") | .id')
+  [ -n "$NOTE" ] && defaults read com.devicehaven.app seen 2>/dev/null | grep -qi "$NOTE" && { SHOWN=1; break; }; sleep 1
+done
+[ -n "$SHOWN" ] || { defaults read com.devicehaven.app; fail "the app didn't show the message"; }
+! pgrep -f 'osascript.*Hello from the build' >/dev/null || fail "the message was shown twice"
+# Without the app, macOS's own window shows it.
+launchctl bootout "gui/$(id -u)/com.devicehaven.app" || true
+sleep 61
+api POST "admin/devices/$ID/commands" '{"kind":"notify","title":"Test","message":"Hello without the app"}' >/dev/null
+SHOWN=
+for _ in $(seq 40); do pgrep -f 'osascript.*Hello without the app' >/dev/null && { SHOWN=1; break; }; sleep 1; done
+[ -n "$SHOWN" ] || fail "the message wasn't shown without the app"
+sudo pkill -f 'osascript.*Hello without the app' || true
+launchctl bootstrap "gui/$(id -u)" /Library/LaunchAgents/com.devicehaven.app.plist || fail "the app didn't start again"
 
 echo "== Apps and macOS updates"
 # An app its maker is ahead of: an old one is put in place, opened, updated, and removed again. Then one that comes as an installer.
@@ -153,7 +177,18 @@ apps install cask.low-profile
 apps remove cask.keka cask.low-profile
 [ ! -e /Applications/Keka.app ] && [ ! -e "/Applications/Low Profile.app" ] || fail "an app wasn't removed"
 ! pkgutil --pkgs | grep -E 'ninxsoft|devicehaven.app' || fail "a receipt was left behind"
-apps install cask.keka
+# Self-service: somebody at the Mac picks an app that's offered to them.
+api PUT admin/apps/catalog/cask.keka/assignments '{"assignments":[{"intent":"available","kind":"every"}]}' >/dev/null || fail "offering an app"
+OFFERED=
+for _ in $(seq 60); do app_asks '{"action":"portal"}' | jq -e 'any(.status.apps[]?; .id == "cask.keka" and .intent == "available")' >/dev/null && { OFFERED=1; break; }; sleep 3; done
+[ -n "$OFFERED" ] || fail "the app doesn't offer what's available"
+app_asks '{"action":"installApp","appId":"cask.nothing"}' | jq -e '.ok | not' >/dev/null || fail "an app that isn't offered was accepted"
+app_asks '{"action":"installApp","appId":"cask.keka"}' | jq -r .message
+for _ in $(seq 120); do [ -d /Applications/Keka.app ] && break; sleep 3; done
+[ -d /Applications/Keka.app ] || fail "self-service didn't install the app"
+sleep 5
+"$APP/Contents/MacOS/DeviceHaven" --snapshot "$SHOTS" || fail "the app's window"
+ls "$SHOTS"
 [ "$(stat -f '%Su:%Sg' /Applications/Keka.app)" = root:admin ] || fail "a new app belongs to somebody else"
 [ "$(stat -f '%Lp %Su:%Sg' /Applications)" = "775 root:admin" ] || fail "the Applications folder was changed"
 # Everyday apps, only when just the Mac part is built: it's a few GB.
@@ -175,7 +210,6 @@ L
 fi
 
 echo "== Remote screen"
-SHOTS=$PWD/out/mac-screen-test; mkdir -p "$SHOTS"
 SCREEN_APP='/Library/DeviceHaven/DeviceHaven Remote Screen.app'
 SCREEN="$SCREEN_APP/Contents/MacOS/DeviceHaven Remote Screen"
 codesign --verify --strict "$SCREEN_APP" || fail "the remote screen app isn't in place"
@@ -186,10 +220,15 @@ remote() { # refused|session
   KEY="$KEY" NODE_TLS_REJECT_UNAUTHORIZED=0 node .github/workflows/mac-screen-test.mjs "wss://localhost:8443/api/admin/remote/$SESSION" "$SHOTS" "$1"
 }
 screen_fail() { log show --last 5m --style compact --predicate 'process == "DeviceHaven Remote Screen" OR (process == "tccd" AND composedMessage CONTAINS "devicehaven")' 2>/dev/null | grep -v SCContentFilter | tail -60; fail "$1"; }
+# The person clicks "Set up remote help": macOS has to list the app in System Settings from then on.
+TCC='/Library/Application Support/com.apple.TCC/TCC.db'
+app_asks '{"action":"setUpRemote"}' | jq -c '[.ok, .message, .status.remote]'
+LISTED=
+for _ in $(seq 20); do sudo sqlite3 "$TCC" "SELECT service, auth_value FROM access WHERE client = 'com.devicehaven.screen'" | grep ScreenCapture && { LISTED=1; break; }; sleep 2; done
+[ -n "$LISTED" ] || screen_fail "macOS doesn't list the remote screen app"
 node --version
 remote refused || screen_fail "remote screen before it's allowed"
 # What the person does in System Settings. Only possible like this on GitHub's Macs, where this protection is off.
-TCC='/Library/Application Support/com.apple.TCC/TCC.db'
 REQ=$(codesign -d -r- "$SCREEN_APP" 2>/dev/null | sed -n 's/.*designated => //p' | tee /dev/stderr | csreq -r- -b "$WORK/req" && xxd -p "$WORK/req" | tr -d '\n')
 sudo sqlite3 "$TCC" ".schema access" | head -30
 for SERVICE in kTCCServiceScreenCapture kTCCServiceAccessibility; do
@@ -228,7 +267,7 @@ echo "Replaced itself and started again"
 [ "$(codesign -dvvv "$SCREEN_APP" 2>&1 | grep '^CDHash=')" = "$SCREEN_HASH" ] || fail "the update replaced the remote screen app, so macOS would forget what it was allowed"
 ALLOWED=
 for _ in $(seq 40); do api POST "admin/devices/$ID/commands" '{"kind":"inventory.scan"}' >/dev/null 2>&1 || true; sleep 3
-  [ "$(api GET "admin/devices/$ID" | jq -c '.inventory.mac | [.remoteScreen, .screenAllowed, .controlAllowed]')" = '[1,true,true]' ] && { ALLOWED=1; break; }; done
+  [ "$(api GET "admin/devices/$ID" | jq -c '.inventory.mac | [.remoteScreen, .screenAllowed, .controlAllowed]')" = '[2,true,true]' ] && { ALLOWED=1; break; }; done
 [ -n "$ALLOWED" ] || { api GET "admin/devices/$ID" | jq -c .inventory.mac
   sudo sqlite3 "$TCC" "SELECT service, client, auth_value, auth_reason FROM access WHERE client LIKE '%devicehaven%'"
   screen_fail "the console doesn't know the screen is still allowed after the update"; }
@@ -238,7 +277,8 @@ echo "== Uninstall"
 sudo devicehaven-agent uninstall
 sleep 2
 ! pgrep -x devicehaven-agent >/dev/null || fail "still running"
-for F in /Library/DeviceHaven /Library/LaunchDaemons/com.devicehaven.agent.plist /Library/Logs/DeviceHaven '/Library/Application Support/DeviceHaven/Agent' /usr/local/bin/devicehaven-agent /Library/LaunchAgents/com.devicehaven.screen.plist; do
+for F in /Library/DeviceHaven /Library/LaunchDaemons/com.devicehaven.agent.plist /Library/Logs/DeviceHaven '/Library/Application Support/DeviceHaven/Agent' /usr/local/bin/devicehaven-agent /Library/LaunchAgents/com.devicehaven.screen.plist /Library/LaunchAgents/com.devicehaven.app.plist /Applications/DeviceHaven.app /var/run/com.devicehaven.agent.sock; do
   sudo test ! -e "$F" -a ! -L "$F" || fail "left $F behind"
 done
+! pgrep -f /Applications/DeviceHaven.app >/dev/null || fail "the app is still running"
 echo "Mac agent: installed, used, updated and removed"

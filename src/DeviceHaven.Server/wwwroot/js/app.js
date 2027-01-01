@@ -4099,8 +4099,7 @@
     if (assignFor !== a.key) { assignFor = a.key; assignDraft = null; assignAdding = null; }
     const admin = canAct();
     const list = assignDraft ?? savedAssignments(a);
-    // Macs don't have the DeviceHaven app yet, so there's nowhere for people to pick an available one.
-    const sections = ASSIGN_INTENTS.filter((i) => i.key !== 'available' || a.platform !== 'macos').map((i) => {
+    const sections = ASSIGN_INTENTS.map((i) => {
       const rows = list.filter((x) => x.intent === i.key);
       const body = rows.length ? el('table', {}, el('tbody', {}, ...rows.map((x) => el('tr', {},
         el('td', {}, el('span', { class: 'who-in' }, icon(ASSIGN_KIND_ICON[x.kind] ?? 'monitor'), x.name)),
@@ -11573,7 +11572,7 @@
     toast('Agent settings saved. PCs pick them up at their next check-in.', 'ok');
   });
 
-  // ---------- Windows app: name, logo, desktop icon, contact details ----------
+  // ---------- The DeviceHaven app: name, logo, desktop icon, contact details ----------
 
   let waLogoUrl = null;
   function waPreview() {
@@ -11628,7 +11627,7 @@
     const saved = await api('settings/app-logo', { method: 'PUT', body: f, headers: { 'Content-Type': 'image/png' } });
     // Only the logo changes: anything typed in the form and not saved yet stays.
     state.settings.app = { ...(state.settings.app ?? {}), logoSha256: saved.app?.logoSha256 ?? null };
-    toast('Logo saved. PCs pick it up at their next check-in.', 'ok');
+    toast('Logo saved. Computers pick it up at their next check-in.', 'ok');
     waLoadLogo();
   });
   $('wa-logo-remove').addEventListener('click', async () => {
@@ -11654,7 +11653,7 @@
     });
     await loadWindowsApp();
     $('wa-saved').hidden = false;
-    toast('Windows app settings saved. PCs pick them up at their next check-in.', 'ok');
+    toast('App settings saved. Computers pick them up at their next check-in.', 'ok');
   });
 
   // ---------- Audit ----------

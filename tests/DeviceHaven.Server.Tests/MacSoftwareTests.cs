@@ -335,7 +335,14 @@ public sealed class LinuxAgentMacServerTests : IDisposable
         var pc = await EnrollAsync("PC-1", AgentPlatforms.Windows);
         (await _admin.PostAsJsonAsync("/api/admin/catalog", new { id = "cask.example-writer", name = "Writer" })).EnsureSuccessStatusCode();
         var key = Store.CatalogKey("cask.example-writer");
-        Assert.NotNull(Store.SetAppAssignments(key, [new AppAssignmentInput(AppIntents.Available, AppTargetKinds.Every, null, null)], "tim"));
+        // Available: in the DeviceHaven app on Macs, with the Mac list's own facts, and nowhere on a PC.
+        Assert.Null(Store.SetAppAssignments(key, [new AppAssignmentInput(AppIntents.Available, AppTargetKinds.Every, null, null)], "tim"));
+        var offered = Assert.Single(Store.PortalAppsFor(mac, _ => ("Office and productivity", "2.5.1")));
+        Assert.Equal(("cask.example-writer", "Writer", "available", "2.5.1"), (offered.Id, offered.Name, offered.Intent, offered.Version));
+        Assert.Empty(Store.PortalAppsFor(pc));
+        Store.HandleSelfService(mac, "STUDIO", [new SelfServiceRequest(Guid.NewGuid(), "cask.example-writer", "sam", _factory.Time.GetUtcNow()), new SelfServiceRequest(Guid.NewGuid(), "cask.other", "sam", _factory.Time.GetUtcNow())]);
+        Assert.Equal("installing", Assert.Single(Store.PortalAppsFor(mac)).Status);
+        Assert.Contains(Store.ReadAudit(50), a => a.Action == "selfservice.refused" && a.Detail == "cask.other");
         Assert.Null(Store.SetAppAssignments(key, [new AppAssignmentInput(AppIntents.Required, AppTargetKinds.Every, null, null)], "tim"));
 
         void Has(Guid device, params string[] apps) => Store.RecordCheckIn(device, "0.13.0", null, new InventorySnapshot("X", device == pc ? "Windows 11 Pro" : "macOS 26.1", "26.1", null, null, null, null, null, 8, 1, null, [],

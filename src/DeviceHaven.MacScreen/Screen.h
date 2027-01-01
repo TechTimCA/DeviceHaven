@@ -43,6 +43,8 @@ void DHShowChat(NSString *admin, NSString *text);
 BOOL DHGuideShowing(void);
 
 // ---- main.m ----
+/// Tells the agent what macOS allows right now.
+void DHSendState(BOOL screen, BOOL control);
 /// The session is over: lets go of any keys, closes the connection and quits (unless the permission window is open).
 void DHFinish(void);
 

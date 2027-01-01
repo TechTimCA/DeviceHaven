@@ -165,3 +165,12 @@ The first plan was to pass macOS's own Screen Sharing through the agent. It was 
   - macOS 15 and newer ask about once a month whether the app may keep seeing the screen. Only MDM can switch that off.
   - Somebody has to be signed in: the sign-in screen after a restart can't be shown.
   - One display at a time, with a choice between them.
+
+## 9. The DeviceHaven app on Macs
+
+- **The same pages as on Windows** (`src/DeviceHaven.MacApp`, Objective-C, only what macOS includes): Home, Apps, Updates, My Mac, Get help and Notifications. `build.sh` takes the Windows app's page and says "Mac" where it says "PC".
+- **Where it is:** the agent carries it, puts it in the Applications folder, and launchd starts it at every sign-in with an icon in the menu bar. It needs no permissions from macOS, so it's replaced whenever it changes.
+- **How it talks to the agent:** one question and one answer at a time over a socket. The agent asks macOS who is connecting, and answers only the person at the screen. The app can ask for an app from the list, a check-in, a restart or the remote help steps. It can't run commands or change settings.
+- **Remote help:** macOS lists an app in System Settings only after that app has asked. "Set up remote help" opens the steps and asks at once, and the app shows what's allowed so far.
+- **Notices** are the app's own small windows, because macOS's notifications need a paid Apple certificate to be dependable. When the app isn't running, macOS's own message window shows them instead.
+- **After sleep:** the app and the agent both check in as soon as the Mac wakes.

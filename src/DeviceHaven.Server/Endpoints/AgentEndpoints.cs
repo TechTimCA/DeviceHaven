@@ -39,7 +39,7 @@ public static class AgentEndpoints
             return Results.Ok(result);
         }).RequireRateLimiting(EnrollRateLimit);
 
-        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses, AgentUpdateRules updates, Security.EscrowService escrow, Security.WifiSecrets wifiSecrets, Software.AppLibrary library) =>
+        agent.MapPost("/checkin", (CheckInRequest request, HttpContext http, Store store, ServerAddresses addresses, AgentUpdateRules updates, Security.EscrowService escrow, Security.WifiSecrets wifiSecrets, Software.AppLibrary library, Software.MacAppLibrary macs) =>
         {
             var device = store.Authenticate(BearerToken(http));
             if (device is null)
@@ -115,7 +115,7 @@ public static class AgentEndpoints
             store.AdvanceSetupRun(device.Id);
             store.EnforceAppAssignments(device.Id);
             var selfService = store.SelfServiceAppsFor(device.Id);
-            var portal = store.PortalAppsFor(device.Id, library.PortalFacts);
+            var portal = store.PortalAppsFor(device.Id, id => MacApps.IsId(id) ? macs.PortalFacts(id) : library.PortalFacts(id));
             var agentUpdate = updates.OfferFor(device.Id, request.AgentVersion, request.Runtime);
             if (agentUpdate is null && store.AgentUpdateRequested(device.Id)) store.RequestAgentUpdate(device.Id, false);   // done (or nothing newer)
             return Results.Ok(new CheckInResponse(store.GetAgentSettingsFor(device.Id) with { ServerUrls = addresses.ForAgents() }, inventoryRequested,

@@ -39,6 +39,7 @@ if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
     {
         builder.Services.AddHostedService<DeviceHaven.Agent.Mac.MacScreenKeeper>();
         builder.Services.AddHostedService<DeviceHaven.Agent.Mac.MacNotices>();
+        builder.Services.AddHostedService<DeviceHaven.Agent.Mac.MacAppServer>();
     }
     builder.Services.AddSingleton<IRemoteTools>(sp => OperatingSystem.IsMacOS()
         ? new DeviceHaven.Agent.Mac.MacRemoteTools(sp.GetRequiredService<AgentStore>().DataDirectory, sp.GetRequiredService<ILogger<DeviceHaven.Agent.Mac.MacRemoteTools>>())

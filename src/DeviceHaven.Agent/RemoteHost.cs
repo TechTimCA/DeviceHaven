@@ -125,13 +125,23 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
     private async Task<string?> RunMacAsync(RemotePayload payload, bool scriptsAllowed, CancellationToken ct)
     {
         if (Mac.MacFacts.ConsoleUser() is not { } user) return Mac.MacRemoteScreen.NobodySignedIn;
+        Mac.MacScreenApp.EndGuide();
         if (!await Mac.MacScreenApp.Busy.WaitAsync(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false)) return "The Mac is busy with another remote session.";
+        System.Net.Sockets.NetworkStream? app = null;
+        var handedOver = false;
         try
         {
             Mac.MacScreenApp.EnsureInstalled(log);
-            await using var app = await Mac.MacScreenApp.StartAsync(user.Uid, replace: true, log, ct).ConfigureAwait(false);
+            app = await Mac.MacScreenApp.StartAsync(user.Uid, replace: true, log, ct).ConfigureAwait(false);
             if (app is null) return Mac.MacRemoteScreen.NotStarted;
-            if (await Mac.MacRemoteScreen.PrepareAsync(app, payload, scriptsAllowed, AnswerTimeout, ct).ConfigureAwait(false) is { } reason) return reason;
+            if (await Mac.MacRemoteScreen.PrepareAsync(app, payload, scriptsAllowed, AnswerTimeout, ct).ConfigureAwait(false) is { } reason)
+            {
+                if (reason != Mac.MacRemoteScreen.NotAllowed) return reason;
+                // The window with the steps is open now: keep listening to hear when it's allowed.
+                handedOver = true;
+                _ = Mac.MacScreenApp.FollowGuideAsync(app, log);
+                return reason;
+            }
             using var socket = await OpenSocketAsync(payload, ct).ConfigureAwait(false);
             log.LogInformation("Remote session {Session} with {Admin} started", payload.SessionId, payload.Admin);
             await Mac.MacRemoteScreen.RelayAsync(app, socket, payload.ViewOnly, ct).ConfigureAwait(false);
@@ -144,7 +154,14 @@ public sealed class RemoteHost(AgentStore store, ILogger log)
             log.LogWarning(ex, "Remote session failed");
             return "The remote screen app on the Mac stopped before the session began.";
         }
-        finally { Mac.MacScreenApp.Busy.Release(); }
+        finally
+        {
+            if (!handedOver)
+            {
+                if (app is not null) await app.DisposeAsync().ConfigureAwait(false);
+                Mac.MacScreenApp.Busy.Release();
+            }
+        }
     }
 
     /// <summary>The agent's side of the session at the server.</summary>

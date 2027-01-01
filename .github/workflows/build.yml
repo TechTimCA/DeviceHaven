@@ -86,8 +86,10 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Build DeviceHaven Remote Screen (the agent carries it)
-        run: bash src/DeviceHaven.MacScreen/build.sh
+      - name: Build the DeviceHaven app and DeviceHaven Remote Screen (the agent carries them)
+        run: |
+          bash src/DeviceHaven.MacApp/build.sh
+          bash src/DeviceHaven.MacScreen/build.sh
 
       - name: Publish agent (osx-arm64, native)
         run: |

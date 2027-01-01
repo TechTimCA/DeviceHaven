@@ -123,7 +123,7 @@ public sealed class AgentWorker : BackgroundService
                 // but never more often than every 5 seconds.
                 await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken).ConfigureAwait(false);
                 if (_runner.Idle) MemoryTrim.WhenIdle();
-                await _wake.WaitAsync(wait - TimeSpan.FromSeconds(5) > TimeSpan.Zero ? wait - TimeSpan.FromSeconds(5) : TimeSpan.Zero, stoppingToken).ConfigureAwait(false);
+                await WaitAsync(wait - TimeSpan.FromSeconds(5), stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { break; }
         }
@@ -131,6 +131,25 @@ public sealed class AgentWorker : BackgroundService
         try { await jobs.ConfigureAwait(false); } catch (OperationCanceledException) { }
         try { await live.ConfigureAwait(false); } catch (OperationCanceledException) { }
     }
+
+    /// <summary>
+    /// Waits for the next check-in, or for something to report. On Macs and Linux timers stand still while the computer
+    /// sleeps, so the clock on the wall decides there: after a night asleep it checks in within half a minute of waking.
+    /// </summary>
+    private async Task WaitAsync(TimeSpan wait, CancellationToken ct)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            await _wake.WaitAsync(wait > TimeSpan.Zero ? wait : TimeSpan.Zero, ct).ConfigureAwait(false);
+            return;
+        }
+        var until = DateTimeOffset.UtcNow + wait;
+        while (until - DateTimeOffset.UtcNow is var left && left > TimeSpan.Zero)
+            if (await _wake.WaitAsync(left < WakeCheck ? left : WakeCheck, ct).ConfigureAwait(false)) return;
+        await _wake.WaitAsync(TimeSpan.Zero, ct).ConfigureAwait(false);   // as on Windows: a signal that came in meanwhile is answered by this check-in
+    }
+
+    private static readonly TimeSpan WakeCheck = TimeSpan.FromSeconds(30);
 
     /// <summary>One enrol-or-check-in cycle. Returns how long to wait before the next.</summary>
     public async Task<TimeSpan> RunOnceAsync(CancellationToken ct)
@@ -294,7 +313,7 @@ public sealed class AgentWorker : BackgroundService
         if (perf is { Count: > 0 }) _monitor!.Sent(perf[^1].At);
 
         // The DeviceHaven app's logo and desktop icon, as the admin set them.
-        if (OperatingSystem.IsWindows() && state.Settings?.App is { } app)
+        if ((OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) && state.Settings?.App is { } app)
         {
             try
             {

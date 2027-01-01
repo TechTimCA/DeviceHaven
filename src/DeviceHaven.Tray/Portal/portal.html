@@ -8,13 +8,16 @@
   The DeviceHaven app window and tray panel. Built into DeviceHaven.Tray.exe and shown
   with WebView2. Everything it shows comes from the agent on this PC through the tray
   program (chrome.webview messages); it never talks to the network itself.
+
+  The Mac app (src/DeviceHaven.MacApp) shows the same page with WebKit. Its build.sh turns
+  the word "PC" in here into "Mac"; where more than the word differs, the page looks at MAC.
 -->
 <style>
 :root { --accent: #0F6CBD; --accent-dark: #0C5AA0; --bg: #F3F3F3; --card: #FFFFFF; --line: #E5E5E5; --text: #1B1B1B;
   --muted: #5F5F5F; --ok: #0F7B0F; --ok-bg: #DFF6DD; --warn: #BC4B09; --warn-bg: #FDF0E7; --bad: #C42B1C; --bad-bg: #FDE7E9; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
-body { font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text); background: var(--bg);
+body { font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--text); background: var(--bg);
   -webkit-user-select: none; user-select: none; overflow: hidden; }
 .sel { -webkit-user-select: text; user-select: text; }
 button { font: inherit; cursor: pointer; border-radius: 4px; border: 1px solid #D1D1D1; background: #FFF; color: var(--text); padding: 5px 14px; min-height: 32px; }
@@ -207,6 +210,7 @@ body.panel { background: #F9F9F9; }
 <script>
 'use strict';
 const MODE = window.DH_MODE || 'window';
+const MAC = window.DH_PLATFORM === 'macos';
 let page = window.DH_PAGE || 'home';
 let S = null;          // the last state from the tray program
 let dismissed = new Set();
@@ -215,9 +219,10 @@ let appTab = 'browse', appCat = 'all', appOpen = null;   // the Apps page: tab, 
 
 // ---------- Talking to the tray program ----------
 const bridge = window.chrome && window.chrome.webview;
-function send(msg) { if (bridge) bridge.postMessage(msg); }
+const webkit = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dh;   // the Mac app
+function send(msg) { if (bridge) bridge.postMessage(msg); else if (webkit) webkit.postMessage(msg); }
 if (bridge) bridge.addEventListener('message', e => receive(e.data));
-window.dhReceive = receive;   // for tests outside WebView2
+window.dhReceive = receive;   // the Mac app, and tests outside WebView2
 
 function receive(m) {
   if (!m || typeof m !== 'object') return;
@@ -248,8 +253,10 @@ function ic(name, cls) {
   s.append(u);
   return s;
 }
-function bytes(n) {
+function bytes(n, memory) {
   if (n == null) return '';
+  // Storage as the computer itself says it: macOS counts in thousands.
+  if (MAC && !memory) return n >= 1e12 ? (n / 1e12).toFixed(1) + ' TB' : n >= 1e10 ? Math.round(n / 1e9) + ' GB' : n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.round(n / 1e6) + ' MB';
   const gb = n / 1073741824;
   return gb >= 1000 ? (gb / 1024).toFixed(1) + ' TB' : gb >= 10 ? Math.round(gb) + ' GB' : gb >= 1 ? gb.toFixed(1) + ' GB' : Math.round(n / 1048576) + ' MB';
 }
@@ -308,6 +315,7 @@ function systemDisk() {
 }
 function bitlockerOn() {
   const d = dev(); if (!d) return null;
+  if (MAC) return d.mac ? d.mac.fileVault : null;
   const c = (d.disks || []).find(x => /^C/i.test(x.name)) || (d.disks || [])[0];
   return c ? c.bitLockerOn : null;
 }
@@ -322,13 +330,19 @@ function checks() {
     : { lvl: 'warn', icon: 'warn', title: "Can't reach IT", text: s.lastCheckIn ? 'Last checked in ' + ago(s.lastCheckIn) : 'Not checked in yet' });
   if (d) {
     const av = d.defenderOn, fw = d.firewallOn;
-    out.push(av === false ? { lvl: 'bad', icon: 'shield0', title: 'Not protected', text: 'Virus protection is off' }
+    if (MAC) {
+      const m = d.mac || {};
+      out.push(m.sip === false || m.gatekeeper === false ? { lvl: 'bad', icon: 'shield0', title: 'Not protected', text: 'Part of macOS\'s protection is off' }
+        : fw === false ? { lvl: 'warn', icon: 'shield0', title: 'Firewall off', text: 'macOS\'s other protection is on' }
+        : m.gatekeeper == null ? { lvl: 'off', icon: 'shield0', title: 'Protection', text: 'Not reported' }
+        : { lvl: 'ok', icon: 'shield', title: 'Protected', text: 'macOS\'s protection and firewall on' });
+    } else out.push(av === false ? { lvl: 'bad', icon: 'shield0', title: 'Not protected', text: 'Virus protection is off' }
       : fw === false ? { lvl: 'warn', icon: 'shield0', title: 'Firewall off', text: 'Virus protection is on' }
       : av == null ? { lvl: 'off', icon: 'shield0', title: 'Protection', text: 'Not reported' }
       : { lvl: 'ok', icon: 'shield', title: 'Protected', text: fw ? 'Virus protection and firewall on' : 'Virus protection on' });
     const bl = bitlockerOn();
-    out.push(bl === true ? { lvl: 'ok', icon: 'lock', title: 'Encrypted', text: 'BitLocker on drive C:' }
-      : bl === false ? { lvl: 'warn', icon: 'unlock', title: 'Not encrypted', text: 'Drive C: has no BitLocker' }
+    out.push(bl === true ? { lvl: 'ok', icon: 'lock', title: 'Encrypted', text: MAC ? 'FileVault is on' : 'BitLocker on drive C:' }
+      : bl === false ? { lvl: 'warn', icon: 'unlock', title: 'Not encrypted', text: MAC ? 'FileVault is off' : 'Drive C: has no BitLocker' }
       : { lvl: 'off', icon: 'lock', title: 'Encryption', text: 'Not reported' });
   } else {
     out.push({ lvl: 'off', icon: 'shield0', title: 'Protection', text: 'Reading this PC…' });
@@ -362,7 +376,7 @@ function detailsText() {
     `PC name: ${s.deviceName || ''}`,
     d.manufacturer || d.model ? `Model: ${[maker(d), d.model].filter(Boolean).join(' ')}` : null,
     d.serialNumber ? `Serial number: ${d.serialNumber}` : null,
-    d.osName ? `Windows: ${d.osName}${d.osBuild ? ' (' + d.osBuild + ')' : ''}` : null,
+    d.osName ? `${MAC ? 'macOS' : 'Windows'}: ${d.osName}${d.osBuild ? ' (' + d.osBuild + ')' : ''}` : null,
     l.user ? `Signed in as: ${l.user}` : null,
     l.uptimeSeconds != null ? `Last restart: ${duration(l.uptimeSeconds)} ago` : null,
     ip ? `IP address: ${ip}` : null,
@@ -482,7 +496,7 @@ const PAGES = {
 
   updates() {
     const s = st(); if (!s) return notRunning();
-    const out = [h('h1', { text: 'Updates' }), h('div', { class: 'sub', text: 'Windows and app updates are installed for you by IT.' })];
+    const out = [h('h1', { text: 'Updates' }), h('div', { class: 'sub', text: MAC ? 'App updates are installed for you by IT. Updates to macOS that restart the Mac need your password, so you choose when.' : 'Windows and app updates are installed for you by IT.' })];
     out.push(h('h2', { text: 'Right now' }));
     if (s.restart && !s.restart.initiated) out.push(restartPlanner());
     else if (s.restart && s.restart.initiated) out.push(h('div', { class: 'todo' }, ic('sync', 'c-acc'), h('div', { class: 't' }, h('b', { text: 'Restarting' }), h('span', { class: 'muted', text: 'Your PC is restarting to finish updates.' }))));
@@ -490,6 +504,13 @@ const PAGES = {
       h('div', { class: 't' }, h('b', { text: s.updatesWaiting ? plural(s.updatesWaiting, 'update') + ' waiting' : "You're up to date" }),
         h('span', { class: 'muted', text: s.updatesWaiting ? 'They install by themselves at the time IT has set.' : 'Last checked ' + ago(s.lastCheckIn) + '.' })),
       h('div', { class: 'acts' }, h('button', { text: 'Check now', onclick: syncNow }))));
+    const waiting = s.waiting || [];
+    if (waiting.length) {
+      out.push(h('div', { class: 'list' }, waiting.map(u => h('div', { class: 'row' }, ic(u.needsPerson ? 'pc' : 'apps', 'c-acc'),
+        h('div', { class: 't' }, h('b', { text: [u.name, u.version].filter(Boolean).join(' ') }),
+          h('span', { class: 'muted', text: u.needsPerson ? 'Needs your password and restarts the Mac. Save your work first.' : 'Installs by itself when IT has approved it.' })),
+        u.needsPerson ? h('button', { class: 'primary', text: 'Open Software Update', onclick: () => send({ type: 'softwareUpdate' }) }) : null))));
+    }
     const done = (s.notifications || []).filter(n => n.kind === 'updates' || n.kind === 'installing' || n.kind === 'restart').slice().reverse();
     out.push(h('h2', { text: 'Recently' }));
     out.push(done.length ? h('div', { class: 'list' }, done.map(noteRow)) : h('div', { class: 'card empty', text: 'Nothing installed recently.' }));
@@ -507,7 +528,7 @@ const PAGES = {
       ['PC name', h('b', { text: s.deviceName })],
       ['Model', [maker(d), d.model].filter(Boolean).join(' ') || '—'],
       ['Serial number', d.serialNumber || '—'],
-      ['Windows', d.osName ? d.osName + (d.osBuild ? ` (${d.osBuild})` : '') : '—'],
+      [MAC ? 'macOS' : 'Windows', d.osName ? d.osName + (d.osBuild ? ` (${d.osBuild})` : '') : '—'],
       ['Signed in as', l.user || d.loggedOnUser || '—'],
       ['Last restart', l.uptimeSeconds != null ? h('span', { class: l.uptimeSeconds > 7 * 86400 ? 'c-warn' : '', text: duration(l.uptimeSeconds) + ' ago' }) : '—'],
       ['IP address', primaryIp() || '—'],
@@ -520,10 +541,10 @@ const PAGES = {
     right.append(h('div', { class: 'meter' }, h('b', { text: 'Storage' })));
     for (const k of disks) {
       const used = k.sizeBytes - k.freeBytes, pct = k.sizeBytes ? Math.round(100 * used / k.sizeBytes) : 0;
-      right.append(meter(`Local disk (${k.name.replace(/\\$/, '')})`, pct, `${bytes(used)} used of ${bytes(k.sizeBytes)} · ${bytes(k.freeBytes)} free`, pct > 90 ? 'bad' : pct > 80 ? 'warn' : ''));
+      right.append(meter(MAC ? (k.name === '/' ? 'This Mac' : k.name.replace(/^\/Volumes\//, '')) : `Local disk (${k.name.replace(/\\$/, '')})`, pct, `${bytes(used)} used of ${bytes(k.sizeBytes)} · ${bytes(k.freeBytes)} free`, pct > 90 ? 'bad' : pct > 80 ? 'warn' : ''));
     }
     const mem = l.memoryTotal || d.totalMemoryBytes;
-    right.append(meter('Memory · ' + bytes(mem), l.memoryUsedPercent, l.memoryUsedPercent != null ? l.memoryUsedPercent + '% in use right now' : '', l.memoryUsedPercent > 90 ? 'warn' : ''));
+    right.append(meter('Memory · ' + bytes(mem, true), l.memoryUsedPercent, l.memoryUsedPercent != null ? l.memoryUsedPercent + '% in use right now' : '', l.memoryUsedPercent > 90 ? 'warn' : ''));
     const bat = (d.batteries || [])[0];
     if (l.battery || bat) {
       const health = bat && bat.healthPercent;
@@ -531,12 +552,20 @@ const PAGES = {
       right.append(meter('Battery', l.battery ? l.battery.percent : health, bits, (l.battery ? l.battery.percent : health) < 20 ? 'bad' : 'ok'));
     }
     const sec = [];
+    const m = d.mac || {};
+    if (MAC) {
+      sec.push(secRow('shield', 'Gatekeeper', 'Only apps Apple has checked can open', onOff(m.gatekeeper)));
+      sec.push(secRow('lock', 'FileVault', m.fileVaultNote || 'Keeps the disk locked until somebody signs in', onOff(m.fileVault)));
+      sec.push(secRow('flame', 'Firewall', 'Incoming connections are checked', onOff(d.firewallOn)));
+      sec.push(secRow('chip', 'System Integrity Protection', 'Stops changes to macOS itself', onOff(m.sip)));
+    } else {
     sec.push(secRow('shield0', 'Virus protection', d.defenderSignatureAgeDays != null ? `Microsoft Defender · definitions ${d.defenderSignatureAgeDays === 0 ? 'from today' : d.defenderSignatureAgeDays === 1 ? 'from yesterday' : d.defenderSignatureAgeDays + ' days old'}` : 'Microsoft Defender', onOff(d.defenderOn)));
     const bl = bitlockerOn();
     sec.push(secRow('lock', 'Drive encryption', 'BitLocker on drive C:', onOff(bl)));
     sec.push(secRow('flame', 'Firewall', 'Domain, private and public networks', onOff(d.firewallOn)));
     sec.push(secRow('shield', 'Secure Boot', 'Only trusted software can start Windows', onOff(d.secureBoot)));
     sec.push(secRow('chip', 'Security chip (TPM)', 'Keeps BitLocker and sign-in keys safe', d.tpm == null ? pill('off', 'Not reported') : d.tpm ? pill('ok', 'Present') : pill('warn', 'Missing')));
+    }
     return [h('div', { class: 'head' }, h('div', { class: 'grow' }, h('h1', { text: 'My PC' }), h('div', { class: 'sub', text: 'Everything IT might ask you on the phone, in one place.' })),
       h('button', { onclick: copyDetails }, ic('copy'), ' Copy details for IT')),
       h('div', { class: 'grid g2' }, left, right), h('h2', { text: 'Security' }), h('div', { class: 'list' }, sec),
@@ -554,9 +583,10 @@ const PAGES = {
     if (a.supportHours) cards.push(helpCard('clock', 'Hours', a.supportHours, null));
     out.push(h('h2', { text: 'Contact' }));
     out.push(cards.length ? h('div', { class: 'grid g2' }, cards) : h('div', { class: 'card empty', text: "Your IT team hasn't added contact details yet." }));
+    if (MAC && st()) out.push(h('h2', { text: 'Remote help' }), remoteCard());
     out.push(h('h2', { text: 'When you contact IT' }));
     out.push(h('div', { class: 'grid g2' },
-      helpCard('copy', "Copy my PC's details", 'PC name, serial number, Windows version and IP address', copyDetails),
+      helpCard('copy', "Copy my PC's details", MAC ? 'Its name, serial number, macOS version and IP address' : 'PC name, serial number, Windows version and IP address', copyDetails),
       helpCard('sync', 'Check in with IT now', 'Get the latest settings and apps', syncNow)));
     return out;
   },
@@ -570,6 +600,20 @@ const PAGES = {
   },
 };
 
+/** Mac: macOS only lets IT see the screen once somebody at the Mac has allowed it. */
+const remote = () => (st() && st().remote) || {};
+const remoteReady = () => remote().screen === true && remote().control === true;
+function setUpRemote() { send({ type: 'setUpRemote' }); toast('Opening the steps…'); }
+function remoteCard() {
+  const r = remote();
+  const row = (icon, title, text, on) => h('div', { class: 'row' }, ic(icon), h('div', { class: 't' }, h('b', { text: title }), h('span', { class: 'muted', text })),
+    on == null ? pill('off', 'Not known yet') : on ? pill('ok', 'Allowed') : pill('warn', 'Not allowed yet'));
+  return h('div', { class: 'list' },
+    row('pc', 'See your screen', 'Only while somebody from IT is connected. A bar at the top shows when that is.', r.screen),
+    row('wrench', 'Use the mouse and keyboard', 'So they can fix it for you while you watch.', r.control),
+    remoteReady() ? null : h('div', { class: 'row' }, h('div', { class: 't muted', text: 'macOS asks for this once. It takes a minute and your password.' }),
+      h('button', { class: 'primary', text: 'Set up remote help', onclick: setUpRemote })));
+}
 function contactLine() { const a = app(); return a.supportPhone || a.supportEmail || null; }
 function onOff(v) { return v == null ? pill('off', 'Not reported') : v ? pill('ok', 'On') : pill('bad', 'Off'); }
 function pill(cls, text) { return h('span', { class: 'pill ' + cls, text }); }
@@ -687,6 +731,10 @@ function todos() {
   if (!s.connected) out.push(h('div', { class: 'todo warn' }, ic('warn', 'c-warn'), h('div', { class: 't' }, h('b', { text: "This PC can't reach IT" }),
     h('span', { class: 'muted', text: s.connectionProblem || 'Check that you are connected to the internet.' })), h('div', { class: 'acts' }, h('button', { text: 'Try again', onclick: syncNow }))));
   if (s.restart && !s.restart.initiated) out.push(restartTodo());
+  if (MAC && s.remote && (r => r.screen === false || r.control === false)(s.remote) && !dismissed.has('remote'))
+    out.push(h('div', { class: 'todo' }, ic('pc', 'c-acc'), h('div', { class: 't' }, h('b', { text: 'Let IT help you from a distance' }),
+      h('span', { class: 'muted', text: 'macOS wants you to allow it once. Then IT can see this screen when you need help.' })),
+    h('div', { class: 'acts' }, h('button', { text: 'Not now', onclick: () => { dismissed.add('remote'); render(); } }), h('button', { class: 'primary', text: 'Set up', onclick: setUpRemote }))));
   const msg = (s.notifications || []).filter(n => n.kind === 'message' && !dismissed.has(n.id) && Date.now() - new Date(n.createdAt) < 7 * 86400000).pop();
   if (msg) out.push(h('div', { class: 'todo' }, ic('chat', 'c-acc'), h('div', { class: 't' }, h('b', { text: msg.title }), h('span', { class: 'muted sel', text: msg.message })),
     h('div', { class: 'acts' }, h('button', { text: 'Dismiss', onclick: () => { dismissed.add(msg.id); render(); } }))));

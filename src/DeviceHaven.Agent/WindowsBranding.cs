@@ -12,9 +12,8 @@ namespace DeviceHaven.Agent;
 /// Puts the DeviceHaven app's branding on this PC after a check-in: your logo in
 /// %ProgramData%\DeviceHaven\Branding (everyone may read it, only admins change it),
 /// and the desktop icon for everyone when you turn it on. The Start menu entry is
-/// the installer's; this only adds and removes the desktop one.
+/// the installer's; this only adds and removes the desktop one. On a Mac it keeps only the logo.
 /// </summary>
-[SupportedOSPlatform("windows")]
 public sealed class WindowsBranding(AgentStore store, ILogger log)
 {
     public const long MaxLogoBytes = 256 * 1024;
@@ -30,7 +29,7 @@ public sealed class WindowsBranding(AgentStore store, ILogger log)
     public async Task ApplyAsync(WindowsAppSettings app, Func<ServerClient> client, string token, CancellationToken ct)
     {
         await SyncLogoAsync(app, client, token, ct).ConfigureAwait(false);
-        SyncDesktopIcon(app);
+        if (OperatingSystem.IsWindows()) SyncDesktopIcon(app);
     }
 
     private async Task SyncLogoAsync(WindowsAppSettings app, Func<ServerClient> client, string token, CancellationToken ct)
@@ -47,7 +46,8 @@ public sealed class WindowsBranding(AgentStore store, ILogger log)
         }
 
         Directory.CreateDirectory(BrandingDirectory);
-        LockDown(BrandingDirectory);
+        if (OperatingSystem.IsWindows()) LockDown(BrandingDirectory);
+        else File.SetUnixFileMode(BrandingDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
         var temp = Path.Combine(BrandingDirectory, "logo.download");
         try
         {
@@ -60,6 +60,7 @@ public sealed class WindowsBranding(AgentStore store, ILogger log)
             }
             await File.WriteAllBytesAsync(LogoIco, AppBranding.PngIcon(bytes, size.Width, size.Height), ct).ConfigureAwait(false);
             File.Move(temp, LogoPng, overwrite: true);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(LogoPng, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
             store.Update(s => s.BrandingLogoHash = app.LogoSha256);
         }
         finally
@@ -68,6 +69,7 @@ public sealed class WindowsBranding(AgentStore store, ILogger log)
         }
     }
 
+    [SupportedOSPlatform("windows")]
     private void SyncDesktopIcon(WindowsAppSettings app)
     {
         var made = store.ReadState().DesktopShortcut;
@@ -110,6 +112,7 @@ public sealed class WindowsBranding(AgentStore store, ILogger log)
     }
 
     /// <summary>SYSTEM and Administrators may change the folder; signed-in users may only read it (the app shows the logo).</summary>
+    [SupportedOSPlatform("windows")]
     private static void LockDown(string path)
     {
         try

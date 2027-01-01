@@ -54,6 +54,8 @@ on your own network: there is no cloud service, no account and no tracking.
   from its maker, and is only installed when Apple has checked it (notarized) and, for an update, the same maker signed it.
   macOS updates without a restart install by themselves; for the others Apple requires somebody at the Mac, so DeviceHaven
   downloads them and asks that person. Update rings have a macOS tab.
+  The DeviceHaven app is in the Applications folder and the menu bar: people find the apps you offer, updates, their Mac's
+  details and help there, and it walks them through allowing remote help.
 - **Server on Windows or Linux**: an MSI for Windows, or a `.deb` for Debian/Ubuntu and Proxmox LXC containers.
 - **Audit log** that can only be added to, never edited or deleted.
 

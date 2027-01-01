@@ -28,6 +28,7 @@ public static class MacSetup
         LinuxFacts.Run("/bin/launchctl", ["bootout", $"system/{Label}"], 60_000);
         Remove(LaunchDaemon);
         MacScreenApp.Remove();
+        MacAppServer.RemoveApp();
         // Only our own link: something else may have put a program there.
         if (new FileInfo(Link).LinkTarget?.StartsWith(InstallDirectory + "/", StringComparison.Ordinal) == true) Remove(Link);
         Remove(InstallDirectory);
@@ -36,6 +37,7 @@ public static class MacSetup
         {
             Remove(DataDirectory);
             var parent = Path.GetDirectoryName(DataDirectory)!;
+            Remove(Path.Combine(parent, "Branding"));
             try { if (Directory.Exists(parent) && !Directory.EnumerateFileSystemEntries(parent).Any()) Directory.Delete(parent); }
             catch (IOException) { }
         }

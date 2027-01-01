@@ -73,13 +73,20 @@ public static partial class MacScreenApp
         if (Directory.Exists(staged)) Directory.Delete(staged, recursive: true);
         Directory.CreateDirectory(staged);
         zip.ExtractToDirectory(staged);
+        SetModes(staged);
+        if (Directory.Exists(App)) Directory.Delete(App, recursive: true);
+        Directory.Move($"{staged}/{Name}.app", App);
+        Directory.Delete(staged, recursive: true);
+    }
+
+    /// <summary>Everyone may read and run an unpacked app; only administrators change it.</summary>
+    [UnsupportedOSPlatform("windows")]
+    internal static void SetModes(string staged)
+    {
         const UnixFileMode run = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
         foreach (var folder in Directory.EnumerateDirectories(staged, "*", SearchOption.AllDirectories)) File.SetUnixFileMode(folder, run);
         foreach (var file in Directory.EnumerateFiles(staged, "*", SearchOption.AllDirectories))
             File.SetUnixFileMode(file, Path.GetFileName(Path.GetDirectoryName(file)) == "MacOS" ? run : run & ~(UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute));
-        if (Directory.Exists(App)) Directory.Delete(App, recursive: true);
-        Directory.Move($"{staged}/{Name}.app", App);
-        Directory.Delete(staged, recursive: true);
     }
 
     private static void ForgetPermissions()
@@ -139,6 +146,74 @@ public static partial class MacScreenApp
         Span<byte> path = stackalloc byte[4096];
         var length = ProcessPath(BitConverter.ToInt32(pid), ref MemoryMarshal.GetReference(path), (uint)path.Length);
         return length > 0 && Encoding.UTF8.GetString(path[..length]) == Program;
+    }
+
+    private static CancellationTokenSource? _guide;
+
+    /// <summary>A session is wanted: the permission window, if it's open, makes way.</summary>
+    public static void EndGuide() { try { _guide?.Cancel(); } catch (ObjectDisposedException) { } }
+
+    /// <summary>
+    /// While the window that says what to switch on is open: hears from it what macOS allows by now, so the DeviceHaven app
+    /// and the console know at once. Takes over the connection and <see cref="Busy"/>.
+    /// </summary>
+    public static async Task FollowGuideAsync(Stream app, ILogger log)
+    {
+        using var end = new CancellationTokenSource(TimeSpan.FromMinutes(35));
+        _guide = end;
+        try
+        {
+            await using (app)
+                while (await MacRemoteScreen.NextStateAsync(app, end.Token).ConfigureAwait(false) is { } state)
+                {
+                    if (state != LastState) log.LogInformation("{Name}: screen {Screen}, mouse and keyboard {Control}", Name, state.Screen ? "allowed" : "not allowed", state.Control ? "allowed" : "not allowed");
+                    LastState = state;
+                }
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException) { }
+        finally
+        {
+            _guide = null;
+            Busy.Release();
+            StateChanged?.Invoke();
+        }
+    }
+
+    /// <summary>What macOS allows may be different now: the console should hear about it.</summary>
+    public static Action? StateChanged { get; set; }
+
+    /// <summary>Opens the window that says what to switch on, for somebody at the Mac who asked for it. Returns what to tell them.</summary>
+    public static async Task<string> ShowGuideAsync(ILogger log)
+    {
+        if (MacFacts.ConsoleUser() is not { } user) return MacRemoteScreen.NobodySignedIn;
+        EndGuide();
+        if (!await Busy.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false)) return "Somebody is connected to this Mac right now.";
+        NetworkStream? app = null;
+        var handedOver = false;
+        try
+        {
+            EnsureInstalled(log);
+            app = await StartAsync(user.Uid, replace: true, log, CancellationToken.None).ConfigureAwait(false);
+            if (app is null || await MacRemoteScreen.AskStateAsync(app, "", CancellationToken.None).ConfigureAwait(false) is not { } state) return MacRemoteScreen.NotStarted;
+            LastState = state;
+            await MacRemoteScreen.GuideAsync(app, CancellationToken.None).ConfigureAwait(false);
+            handedOver = true;
+            _ = FollowGuideAsync(app, log);
+            return "Follow the steps in the window that just opened";
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or UnauthorizedAccessException)
+        {
+            log.LogWarning(ex, "Couldn't open the permission window");
+            return MacRemoteScreen.NotStarted;
+        }
+        finally
+        {
+            if (!handedOver)
+            {
+                if (app is not null) await app.DisposeAsync().ConfigureAwait(false);
+                Busy.Release();
+            }
+        }
     }
 
     /// <summary>Asks the app what macOS allows it, without showing anything. Skipped while it's in use.</summary>

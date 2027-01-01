@@ -27,9 +27,12 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.*" />
   </ItemGroup>
 
-  <!-- The Mac agent carries DeviceHaven Remote Screen, built just before it (src/DeviceHaven.MacScreen/build.sh). -->
+  <!-- The Mac agent carries the DeviceHaven app and DeviceHaven Remote Screen, built just before it (build.sh in each folder). -->
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'osx-arm64' And Exists('..\DeviceHaven.MacScreen\out\screen.zip')">
     <EmbeddedResource Include="..\DeviceHaven.MacScreen\out\screen.zip" LogicalName="MacScreen.zip" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'osx-arm64' And Exists('..\DeviceHaven.MacApp\out\app.zip')">
+    <EmbeddedResource Include="..\DeviceHaven.MacApp\out\app.zip" LogicalName="MacApp.zip" />
   </ItemGroup>
 
   <ItemGroup>

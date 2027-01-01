@@ -23,6 +23,10 @@ static BOOL MayControl(BOOL patient) {
     }
 }
 
+void DHSendState(BOOL screen, BOOL control) {
+    DHSendJson(@{ @"t": @"state", @"screen": @(screen), @"control": @(control), @"locked": @(Locked()) });
+}
+
 void DHFinish(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -50,7 +54,7 @@ static void Message(NSDictionary *m) {
     NSString *t = DHString(m[@"t"], 20);
     if ([t isEqualToString:@"start"]) {
         if (DHString(m[@"admin"], 80).length) s_admin = DHString(m[@"admin"], 80);
-        DHSendJson(@{ @"t": @"state", @"screen": @(CGPreflightScreenCaptureAccess()), @"control": @(MayControl(YES)), @"locked": @(Locked()) });
+        DHSendState(CGPreflightScreenCaptureAccess(), MayControl(YES));
     }
     else if ([t isEqualToString:@"guide"]) dispatch_async(dispatch_get_main_queue(), ^{ DHShowGuide(s_admin); });
     else if ([t isEqualToString:@"ask"]) {

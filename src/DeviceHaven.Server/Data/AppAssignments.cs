@@ -193,7 +193,6 @@ public sealed partial class Store
             var intent = a.Intent?.Trim().ToLowerInvariant() ?? "";
             var kind = a.Kind?.Trim().ToLowerInvariant() ?? "";
             if (!AppIntents.All.Contains(intent)) return "Pick Required, Available, Uninstall or Excluded for each assignment.";
-            if (intent == AppIntents.Available && MacApps.IsId(SplitAppKey(appKey).Id)) return "Macs don't have the DeviceHaven app yet, so nobody could pick it there. Use Required, or install it from here.";
             if (!AppTargetKinds.All.Contains(kind)) return "Pick a group, smart group, PC or Every PC for each assignment.";
             var target = (a.Target ?? "").Trim();
             switch (kind)

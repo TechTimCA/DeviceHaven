@@ -21,9 +21,9 @@ public static class InventoryCache
     {
         var firewall = s.Security is { } sec && (sec.FirewallDomain is not null || sec.FirewallPrivate is not null || sec.FirewallPublic is not null)
             ? sec.FirewallDomain != false && sec.FirewallPrivate != false && sec.FirewallPublic != false
-            : (bool?)null;
+            : s.Mac?.FirewallOn;
         return new PortalDevice(s.Manufacturer, s.Model, s.SerialNumber, s.OsName, s.OsVersion, s.OsBuild, s.LoggedOnUser,
             s.CpuCores, s.CpuName, s.TotalMemoryBytes, s.Disks, s.Batteries ?? [], s.Networks ?? [],
-            s.DefenderRealTimeOn, s.Security?.DefenderSignatureAgeDays, firewall, s.Security?.SecureBoot, s.Security?.Tpm, s.CollectedAt);
+            s.DefenderRealTimeOn, s.Security?.DefenderSignatureAgeDays, firewall, s.Security?.SecureBoot, s.Security?.Tpm, s.CollectedAt, s.Mac);
     }
 }
